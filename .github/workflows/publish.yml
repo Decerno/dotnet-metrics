@@ -1,0 +1,58 @@
+name: Publish to NuGet
+
+# A published release's tag is the package version: v1.2.0 packs 1.2.0.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write # attach the package to the release
+  id-token: write # nuget.org trusted publishing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tests read git history
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Version from the release tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Release tag '$TAG' is not a version like v1.2.0 or v1.2.0-beta.1" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - run: dotnet restore
+      - run: dotnet build --configuration Release --no-restore -p:Version=$VERSION
+
+      - name: Test
+        run: dotnet run --project tests/DotnetMetrics.Tests --configuration Release --no-build
+
+      - name: Pack
+        run: dotnet pack src/DotnetMetrics/DotnetMetrics.fsproj --configuration Release --no-build -p:Version=$VERSION --output artifacts
+
+      # Trades the run's OIDC token for an API key that lasts an hour
+      - name: Log in to nuget.org
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: decerno
+
+      - name: Publish
+        run: dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}"
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" artifacts/*.nupkg
