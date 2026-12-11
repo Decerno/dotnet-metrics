@@ -1,0 +1,408 @@
+namespace DotnetMetrics
+
+/// A function body reduced to a tree with fixed branching, so cognitive
+/// complexity and nesting recurse structurally. See Cognitive.
+type Flow =
+    | Leaf
+    | Seq of head: Flow * tail: Flow
+    | If of test: Flow * thenBranch: Flow * elseBranch: Flow
+    | Else of Flow
+    | Nest of Flow
+    | Flat of Flow
+    | Deep of Flow
+
+type LineClass =
+    | Blank
+    | Comment
+    | Code
+
+type Band =
+    | Fine
+    | Warning
+    | Critical
+
+type Locs = { Loc: int; Sloc: int; Cloc: int; Blank: int }
+
+type HalsteadMeasures =
+    { N1Distinct: int
+      N2Distinct: int
+      N1: int
+      N2: int
+      Vocabulary: int
+      Length: int
+      EstimatedLength: float
+      Volume: float
+      Difficulty: float
+      Effort: float
+      Time: float
+      Bugs: float }
+
+type MaintainabilityIndex =
+    { Index: float
+      WithoutComments: float
+      CommentWeight: float }
+
+/// A marker covering lines From..To, for every rule (Rules = None) or the named ones.
+type IgnoreMarker =
+    { Line: int
+      Column: int
+      From: int
+      To: int
+      Rules: Set<string> option }
+
+type LintFinding =
+    { Path: string
+      Line: int
+      Column: int
+      Rule: string
+      Message: string
+      Level: string }
+
+/// An argument of a call as written, and whether it is a literal: a number,
+/// string, char, bool, null or default.
+type Argument = { Text: string; Literal: bool }
+
+/// A call in a test as a language adapter reads it: the expression invoked,
+/// its last name, its arguments, and the whole call chain around it with that
+/// chain's span, (line, column) at each end.
+type Invocation =
+    { Callee: string
+      Name: string
+      Arguments: Argument list
+      Chain: string
+      Start: int * int
+      End: int * int }
+
+/// A test its attributes skip, and the reason they give.
+type TestSkip = { Reason: string option }
+
+/// What a language adapter reads off a test: a definition a test attribute
+/// marks, or an Expecto or Fuchu test written in a [<Tests>] value.
+type TestFacts =
+    { /// The fully qualified name test runners give it: namespace, types joined by +, name.
+      Id: string
+      Attributes: string list
+      /// Trait, Category and TestCategory attributes, as name=value.
+      Traits: string list
+      Parameterized: bool
+      Invocations: Invocation list
+      Skip: TestSkip option
+      /// The time limit its attributes give as a literal, in milliseconds.
+      TimeoutMs: int option
+      /// Its body holds no statements.
+      Empty: bool
+      /// FsCheck checks what it returns, so it needs no assertion call.
+      ChecksResult: bool
+      /// A runner may put the assembly name before its id: a test that is a
+      /// whole [<Tests>] value, its name holding no list's label.
+      AssemblyPrefixed: bool
+      /// Its text, attributes and signature included.
+      Source: string }
+
+/// A body token as clone windows read it: a local keeps its name for each
+/// window to number. Structure is a local, keyword, literal, bracket or
+/// separator, as its language reads them, saying nothing copied alone.
+[<Struct>]
+type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool }
+
+/// One definition as a language adapter reads it.
+type ParsedUnit =
+    { Name: string
+      Kind: string
+      Container: string
+      Line: int
+      Column: int
+      EndLine: int
+      /// Line ranges of named helpers inside it, measured as units of their own.
+      Helpers: (int * int) list
+      Params: int
+      Private: bool
+      /// Never a cleanup candidate: overrides, interface members, attributed or entry points.
+      Pinned: bool
+      /// A test framework runs it around the tests of its type without naming
+      /// it: a constructor, Dispose, InitializeAsync, or setup or teardown.
+      Fixture: bool
+      Operators: string list
+      Operands: string list
+      Decisions: string list
+      Flow: Flow
+      Lloc: int
+      Tokens: string list
+      /// The body's tokens, signature aside.
+      BodyTokens: BodyToken array
+      References: string list
+      TestFacts: TestFacts option }
+
+/// One file as a language adapter reads it.
+type ParsedFile =
+    { Namespaces: string list
+      Imports: string list
+      Declares: string list
+      Mentions: Map<string, int>
+      TopDecisions: string list
+      TopFlow: Flow
+      Units: ParsedUnit list
+      Tokens: string list
+      Classes: LineClass array
+      Ignores: IgnoreMarker list
+      Lints: LintFinding list }
+
+type FunctionMetrics =
+    { Name: string
+      /// The name as code refers to it, without its container.
+      SimpleName: string
+      Kind: string
+      Container: string
+      Line: int
+      Column: int
+      EndLine: int
+      Params: int
+      Private: bool
+      Pinned: bool
+      /// A test framework runs it around the tests of its type without naming
+      /// it: a constructor, Dispose, InitializeAsync, or setup or teardown.
+      Fixture: bool
+      Lloc: int
+      Cyclomatic: int
+      Cognitive: int
+      Nesting: int
+      Halstead: HalsteadMeasures
+      Locs: Locs
+      CompressedSize: int
+      Maintainability: MaintainabilityIndex option
+      FanIn: int option
+      FanOut: int option
+      Reach: int option
+      Tokens: string list
+      BodyTokens: BodyToken array
+      References: string list
+      TestFacts: TestFacts option }
+
+type FileMetrics =
+    { Path: string
+      Language: string
+      Namespaces: string list
+      Imports: string list
+      Declares: string list
+      Mentions: Map<string, int>
+      Loc: Locs
+      Functions: FunctionMetrics list
+      Halstead: HalsteadMeasures
+      Lloc: int
+      Cyclomatic: int
+      Cognitive: int
+      Maintainability: MaintainabilityIndex option
+      Entropy: float
+      WordCounts: Map<string, int>
+      CompressedSize: int
+      Redundancy: float option
+      EfferentCoupling: int
+      AfferentCoupling: int
+      Instability: float option
+      InstabilityBand: string
+      Changes: int option
+      Test: bool
+      Words: int
+      Surprisal: float option
+      Ignores: IgnoreMarker list
+      Lints: LintFinding list }
+
+type Violation =
+    { Rule: string
+      Value: float
+      Limit: float
+      Band: Band }
+
+type QueueEntry =
+    { Kind: string
+      Name: string
+      Path: string
+      Line: int
+      EndLine: int
+      /// Metric name and value, in display order; absent metrics are left out.
+      Metrics: (string * float) list
+      Changes: int option
+      Violations: Violation list
+      Severity: Band
+      Actions: string list
+      Score: float }
+
+type HotspotEntry =
+    { Path: string
+      Changes: int
+      Complexity: int
+      Risk: float }
+
+type Commit =
+    { Sha: string
+      Date: string
+      Subject: string
+      Delta: float
+      Files: string list
+      Z: float option }
+
+type UnusualFile =
+    { Path: string
+      Surprisal: float
+      Words: int
+      Z: float }
+
+type Place =
+    { Path: string
+      Name: string
+      Line: int
+      EndLine: int }
+
+type Duplicate = { Distance: float; A: Place; B: Place }
+
+/// Source lines FromLine..ToLine, both included.
+type LineRange = { FromLine: int; ToLine: int }
+
+type ClonePartner =
+    { Place: Place
+      SharedWindows: int
+      /// The clone's own lines in the windows it shares with this partner.
+      OwnLines: LineRange list
+      PartnerLines: LineRange list
+      /// Bits a token over the tokens its shared windows cover, as min-entropy filters on.
+      Entropy: float }
+
+/// A definition whose body token windows also occur in other definitions.
+type Clone =
+    { Place: Place
+      Language: string
+      Density: float
+      ClonedWindows: int
+      /// Those that hold more than structure, as Clones.carriers reads them.
+      TotalWindows: int
+      /// Most shared windows first.
+      Partners: ClonePartner list }
+
+/// A definition in a clone family, and the lines it shares with the others.
+type CloneMember = { Definition: Place; Lines: LineRange list }
+
+/// Clones that copy the same code: partner pairs joined wherever two of them
+/// meet at a definition and share enough of the same windows to pair on.
+type CloneFamily =
+    { Language: string
+      /// The lines its members share, summed over them.
+      CopiedLines: int
+      Pairs: int
+      /// Most copied lines first.
+      Members: CloneMember list }
+
+/// A test's results over the test runs read.
+type TestHistory =
+    { Runs: int
+      Failures: int
+      /// The day of the last failed run, yyyy-MM-dd in UTC.
+      LastFailure: string option
+      MedianDurationMs: float }
+
+/// One test in the inventory.
+type TestCase =
+    { Id: string
+      Place: Place
+      Column: int
+      Language: string
+      /// xunit, nunit, mstest, expecto or fuchu, from its attributes or the file's imports.
+      Framework: string option
+      Traits: string list
+      Parameterized: bool
+      Assertions: string list
+      Skip: TestSkip option
+      TimeoutMs: int option
+      /// SHA-256 of its text, so a verdict on an older version can be told apart.
+      SourceHash: string
+      Source: string
+      /// The production functions it refers to, directly or through test code.
+      Refers: Place list
+      /// Its results in the test runs read, if any mention it.
+      History: TestHistory option }
+
+/// Two tests that read alike: the cosine of their TF-IDF word vectors.
+type SimilarTests = { Similarity: float; A: TestCase; B: TestCase }
+
+type TestInventory =
+    { Cases: TestCase list
+      /// How many test run files were read.
+      Runs: int
+      Similar: SimilarTests list
+      /// Production functions no test reaches, directly or through other code.
+      /// Empty when there are no tests.
+      Unreached: Place list }
+
+type CleanupEntry = { Path: string; Name: string; Line: int }
+
+type CleanupCandidates =
+    { UnusedPrivate: CleanupEntry list
+      UnusedPublic: CleanupEntry list }
+
+type Change =
+    { Entry: QueueEntry
+      BeforeScore: float
+      Changed: (string * (float * float)) list }
+
+type SinceBaseline =
+    { Fixed: QueueEntry list
+      Improved: Change list
+      Worse: Change list
+      New: QueueEntry list
+      Unchanged: int
+      NotAnalyzed: QueueEntry list }
+
+type FileError = { Path: string; Error: string }
+
+type Summary =
+    { Files: int
+      Unreadable: int
+      Loc: int
+      Sloc: int
+      Cloc: int
+      Functions: int
+      Cyclomatic: int
+      Cognitive: int
+      AvgCyclomatic: float option
+      AvgMaintainability: float option
+      AvgInstability: float option
+      AvgEntropy: float option
+      AvgRedundancy: float option
+      Duplicates: int
+      Clones: int
+      CloneFamilies: int
+      Tests: int
+      TestFiles: int
+      SimilarTests: int
+      Lints: int }
+
+type Limits = Map<string, Map<string, float>>
+
+/// How many files each rule left out: the generated-code rules, and the
+/// --exclude and config globs.
+type LeftOut =
+    { Generated: Map<string, int>
+      Excluded: Map<string, int> }
+
+type AnalysisResult =
+    { Files: FileMetrics list
+      Errors: FileError list
+      Edges: (string * string) list
+      Summary: Summary
+      LeftOut: LeftOut
+      Queue: QueueEntry list
+      Hotspots: HotspotEntry list
+      UnusualChanges: (int * Commit list) option
+      UnusualFiles: UnusualFile list
+      Duplicates: Duplicate list
+      Clones: Clone list
+      /// Most copied lines first.
+      CloneFamilies: CloneFamily list
+      /// Whether Duplicates and Clones take in test code.
+      DuplicatesInTests: bool
+      Tests: TestInventory
+      Cleanup: CleanupCandidates
+      Lints: LintFinding list
+      Changes: Map<string, int> option
+      Days: int option
+      Thresholds: Limits
+      SinceBaseline: SinceBaseline option }

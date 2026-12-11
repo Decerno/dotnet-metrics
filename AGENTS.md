@@ -1,0 +1,21 @@
+# Notes for agents
+
+## Reuse, don't re-implement
+
+- **Hashing:** a hash that must be stable across processes goes through `Fnv` (`src/DotnetMetrics/Fnv.fs`, 64-bit FNV-1a). `String.GetHashCode` changes from run to run. Don't write the FNV constants out again.
+- **Normalized tokens:** `Syntax.normalize` (near-duplicates, compression) and `Syntax.bodyTokens` (clone windows) share `Syntax.literals`, which folds the pieces of one string literal into one. Change string handling there, once.
+- **Per-language thresholds:** a threshold that differs by language is a key with a language suffix, such as `clones.min-shared-windows-vb` or `duplicates.min-tokens-fsharp`. Each needs:
+  - a default and a check in `Thresholds.fs`;
+  - a `following` line in `Thresholds.withDefaults`, so a config that sets only the base key scales the language's value in proportion to the defaults;
+  - one function giving the key and default by language, like `Clones.sharedWindows`.
+
+  Known exception: near-duplicates still pick `min-tokens-fsharp` inline in `Core.fs`. Give it such a function if you add another language to it.
+
+- **Deep syntax trees:** a generated table or long block nests tens of thousands of levels, and a stack overflow kills the whole run. Each file is analyzed on `LargeStack.run`'s 256 MB stack. A new recursive walker calls `LargeStack.guard ()` once per level, so a tree too deep even for that fails only its file. It also must not build a list per level, which is quadratic on a long block (see `FSharpLang.gather`).
+
+## Running
+
+- Run the tests with `dotnet run --project tests/DotnetMetrics.Tests`. `dotnet test` exits 0 but prints no results, so a pass there proves nothing.
+- The dev VM has 2 cores, 7.7 GB of RAM and no swap. One analyzer run on dotnet/efcore or dotnet/fsharp peaks at 2–3 GB, and two at once got the OOM killer to take down the whole tmux session. Run one at a time, never alongside a build, and under a cap:
+  `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 <analyzer> <repo> <out>`
+- A JSON report on efcore is over 1 GB: write it to a file, which `Program` streams, rather than to stdout or through `Json.render`, which hold it whole.

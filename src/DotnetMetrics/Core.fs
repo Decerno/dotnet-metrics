@@ -1,0 +1,445 @@
+/// The entry point: turn a project's C# and F# source into a metrics report.
+/// analyzeSource computes every metric for one file; analyzeFiles resolves
+/// coupling and the call graph across files and rolls the project up.
+module DotnetMetrics.Core
+
+open System.IO
+open FSharpPlus
+
+let private average (xs: float list) = if xs.IsEmpty then None else Some (List.average xs)
+
+/// The lines a definition's named helpers span, which are theirs; its first
+/// line stays its own.
+let private helperLines (u: ParsedUnit) =
+    u.Helpers |> List.collect (fun (s, e) -> [ max s (u.Line + 1) .. e ]) |> Set.ofList
+
+let private unitLocs (u: ParsedUnit) (classes: LineClass array) =
+    let theirs = helperLines u
+    Loc.tally [ for n in max 1 u.Line .. min u.EndLine classes.Length do
+                    if not (theirs.Contains n) then yield classes[n - 1] ]
+
+let private scopeIndex volume g lines (locs: Locs) =
+    Maintainability.index volume g lines (Maintainability.commentWeight locs.Loc locs.Cloc)
+
+let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : FunctionMetrics =
+    let h = Halstead.calculate u.Operators u.Operands
+    let cc = Cyclomatic.complexity u.Decisions
+    let locs = unitLocs u classes
+    { Name = (if u.Container = "" then u.Name else u.Container + "." + u.Name)
+      SimpleName = u.Name
+      Kind = u.Kind
+      Container = u.Container
+      Line = u.Line
+      Column = u.Column
+      EndLine = u.EndLine
+      Params = u.Params
+      Private = u.Private
+      Pinned = u.Pinned
+      Fixture = u.Fixture
+      Lloc = u.Lloc
+      Cyclomatic = cc
+      Cognitive = Cognitive.complexity u.Flow
+      Nesting = Cognitive.maxNesting u.Flow
+      Halstead = h
+      Locs = locs
+      CompressedSize = Compression.sizeOf u.Tokens
+      Maintainability = scopeIndex h.Volume (float cc) (float locs.Sloc) locs
+      FanIn = None
+      FanOut = None
+      Reach = None
+      Tokens = u.Tokens
+      BodyTokens = u.BodyTokens
+      References = u.References
+      TestFacts = u.TestFacts }
+
+/// A file's index is the original formula over the average volume, complexity
+/// and size of its definitions, plus its own comment ratio; summing them would
+/// make it a measure of how long the file is.
+let private fileIndex (fns: FunctionMetrics list) volume locs =
+    match fns |> List.filter (fun f -> f.Halstead.Length > 0) with
+    | [] -> None
+    | measured ->
+        scopeIndex volume (measured |> List.averageBy (_.Cyclomatic >> float)) (measured |> List.averageBy (_.Locs.Sloc >> float)) locs
+
+let private measure (lang: Language.Adapter) (marks: Set<string>) (path: string) (source: string) : FileMetrics =
+    let parsed = lang.Parse marks path source
+    let locs = Loc.tally parsed.Classes
+    let fns = parsed.Units |> List.map (functionMetrics parsed.Classes)
+    let fileH = Halstead.average (fns |> List.map _.Halstead)
+    let words = Entropy.words source
+    { Path = path
+      Language = lang.Id
+      Namespaces = parsed.Namespaces
+      Imports = parsed.Imports
+      Declares = parsed.Declares
+      Mentions = parsed.Mentions
+      Loc = locs
+      Functions = fns
+      Halstead = fileH
+      Lloc = fns |> List.sumBy _.Lloc
+      Cyclomatic = Cyclomatic.fileComplexity parsed.TopDecisions (fns |> List.map _.Cyclomatic)
+      Cognitive = Cognitive.complexity parsed.TopFlow + (fns |> List.sumBy _.Cognitive)
+      Maintainability = fileIndex fns fileH.Volume locs
+      Entropy = Entropy.entropy words
+      WordCounts = words |> List.countBy id |> Map.ofList
+      CompressedSize = Compression.sizeOf parsed.Tokens
+      Redundancy = Compression.redundancy parsed.Tokens
+      EfferentCoupling = 0
+      AfferentCoupling = 0
+      Instability = None
+      InstabilityBand = "isolated"
+      Changes = None
+      Test = false
+      Words = List.length words
+      Surprisal = None
+      Ignores = parsed.Ignores
+      Lints = parsed.Lints }
+
+/// One file's metrics, with marks the attributes that make a definition a test.
+let analyzeSourceWith (marks: Set<string>) (path: string) (source: string) : FileMetrics =
+    let lang =
+        match Language.ofPath path with
+        | Some l -> l
+        | None -> failwith $"not a language we analyze: {path}"
+    LargeStack.run (fun () -> measure lang marks path source)
+
+let analyzeSource path source = analyzeSourceWith Syntax.testAttributes path source
+
+let summarize (files: FileMetrics list) unreadable duplicates clones families (tests: TestInventory) lints : Summary =
+    let fns = files |> List.collect _.Functions
+    let code = files |> List.filter (fun f -> not f.Test)
+    { Files = files.Length
+      Unreadable = unreadable
+      Loc = files |> List.sumBy _.Loc.Loc
+      Sloc = files |> List.sumBy _.Loc.Sloc
+      Cloc = files |> List.sumBy _.Loc.Cloc
+      Functions = fns.Length
+      Cyclomatic = files |> List.sumBy _.Cyclomatic
+      Cognitive = files |> List.sumBy _.Cognitive
+      AvgCyclomatic = fns |> List.map (_.Cyclomatic >> float) |> average
+      AvgMaintainability = files |> List.choose (_.Maintainability >> Option.map _.WithoutComments) |> average
+      AvgInstability = files |> List.choose _.Instability |> average
+      AvgEntropy = code |> List.map _.Entropy |> average
+      AvgRedundancy = code |> List.choose _.Redundancy |> average
+      Duplicates = duplicates
+      Clones = clones
+      CloneFamilies = families
+      Tests = tests.Cases.Length
+      TestFiles = tests.Cases |> List.distinctBy _.Place.Path |> List.length
+      SimilarTests = tests.Similar.Length
+      Lints = lints }
+
+/// A function giving a file's hotspot risk, or None with too few changes. Test
+/// files aren't hotspots and don't set the scale.
+let private riskFn (limits: Limits) (files: FileMetrics list) =
+    let code = files |> List.filter (fun f -> not f.Test)
+    let limit = Thresholds.get limits "hotspot"
+    let maxChanges = code |> List.choose _.Changes |> List.fold max (int (limit "changes-floor"))
+    let maxComplexity = code |> List.map _.Cyclomatic |> List.fold max (int (limit "complexity-floor"))
+    fun (f: FileMetrics) ->
+        match f.Changes with
+        | Some c when not f.Test && float c >= limit "min-changes" -> Some (Hotspot.risk maxChanges maxComplexity c f.Cyclomatic)
+        | _ -> None
+
+/// Directories named test or tests, ending in Test or Tests (My.Lib.Tests,
+/// ApiIntegrationTest), or starting with Test and a capital (TestShopAPI).
+let defaultTestPaths = [ "test"; "tests"; "**/*Test"; "**/*Tests"; "**/Test[A-Z]*/**" ]
+
+type Options =
+    { Root: string
+      Exclude: string list
+      Ignored: string list
+      TestPaths: string list option
+      /// Directories, relative to Root, of projects whose project file marks them as tests.
+      TestProjects: string list
+      /// The calls that count as assertions, Inventory.defaultAssertionPatterns when None.
+      AssertionPatterns: string list option
+      /// Attributes that mark tests besides Syntax.testAttributes, such as SkippableFact.
+      ExtraTestAttributes: string list
+      /// Test run files (.trx): each one's path and text.
+      TestRuns: (string * string) list
+      /// Test run files that could not be read.
+      UnreadTestRuns: FileError list
+      ApiNamespaces: string list
+      ApiPaths: string list
+      /// Take test code into near-duplicate and clone detection.
+      DuplicatesInTests: bool
+      Thresholds: Limits
+      Linters: Map<string, string>
+      Changes: Map<string, int> option
+      Days: int
+      History: Commit list option
+      /// Identifier counts from files read only for what they refer to.
+      Outside: Map<string, int> }
+
+let defaultOptions =
+    { Root = "."
+      Exclude = []
+      Ignored = []
+      TestPaths = None
+      TestProjects = []
+      AssertionPatterns = None
+      ExtraTestAttributes = []
+      TestRuns = []
+      UnreadTestRuns = []
+      ApiNamespaces = []
+      ApiPaths = []
+      DuplicatesInTests = false
+      Thresholds = Map.empty
+      Linters = Map.empty
+      Changes = None
+      Days = 90
+      History = None
+      Outside = Map.empty }
+
+let private isTestPath opts rel =
+    Paths.testFile (defaultArg opts.TestPaths defaultTestPaths) rel || Paths.under opts.TestProjects rel
+
+/// Is path code analyzeDir would measure under root, and not a test?
+let codePath opts path =
+    let rel = Paths.relative opts.Root path
+    (Language.ofPath path).IsSome
+    && not (Paths.excluded opts.Exclude rel)
+    && not (Paths.ignored opts.Ignored rel)
+    && not (Paths.buildOutput rel)
+    && (Generated.byPath rel).IsNone
+    && not (isTestPath opts rel)
+
+let private markTest opts (f: FileMetrics) =
+    if isTestPath opts (Paths.relative opts.Root f.Path) then
+        { f with Test = true; Functions = f.Functions |> List.map (fun fn -> { fn with Kind = "test" }) }
+    else f
+
+/// [from, to] for each file mentioning a type or module another declares, where
+/// that file's namespace is visible: shared, imported, enclosing, or global.
+let dependencyEdges (files: FileMetrics list) =
+    let declaredBy =
+        files
+        |> List.collect (fun f -> f.Declares |> List.map (fun d -> d, f))
+        |> List.groupBy fst
+        |> Map.ofList
+        |> Map.map (fun _ xs -> List.map snd xs)
+    // VB finds a type whatever case it is written in; C# and F# only as declared
+    let declaredByLower =
+        declaredBy |> Map.toList |> List.groupBy (fst >> Syntax.nameKey "vb") |> List.map (fun (k, xs) -> k, xs |> List.collect snd) |> Map.ofList
+    let visible (a: FileMetrics) (b: FileMetrics) =
+        let enclosing = a.Namespaces |> List.collect (fun ns -> let parts = ns.Split '.' in [ for i in 1 .. parts.Length -> String.concat "." parts[.. i - 1] ])
+        let scope = (enclosing @ a.Imports) |> List.map (Syntax.nameKey a.Language) |> Set.ofList
+        b.Namespaces.IsEmpty || b.Namespaces |> List.exists (Syntax.nameKey a.Language >> scope.Contains)
+    let declaring (a: FileMetrics) name =
+        if Syntax.caseInsensitive a.Language then Map.tryFind (Syntax.nameKey a.Language name) declaredByLower else Map.tryFind name declaredBy
+        |> Option.defaultValue []
+    [ for a in files do
+          for KeyValue (name, _) in a.Mentions do
+              for b in declaring a name do
+                  if b.Path <> a.Path && visible a b then yield a.Path, b.Path ]
+    |> List.distinct
+
+let private withCoupling edges (files: FileMetrics list) =
+    let eff = Coupling.efferent edges
+    let aff = Coupling.afferent edges
+    let count m p = Map.tryFind p m |> Option.map Set.count |> Option.defaultValue 0
+    files
+    |> List.map (fun f ->
+        let ce, ca = count eff f.Path, count aff f.Path
+        let i = if ce + ca > 0 then Some (Coupling.instability ce ca) else None
+        { f with
+            EfferentCoupling = ce
+            AfferentCoupling = ca
+            Instability = i
+            InstabilityBand = i |> Option.map Coupling.band |> Option.defaultValue "isolated" })
+
+let private withSurprisal (files: FileMetrics list) =
+    let code = files |> List.filter (fun f -> not f.Test)
+    let scores = List.zip (code |> List.map _.Path) (Entropy.surprisals (code |> List.map _.WordCounts)) |> Map.ofList
+    files |> List.map (fun f -> { f with Surprisal = Map.tryFind f.Path scores |> Option.flatten })
+
+/// The definitions near-duplicate and clone detection compare: test code only
+/// when inTests.
+let private copyCandidates inTests (files: FileMetrics list) =
+    [ for f in files do
+          for fn in f.Functions do
+              if inTests || fn.Kind <> "test" then
+                  yield f, fn, { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine } ]
+
+let private clones limits candidates =
+    let limit = Thresholds.get limits "clones"
+    Clones.analyzeWith
+        { Window = int (limit "window-tokens")
+          MinDensity = limit "min-density"
+          MinSharedWindows = fun language -> int (limit (Clones.sharedWindowsKey language))
+          MinEntropy = limit "min-entropy" }
+        [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
+              { Clones.Place = place; Clones.Language = f.Language; Clones.Tokens = fn.BodyTokens } ]
+
+let private nearDuplicates limits candidates =
+    let limit = Thresholds.get limits "duplicates"
+    Compression.nearDuplicates
+        [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
+              { Compression.Place = place; Compression.Language = f.Language; Compression.Tokens = fn.Tokens } ]
+        (limit "max-distance")
+        (fun language -> int (limit (if language = "fsharp" then "min-tokens-fsharp" else "min-tokens")))
+
+/// The files, the files that couldn't be read, and how many files each
+/// generated-code rule left out.
+let private load root (marks: Set<string>) (loaders: (string * (unit -> string)) list) =
+    let outcome (path, read: unit -> string) =
+        match Generated.byPath (Paths.relative root path) with
+        | Some rule -> Choice3Of3 rule
+        | None ->
+            try
+                let source = read ()
+                match Generated.bySource path source with
+                | Some rule -> Choice3Of3 rule
+                | None -> Choice1Of3 (analyzeSourceWith marks path source)
+            with e -> Choice2Of3 { Path = path; Error = e.Message }
+    // files are measured one per core, and kept in the order given
+    let loaders = Array.ofList loaders
+    let measured = Array.zeroCreate loaders.Length
+    let cores = System.Threading.Tasks.ParallelOptions (MaxDegreeOfParallelism = System.Environment.ProcessorCount)
+    System.Threading.Tasks.Parallel.For (0, loaders.Length, cores, fun i -> measured[i] <- outcome loaders[i]) |> ignore
+    let outcomes = List.ofArray measured
+    List.choose (function Choice1Of3 f -> Some f | _ -> None) outcomes,
+    List.choose (function Choice2Of3 e -> Some e | _ -> None) outcomes,
+    List.choose (function Choice3Of3 rule -> Some rule | _ -> None) outcomes |> List.countBy id |> Map.ofList
+
+let private untestedNote = "No test reaches it: cover it before refactoring."
+
+/// The queue with a note on each function no test reaches.
+let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
+    let places = unreached |> List.map (fun p -> p.Path, p.Line, p.Name) |> Set.ofList
+    queue
+    |> List.map (fun e -> if e.Kind <> "file" && places.Contains (e.Path, e.Line, e.Name) then { e with Actions = e.Actions @ [ untestedNote ] } else e)
+
+let analyzeLoaded loaders (opts: Options) : AnalysisResult =
+    let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes
+    let files, errors, generated = load opts.Root marks loaders
+    let edges = dependencyEdges files
+    let files =
+        files
+        |> List.map (markTest opts)
+        |> withCoupling edges
+        |> List.map (fun f -> { f with Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0) })
+        |> CallGraph.annotate
+        |> withSurprisal
+    let links = CallGraph.testLinks files
+    let runs, runErrors =
+        opts.TestRuns
+        |> List.map (fun (path, xml) -> try Choice1Of2 (Trx.read xml) with e -> Choice2Of2 { Path = path; Error = e.Message })
+        |> List.partitionMap id
+    let errors = errors @ opts.UnreadTestRuns @ runErrors
+    let tests =
+        [ for f in files do
+              for fn in f.Functions do
+                  match fn.TestFacts with
+                  | Some t ->
+                      t.Id
+                      if t.AssemblyPrefixed then
+                          match TestProjects.assemblyOf f.Path with
+                          | Some a -> a + "." + t.Id
+                          | None -> ()
+                  | None -> () ]
+        |> set
+    let history = Trx.history tests runs
+    let cases = Inventory.cases (defaultArg opts.AssertionPatterns Inventory.defaultAssertionPatterns) links.Refers history TestProjects.assemblyOf files
+    let files = Inventory.withTestLints cases files
+    let limits = Thresholds.withDefaults opts.Thresholds
+    let riskOf = riskFn limits files
+    let z = Thresholds.get limits "unusual" "z"
+    let cleanup =
+        { UnusedPrivate = Cleanup.unusedPrivate files
+          UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
+    let queue, cleanup, lints = Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters
+    let candidates = copyCandidates opts.DuplicatesInTests files
+    let duplicates = nearDuplicates limits candidates
+    let clones, families = clones limits candidates
+    let similar = Thresholds.get limits "similar-tests"
+    let tests =
+        { Cases = cases
+          Runs = runs.Length
+          Similar = TestSimilarity.pairs (similar "min-similarity") (int (similar "max-neighbours")) cases
+          Unreached = links.Unreached }
+    { Files = files
+      Errors = errors
+      Edges = edges
+      Summary = summarize files errors.Length duplicates.Length clones.Length families.Length tests lints.Length
+      LeftOut = { Generated = generated; Excluded = Map.empty }
+      Queue = withTestNotes links.Unreached queue
+      Hotspots = Queue.hotspots limits files riskOf
+      UnusualChanges = opts.History |> Option.map (fun h -> h.Length, Entropy.unusualChanges h z)
+      UnusualFiles =
+        Entropy.unusualFiles (files |> List.filter (fun f -> not f.Test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
+      Duplicates = duplicates
+      Clones = clones
+      CloneFamilies = families
+      DuplicatesInTests = opts.DuplicatesInTests
+      Tests = tests
+      Cleanup = cleanup
+      Lints = lints
+      Changes = opts.Changes
+      Days = opts.Changes |> Option.map (fun _ -> opts.Days)
+      Thresholds = limits
+      SinceBaseline = None }
+
+let analyzeFiles (sources: (string * string) list) opts =
+    analyzeLoaded (sources |> List.map (fun (p, s) -> p, (fun () -> s))) opts
+
+/// Every file under dir, as the analyzer writes paths, leaving out hidden
+/// directories, bin, obj and packages. Directory links aren't followed, so a
+/// link loop can't list a file twice.
+let private filesUnder (dir: string) =
+    let rec walk (d: string) =
+        seq {
+            for f in Directory.EnumerateFiles d do
+                yield f
+            for sub in Directory.EnumerateDirectories d do
+                let name = Path.GetFileName sub
+                let link = File.GetAttributes(sub).HasFlag FileAttributes.ReparsePoint
+                if not link && not (name.StartsWith ".") && name <> "bin" && name <> "obj" && name <> "packages" && name <> "node_modules" then
+                    yield! walk sub
+        }
+    walk dir
+    |> Seq.map (fun f -> Paths.prefixed dir (Path.GetRelativePath(dir, f).Replace ('\\', '/')))
+    |> List.ofSeq
+
+let private sources files = files |> List.filter (Language.ofPath >> Option.isSome) |> List.sort
+
+/// Every C#, F# and VB file under dir, as filesUnder lists them.
+let sourceFiles dir = sources (filesUnder dir)
+
+let private parentOf (path: string) =
+    match path.LastIndexOf '/' with
+    | -1 -> ""
+    | i -> path.Substring (0, i)
+
+/// The directories, relative to dir, of the test projects among files.
+let private testProjectsAmong dir files =
+    files
+    |> List.filter (fun p -> TestProjects.isProjectFile p && (try TestProjects.isTestProject (File.ReadAllText p) with _ -> false))
+    |> List.map (Paths.relative dir >> parentOf)
+    |> List.distinct
+
+/// The directories, relative to dir, of the test projects under it.
+let testProjects dir = testProjectsAmong dir (filesUnder dir)
+
+/// Analyze every source file under a directory. Excluded files are still read
+/// for what they refer to, so code only they call isn't reported unused; what
+/// git ignores isn't read at all. Files under a test project are tests, besides
+/// those the test paths name.
+let analyzeDir dir (opts: Options) =
+    let files = filesUnder dir
+    let opts = { opts with Root = dir; TestProjects = testProjectsAmong dir files }
+    let all = sources files |> List.filter (fun p -> not (Paths.ignored opts.Ignored (Paths.relative dir p)))
+    let globOf p = opts.Exclude |> List.tryFind (fun g -> Paths.globMatch g (Paths.relative dir p))
+    let excluded, included = all |> List.partition (globOf >> Option.isSome)
+    let outside =
+        excluded
+        |> List.choose (fun p ->
+            try
+                let text = File.ReadAllText p
+                Some (System.Text.RegularExpressions.Regex.Matches (text, "[A-Za-z_][A-Za-z0-9_]*") |> Seq.countBy _.Value |> Map.ofSeq)
+            with _ -> None)
+        |> List.fold (Map.unionWith (+)) Map.empty
+    let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside }
+    let byGlob = excluded |> List.choose globOf |> List.countBy id |> Map.ofList
+    { result with LeftOut = { result.LeftOut with Excluded = byGlob } }

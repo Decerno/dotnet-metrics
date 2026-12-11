@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dotnet-metrics</ToolCommandName>
+    <PackageId>Decerno.DotnetMetrics</PackageId>
+    <Version>1.0.0</Version>
+    <Description>Code metrics for C#, F# and Visual Basic: complexity, Halstead, maintainability, coupling, hotspots, unusual changes, near-duplicates and a ranked refactoring queue.</Description>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PackageLicenseExpression>EPL-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/decerno/dotnet-metrics</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/decerno/dotnet-metrics.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>metrics;complexity;halstead;maintainability;roslyn;fsharp;csharp;vb;dotnet-tool</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Model.fs" />
+    <Compile Include="Rules.fs" />
+    <Compile Include="Halstead.fs" />
+    <Compile Include="Cyclomatic.fs" />
+    <Compile Include="LargeStack.fs" />
+    <Compile Include="Cognitive.fs" />
+    <Compile Include="Maintainability.fs" />
+    <Compile Include="Loc.fs" />
+    <Compile Include="Coupling.fs" />
+    <Compile Include="Hotspot.fs" />
+    <Compile Include="Calls.fs" />
+    <Compile Include="Entropy.fs" />
+    <Compile Include="Deflate.fs" />
+    <Compile Include="Fnv.fs" />
+    <Compile Include="MinHash.fs" />
+    <Compile Include="Compression.fs" />
+    <Compile Include="Clones.fs" />
+    <Compile Include="TestSimilarity.fs" />
+    <Compile Include="Paths.fs" />
+    <Compile Include="TestProjects.fs" />
+    <Compile Include="Generated.fs" />
+    <Compile Include="Thresholds.fs" />
+    <Compile Include="Queue.fs" />
+    <Compile Include="Baseline.fs" />
+    <Compile Include="Lint.fs" />
+    <Compile Include="Syntax.fs" />
+    <Compile Include="RoslynTests.fs" />
+    <Compile Include="CSharp.fs" />
+    <Compile Include="VisualBasic.fs" />
+    <Compile Include="FSharpLang.fs" />
+    <Compile Include="Language.fs" />
+    <Compile Include="Git.fs" />
+    <Compile Include="Config.fs" />
+    <Compile Include="CallGraph.fs" />
+    <Compile Include="Cleanup.fs" />
+    <Compile Include="Ignore.fs" />
+    <Compile Include="Trx.fs" />
+    <Compile Include="Inventory.fs" />
+    <Compile Include="Core.fs" />
+    <Compile Include="Report.fs" />
+    <Compile Include="Json.fs" />
+    <Compile Include="Sarif.fs" />
+    <Compile Include="Html.fs" />
+    <Compile Include="Program.fs" />
+    <EmbeddedResource Include="Resources/report.css" LogicalName="DotnetMetrics.Resources.report.css" />
+    <EmbeddedResource Include="Resources/report.js" LogicalName="DotnetMetrics.Resources.report.js" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Update="FSharp.Core" Version="10.0.115" />
+    <PackageReference Include="FSharpPlus" Version="1.9.1" />
+    <PackageReference Include="FSharp.Compiler.Service" Version="43.10.115" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="4.14.0" />
+  </ItemGroup>
+</Project>

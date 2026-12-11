@@ -1,2 +1,492 @@
 # dotnet-metrics
-Code metrics for C#, F# and Visual Basic: complexity, Halstead, maintainability, coupling, hotspots, unusual changes, near-duplicates and a ranked refactoring queue.
+
+A code metrics tool for C#, F# and Visual Basic, written in F#. It is a port of
+[jolt-metrics](https://github.com/jlt-commons/jolt-metrics), which does the same
+for Clojure and Scheme. It computes cyclomatic and cognitive complexity,
+Halstead metrics, the maintainability index and coupling. It also finds unusual
+commits, files whose vocabulary doesn't fit the project, and near-copies of
+methods. The report opens with a ranked refactoring queue: what to clean up
+first, and why.
+
+## Metrics
+
+| Metric | Source | What it measures |
+|---|---|---|
+| LOC / SLOC / CLOC | `Loc` | total, source and comment lines |
+| Cyclomatic complexity | `Cyclomatic` | independent paths |
+| Cognitive complexity | `Cognitive` | how hard the control flow is to read |
+| Halstead metrics | `Halstead` | vocabulary, length, volume, difficulty, effort, time, bugs |
+| Maintainability index | `Maintainability` | composite: Halstead volume + cyclomatic + LOC |
+| Nesting depth | `Cognitive` | how deeply control structures nest |
+| Coupling / instability | `Coupling` | afferent/efferent coupling between files, by the types and modules they name |
+| Fan-in / fan-out / reach | `Calls`, `CallGraph` | per method: how many refer to it, how many it refers to, how many depend on it at any distance |
+| Hotspot risk | `Hotspot` | how complex a file is and how often it changes |
+| Unusual changes | `Entropy`, `Git` | commits that changed the code's information content far more than usual |
+| Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project |
+| Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
+| Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
+| Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
+| Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
+| Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
+| Test links | `CallGraph` | the production functions each test refers to, and those no test reaches |
+| Lint findings | `Lint`, the adapters | likely bugs and needless work in C#, F# and VB |
+| Since the baseline | `Baseline` | what a refactor changed: the queue entries fixed, improved, made worse or added since an earlier run |
+
+## Usage
+
+```console
+dotnet run --project src/DotnetMetrics -- src                 # print the Markdown report
+dotnet run --project src/DotnetMetrics -- src report.html     # one page to share
+dotnet run --project src/DotnetMetrics -- src --format json   # for tools, LLMs and --baseline
+dotnet run --project src/DotnetMetrics -- src --format sarif  # for code scanning
+```
+
+Install it from NuGet as a .NET tool:
+
+```console
+dotnet tool install --global Decerno.DotnetMetrics
+dotnet-metrics src report.html
+```
+
+Or pack and install it from source:
+
+```console
+dotnet pack src/DotnetMetrics -c Release
+dotnet tool install --global --add-source src/DotnetMetrics/bin/Release Decerno.DotnetMetrics
+```
+
+Churn, hotspots and unusual changes need `git` on the PATH.
+
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--format md\|json\|html\|sarif` | from the output file, else `md` | Markdown for reading, JSON for tools, HTML to share, SARIF for code scanning |
+| `--top N` | 25 | queue entries to show in Markdown and HTML |
+| `--days N` | 90 | how much git history counts as recent churn |
+| `--commits N` | 500 | how many recent commits to check for unusual changes |
+| `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
+| `--no-gitignore` | | analyze files git ignores too |
+| `--duplicates-in-tests` | `duplicatesInTests` in the config, else off | look for near-duplicates and clones in test code too; test definitions are marked `(test)`, and `"test": true` in JSON |
+| `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
+| `--config FILE` | `<dir>/.dotnet-metrics.json` | the config file |
+| `--baseline FILE` | | an earlier `--format json` report; the report then opens with what the queue gained and lost since |
+| `--trx DIR` | `trxFolder` in the config | test run results (`.trx`, from `dotnet test --logger trx`) under DIR, read for each test's runs and failures |
+
+To check a refactor, save the report before it and compare after:
+
+```console
+dotnet-metrics src before.json
+dotnet-metrics src --baseline before.json
+```
+
+The command exits 2 on bad usage, a bad config or a missing directory, and 1
+when it can't write the output file. A file
+that doesn't parse doesn't fail the run; the report lists it under
+`Files not analyzed`. F# that the compiler accepts only behind a flag still
+parses: FSharp.Core's inline IL and library-only constructs, and indentation
+that `--strict-indentation-` allows. Generated code is skipped: files with an
+`<auto-generated>` marker in the comments before their first line of code,
+`*.g.cs`/`.vb`, `*.g.i.cs`/`.vb`, `*.Designer.cs`/`.vb`, `*.generated.cs`/`.vb`,
+`TemporaryGeneratedFile_*.cs`, anything under the upgrade wizard's
+`MigrationBackup/` and `_UpgradeReport_Files/`, and EF Core migrations: a C#
+class deriving from `Migration` that overrides `Up(MigrationBuilder ...)`, or a
+VB one that `Inherits Migration` and `Overrides Sub Up`. EF writes no header on
+those, only on their `.Designer` files and the model snapshot. File names match
+whatever their case. The summary says how many files each of these rules, and each
+`--exclude` or config `exclude` glob, left out. `bin/`, `obj/`, `packages/` and
+hidden directories are skipped without a count.
+
+### Configuration
+
+Put project settings in `.dotnet-metrics.json` in the analyzed directory.
+Comments and trailing commas are allowed:
+
+```json
+{
+  "exclude": ["vendor/**", "**/Migrations/**"],
+  "testPaths": ["test", "tests", "**/*.Tests"],
+  "apiNamespaces": ["My.Lib", "My.Lib.Api.*"],
+  "apiPaths": ["src/My.Lib/Public"],
+  "thresholds": {
+    "cyclomatic": { "warning": 8, "critical": 15 },
+    "duplicates": { "max-distance": 0.3 }
+  },
+  "linters": { "missing-docstring": "warning", "empty-catch": "off" },
+  "assertionPatterns": ["*Assert.*", "*.Should*", "Check.*"],
+  "extraTestAttributes": ["SkippableFact"],
+  "trxFolder": "TestResults",
+  "duplicatesInTests": false
+}
+```
+
+Every problem in a config is reported at once, and a bad config stops the run.
+The globs and the threshold keys work as in jolt-metrics; `[A-Z]` and `[!A-Z]`
+match one character. Test code is measured but never queued, never called
+unused, and left out of near-duplicate and clone detection unless
+`duplicatesInTests` or `--duplicates-in-tests` takes it in. Test code is every
+file under a test project or a test path. A test project is a folder holding a
+`.csproj`, `.fsproj` or `.vbproj` that sets `<IsTestProject>true</IsTestProject>`,
+builds on `MSTest.Sdk`, or references `Microsoft.NET.Test.Sdk`, `xunit`,
+`xunit.v3`, `NUnit`, `MSTest` or `MSTest.TestFramework` (an old-style project:
+`nunit.framework`, `xunit.core` or the Visual Studio unit test framework).
+`<IsTestProject>false</IsTestProject>` says it isn't. Project files are read as
+XML, not evaluated. The default test paths are directories at any depth named
+`test` or `tests`, ending in `Test` or `Tests` (`Tests`, `My.Lib.Tests`,
+`ApiIntegrationTest`), or starting with `Test` and a capital letter
+(`TestShopAPI`, and also `TestData` or `TestUtilities`, but not `Testing` or
+`Testimonials`): `["test", "tests", "**/*Test", "**/*Tests", "**/Test[A-Z]*/**"]`.
+A `testPaths` list replaces these defaults; test projects are found either way.
+
+The defaults go by folder name only, so they also catch production code in a
+folder that happens to be named like a test: `LoadTest`, `AbTest`, `SpeedTest`
+or `TestHarness` all match. Everything in such a folder counts as test code,
+so it's never queued, never called unused, and left out of near-duplicate and
+clone detection. If a report seems to be missing a folder, check whether its
+name matches. To fix it, list your own test paths, which replace the defaults
+(test projects are still found from their project files):
+
+```json
+{ "testPaths": ["test", "tests", "**/*.Tests", "**/*.IntegrationTests"] }
+```
+
+Methods with `[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`, `[Property]` and
+the like are tests wherever they are.
+
+#### Thresholds
+
+| Key | Default |
+|---|---|
+| `cyclomatic` | `{ "warning": 10, "critical": 20 }` |
+| `cognitive` | `{ "warning": 15, "critical": 25 }` |
+| `nesting` | `{ "warning": 3, "critical": 5 }` |
+| `lines` | `{ "warning": 20, "critical": 50 }` |
+| `params` | `{ "warning": 4, "critical": 7 }` |
+| `maintainability` | `{ "warning": 38.0, "critical": 10.0 }` (lower is worse) |
+| `file-lines` | `{ "warning": 500, "critical": 1000 }` |
+| `efferent` | `{ "warning": 19, "critical": 39 }` |
+| `hotspot` | `{ "warning": 0.5, "critical": 0.8, "min-changes": 3, "changes-floor": 20, "complexity-floor": 100 }` |
+| `unusual` | `{ "z": 3.0 }` |
+| `duplicates` | `{ "max-distance": 0.35, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
+| `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
+| `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
+
+`duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
+and `min-tokens-fsharp` in F#, which says the same in fewer tokens: the
+editing-scenario function takes 51 tokens in C#, 42 in VB and 38 in F#. A config
+that sets only `min-tokens` gets three quarters of it for F#.
+
+`clones` cuts each body into windows of `window-tokens` tokens, one starting
+at every token, and lists a definition when at least `min-density` of its
+windows that hold more than structure (below) occur in another definition,
+counting only partners that share at least `min-shared-windows` of them in C#,
+`min-shared-windows-vb` in VB and `min-shared-windows-fsharp` in F#. Strings are blanked and locals are numbered by
+first appearance within each window, so `a = b; c = a;` matches `x = y; z = x;`
+but not `x = y; z = w;`. A window counts only if it holds more than
+structure: a name other than a local, an operator such as `+`, `==` or `.`, or a
+call or index of a local. Locals, keywords, literals, brackets and separators
+are structure, except keywords that are operators (C#'s `is`, `as`, `typeof`,
+`new`; VB's `AndAlso`, `IsNot`, `TypeOf`, `CType` and the like; F#'s `new`,
+`upcast`, `downcast`). C#'s `:`, `=>`, `var`, `_` and `nameof`, VB's `NameOf`,
+and F#'s `|`, `->`, `:`, `_`, `Some`, `None`, `ValueSome`, `ValueNone`, `Ok`
+and `Error` are structure too. A window of `} else { return $0 ; }` or
+`return true ; } } return false ;` reads the same in any method, while
+`$0 = $0 + $1 ;` is the arithmetic of a copy. Structure-only windows count
+neither as shared nor towards a definition's windows. On dotnet/efcore this
+removes 614 of 52,274 partners, nearly all parameter lists forwarded whole
+(`( $0 , $1 , … $12 )`); on dotnet/fsharp 1,037 of 7,779, nearly all long tuple
+patterns such as `let (Args(a, b, c, …)) = args`. Layout doesn't count: the
+same code on one line or split over several makes the same windows, which the report maps back to the
+lines they span. A fifth is enough to list a long method that holds one copied
+block; a lower density mostly adds methods sharing a stray window. n windows
+mean `window-tokens` + n − 1 matching tokens in a row: 25 in C#, 24 in VB and
+22 in F# at the defaults, past short idioms such as a guard around a logging
+call. Each floor is the highest that still finds every editing scenario its
+language finds at a window of 20. A config that sets only `min-shared-windows`
+gets VB's and F#'s in the defaults' proportion, at least 1. Definitions with fewer than `window-tokens` + 2 body tokens aren't
+judged, but can be partners. 20 is the largest window that finds at least as
+many editing scenarios in every language as the 4-line windows did; 12 finds
+more copies in short methods and more stray matches; see
+`tests/DotnetMetrics.Tests/Fixtures/Clones/editing-scenarios`. Windows used to
+be lines, `clones.window`; a config that still sets it is refused.
+A partner is also left out when the tokens its shared windows cover have a
+Shannon entropy under `min-entropy` bits, each local counted as one symbol.
+When windows were lines, pairs under 2.5 bits on real projects were table-like
+code: type-mapping switches of `case` and `return`, runs of
+`sb.AppendLine("")` with the strings blanked, runs of closing brackets in
+object mappers. Real copies scored 2.5 bits and up; on dotnet/efcore those
+under 2.9 were mostly long argument lists, whose lines all read `$0 ,`. Token
+windows number locals across the window, so these mostly no longer match:
+dotnet/efcore's partners under 2.9 bits went from 2,781 to 385.
+Each partner in the JSON report carries this `entropy`. To pick a floor for a
+project, run with `"min-entropy": 0`, which keeps every partner, sort the
+partners by `entropy` and set `min-entropy` just above the highest one that
+isn't worth acting on. The lowest of the editing scenarios is 3.63 bits, so a
+floor up to 3.6 keeps them all.
+
+The Markdown and HTML reports list clones by family, not by definition: on
+large projects most clone pairs are a few families of methods that all copy
+the same lines, and fixing a family is one task. Each partner pair starts as
+a family, and two pairs that meet at a definition join when what each shares
+with it has at least `min-shared-windows` windows in common, and at least a
+quarter of the larger pair's. A family lists its definitions and the lines
+each shares, and its size: how many definitions, how many pairs, and the
+lines its definitions share, summed. Families come largest first by those
+lines. Joining through shared windows rather than through any partner keeps
+a method that shares one block with some methods and another block with
+others in two families instead of chaining them together, and the quarter
+keeps a whole copied method out of the family of an idiom it contains.
+On dotnet/efcore at the defaults, 3,987 cloned definitions make 1,903
+families. Joining definitions through any partner instead makes one family of 786
+definitions, mostly unrelated; joining pairs that share any window, one of
+341. Without the quarter, a 172-line method copied whole
+(`CommandBatchPreparer.AddUniqueValueEdges` and its copy under `eng/`) joins
+a family of 159 definitions that mostly have only an indexed `for` loop in
+common, and ranks it first. The `src/EFCore.Relational/Diagnostics` loggers, about 5,000 pairs
+when windows were lines, are mostly in five families: 47 of them with the
+other providers' logger methods in the largest (166 definitions), and
+families of 28, 22, 18 and 14. On dotnet/fsharp, 2,187 cloned definitions make
+1,352 families, the largest of 24 definitions.
+The JSON report keeps `clones`, one entry per definition with its partners,
+and adds `clone_families`, each with its `language`, `copied_lines`, `pairs`
+and `definitions`, each with its `lines`; `summary.clone_families` counts them.
+SARIF doesn't report clones.
+
+#### Lint rules
+
+| Rule | Default | Flags |
+|---|---|---|
+| `empty-catch` | warning | an empty `catch`/`Catch` block, or F# `with _ -> ()` |
+| `rethrow-caught` | warning | `throw ex;` (VB `Throw ex`) on the caught exception, which resets the stack trace |
+| `throw-without-inner` | warning | a new exception thrown in a `catch` (F# `with` handler) without the caught one as an argument; F# `failwith` and kin only where the handler names the exception. The caught exception counts only when passed whole, perhaps cast, inside a nested call or collection, or as an initializer value: `ex.Message` doesn't (philips-software PH2091) |
+| `async-void` | warning | `async void` (VB `Async Sub`) outside an event handler |
+| `gc-collect` | warning | `GC.Collect()` |
+| `blocking-wait` | info | `.Wait()` and `.GetAwaiter().GetResult()` |
+| `count-for-any` | info | `.Count()` compared to 0 |
+| `string-concat-in-loop` | info | a string grown with `+=` (VB `&=`) in a loop |
+| `list-append-single` | info | F# `acc @ [x]` |
+| `length-for-empty` | info | F# `List.length xs = 0` |
+| `complex-condition` | info | a condition with 4 or more `&&`/`\|\|` (VB `AndAlso`, `OrElse`, `And`, `Or`) in an `if`, `elif`/`ElseIf`, loop, ternary or `when`, lambdas in it left out (philips-software PH2092) |
+| `commented-out-code` | info | a run of whole-line comments, at least half of which read as code and not as prose, reported at its first line; doc comments left out. An ignore marker covers the code after it, not comments, so turn the rule off instead (philips-software PH2132) |
+| `bool-literal-comparison` | off | `x == true`, `x = false` |
+| `test-without-assertion` | info | a test with no call the assertion patterns match, a vacuous one aside; a local function's calls (F# `let` helper's) count when the test names it, a lambda's always. Expecto and Fuchu property tests are exempt. The other test rules read the same calls |
+| `assert-argument-order` | warning | an equality assertion with a literal in its actual slot and something else in its expected one: `Assert.Equal(result, 5)` (xUnit `Equal`, `NotEqual`, `Same`, `NotSame`, `StrictEqual`; NUnit and MSTest `AreEqual`, `AreNotEqual`, `AreSame`, `AreNotSame`), or Expecto `Expect.equal 5 result`, which takes actual first |
+| `vacuous-assertion` | warning | `Assert.True(true)`, `Assert.IsFalse(false)`, F# `Expect.isTrue true` and the like, which don't count as assertions |
+| `empty-test` | warning | a test whose body holds no statements (F# `()`); it gets this instead of `test-without-assertion` |
+| `skipped-without-reason` | info | a test skipped by `Ignore`, `Explicit` or `Skip = ...` without saying why, or an Expecto pending test (`ptest`, `ptestList`), which can't say |
+| `sleep-in-test` | info | `Thread.Sleep`, `Async.Sleep`, or `Task.Delay` awaited or waited on (`await`, F# `do!`, `let!`, `Async.AwaitTask`, `.Wait()`, `Async.RunSynchronously`), in a test's body |
+| `missing-docstring` | off | a public C# or VB method with no XML doc comment |
+| `redundant-ignore` | info | an ignore marker that leaves nothing out |
+
+The test rules from `assert-argument-order` to `sleep-in-test` take their ideas from
+[philips-software/roslyn-analyzers](https://github.com/philips-software/roslyn-analyzers)
+(PH2003, PH2055 and PH2056, PH2050, PH2013, PH2020; PH2012 for timeouts), read from syntax alone.
+
+#### Tests
+
+A test is a method a test attribute marks: `[Fact]`, `[Theory]`, `[Test]`,
+`[TestCase]`, `[TestCaseSource]`, `[TestMethod]`, `[DataTestMethod]` or
+`[Property]`, plus any `extraTestAttributes` the config names; or an Expecto or
+Fuchu test written in a `[<Tests>]` value (below). The JSON report's `tests`
+object lists them:
+
+- `cases`: one per test, ordered by `id`, the name test runners give it
+  (namespace, containing types joined by `+`, generic types with their arity,
+  so ``Shop.Tests.OrderTests+Nested`1.Inner``). Each has its `framework` (from
+  its attributes, else the file's imports), `traits` (`Trait`, `Category` and
+  `TestCategory`, on the test or its types), whether it is `parameterized`, its
+  `assertions`, `skipped` (`null`, or `{ "reason": ... }` with the reason
+  `null` when none is given) from xUnit's `Skip = ...`, NUnit's `Ignore` and
+  `Explicit` and MSTest's `Ignore`, on the test or, for `Ignore`, its types,
+  `timeout_ms` when xUnit's `Timeout = ...`, `Timeout(ms)` or NUnit's
+  `MaxTime(ms)` gives it as a literal, else `null`, a `source_hash` (SHA-256 of its text, attributes included) and
+  `refers`, the production functions it refers to, itself or through other
+  test code such as helpers and base classes. With test runs to read, it has
+  a `history`: `runs`, `failures`, `last_failure` and `median_duration_ms`,
+  each `.trx` file counting as one run and a parameterized test's data rows
+  as one result. A run in which a test was skipped or came to no verdict
+  isn't one of its runs. A VB test's id lacks the project's root namespace,
+  which isn't in the source; its history is still found by the end of the
+  name.
+- `similar`: pairs of tests that read alike, closest first: the cosine of
+  their TF-IDF word vectors over their text, with the words of their names and
+  assertions counted twice. A word more than half the tests use is dropped, so
+  a suite needs at least four tests for a pair. Each pair is among the
+  `max-neighbours` closest of one of its tests.
+- `unreached`: production functions no test reaches, directly or through
+  other code. Calls resolve by name, and a name several functions share counts
+  as reaching each, as does a call through an instance such as `b.Execute()`,
+  so these are functions no test can reach by name. Setup and teardown in test
+  code (constructors, `Dispose`, `DisposeAsync`, `InitializeAsync`, and members
+  marked `[SetUp]`, `[OneTimeSetUp]`, `[TestInitialize]`, `[ClassInitialize]`
+  and their teardown counterparts) run without being named, so what they reach
+  counts as reached, and a test refers to what those of its own type call.
+  Operators, finalizers, indexers, constructors not named after their type
+  (VB's `New`, F#'s `new`), overrides, interface members and entry points,
+  which code calls without naming them, are left out; in a type that reached
+  code names or reaches into, they count as reached, and so does what they
+  call. A queue entry for a listed function says so. With no tests, the list
+  is empty.
+
+An assertion is the whole call chain around a call that matches one of
+`assertionPatterns`: `*` matches any text, and a pattern matches the invoked
+expression or its last name, regardless of case in VB. The defaults are
+`*Assert.*`, `*.Should*`, `should*`, `Verify*`, `Received*`, `Expect.*` and
+`test`; a config list replaces them.
+
+The Markdown and HTML reports summarize this. The full inventory is in the JSON only.
+
+##### Expecto and Fuchu tests
+
+Expecto and Fuchu tests are values. In an F# file that opens `Expecto` or
+`Fuchu` (the first of the two it opens decides), a module-level `let` without
+arguments that `[<Tests>]` marks is read for them. (A `[<Tests>]` function,
+`let tests () = ...`, is one test, as any attributed function is.) What is read:
+
+- `testList`, and Expecto's `ptestList` and `ftestList`, holding a list or
+  array literal of items, `yield` ones included; `let`s among the items bind
+  helpers of the value;
+- tests: `test`, `testCase`, `testProperty` and `testPropertyWithConfig` (label
+  second), and Expecto's `testAsync`, `testTask`, `testCaseAsync`,
+  `testCaseTask` and `testPropertyWithConfigs`, each with its `p` (pending) and
+  `f` (focused) variants;
+- Expecto's `testSequenced`, which adds nothing to the name.
+
+A form is applied directly or through `<|`, its function bare or qualified by
+`Expecto.` or `Fuchu.`. It counts only as the value itself or an item of a
+list form, so a `test` call inside a test, a function or an unmarked value is
+none. Its label must be a string literal.
+
+Each test is a unit of kind `test` inside the value, its body measured as its
+own and no longer as the value's code; the value keeps only what lies outside
+its tests. Its `id` is the labels from the outermost list down, joined as the
+runner joins them: Expecto with `.` (`orders.nested.inner`), Fuchu with `/`
+(`orders/nested/inner`), with no namespace or module. Its name is the value's
+followed by its label (`Shop.Tests.OrderTests.tests.adds two`), and it sits
+where its form's function is named. Its `assertions` come from its body, the
+form's own call aside. Property tests are `parameterized` and need no
+assertion, since FsCheck checks what they return. Pending ones, and everything
+under a `ptestList`, are skipped with no reason. Focused ones are ordinary
+tests. Its history is under its whole id, as YoloDev.Expecto.TestSdk records
+it; a `[<Tests>]` value that is a single test is also looked up after the
+assembly name, the `<AssemblyName>` of the nearest `.fsproj` above the file,
+else that file's name. Fuchu has no test adapter, so its tests have no history.
+
+Reading syntax alone leaves these out:
+
+- tests built by code: `List.map`, `for` comprehensions, `yield!`, helper
+  functions that return a test, and labels that aren't literals;
+- lists composed of other values: `testList "all" [ Orders.tests; Billing.tests ]`
+  reads nothing from `Orders.tests`;
+- a runtime `skiptest "why"`: such a test counts as not skipped;
+- `testTheory`, `testParam`, `testFixture`, `testLabel`, `testSequencedGroup`,
+  `etestProperty`, `testCaseWithCancel` and `testPropertyWithConfigStdGen`;
+- Expecto configured in code to join names with `/`: ids differ from the run's
+  names, so history isn't found;
+- a single top-level test whose project file isn't above it, or whose assembly
+  name is set elsewhere (`Directory.Build.props`, the command line): its history
+  isn't found.
+
+#### Ignore markers
+
+A comment that starts with `dotnet-metrics:ignore` (after `//`, `/*`, `(*`,
+`'` or `REM`) covers the member or statement after it. Optional rule names limit it to those rules:
+
+```csharp
+// dotnet-metrics:ignore
+public void Parse(Token[] tokens) { ... }       // no lint, queue or cleanup findings
+
+// dotnet-metrics:ignore lines, cyclomatic
+public string Render(Result result) { ... }    // only those rules
+```
+
+```fsharp
+// dotnet-metrics:ignore params
+let create a b c d e f = ...
+```
+
+```vb
+' dotnet-metrics:ignore cognitive
+Public Function Route(request As Request) As Response
+```
+
+## How C#, F# and VB are read
+
+C# and Visual Basic come from Roslyn's syntax trees. F# comes from the untyped
+syntax tree and tokenizer of FSharp.Compiler.Service. None of them needs the
+project to build or its packages to restore. A solution that mixes languages is
+one project to the analysis: coupling and calls cross between C#, F# and VB
+files.
+
+| | C# | F# | Visual Basic |
+|---|---|---|---|
+| Units | methods, constructors, operators, properties and indexers with bodies, local functions | module `let` functions, members, class `let` functions, local functions, Expecto and Fuchu tests in `[<Tests>]` values | `Sub`s, `Function`s, `Sub New`, operators, properties and events with bodies |
+| Decisions (cyclomatic) | `if`, `?:`, loops, `catch`, `case` labels, switch-expression arms except a bare `_`, `&&`, `\|\|`, `??`, `??=`, `?.`, `and`/`or` patterns | `if`/`elif`, every `match` clause after the first, `when` guards, `with` handlers, loops, `&&`, `\|\|` | `If`/`ElseIf`, `If(c, a, b)`, `If(a, b)`, loops, `Catch`, `Case` except `Case Else`, `AndAlso`, `OrElse`, `?.` |
+| Closures (nest, add nothing) | lambdas, anonymous methods | `fun`, `function`, object expressions | `Function`/`Sub` lambdas |
+| Helpers (measured apart) | local functions | `let` with arguments inside a function | none: VB has no local functions |
+
+Without a semantic model, the call graph and cleanup go by name. A reference
+resolves to a method of that name in the same type, else the same file, else
+the only one in the project. `Type.Method` resolves within that type, and a
+qualifier that names no project type, such as `List.map`, resolves to nothing.
+Overrides, interface implementations, attributed members, operators, VB
+`Handles` event handlers and public members of types with a base list are never
+cleanup candidates. VB members are `Public` unless they say otherwise, so only
+an explicit `Private` makes one private. VB code names things regardless of case, so a
+reference from a VB file matches `Helper` whether it is written `helper` or
+`HELPER`, and so do its type names and `Imports`. C# and F# references match
+only as written.
+
+## Not ported
+
+- Abstraction opportunities (jolt's e-graph pass) are not ported yet.
+  `--no-abstractions` is accepted and does nothing.
+- EDN output is gone. The JSON report is the full machine-readable output and
+  what `--baseline` reads.
+- Unused `using`/`open` detection: it needs a semantic model to be right.
+
+## Development
+
+```console
+dotnet build
+dotnet run --project tests/DotnetMetrics.Tests
+```
+
+The tests use [Fuchu](https://github.com/mausch/Fuchu), with
+[FsCheck](https://fscheck.github.io/FsCheck/) properties through Fuchu.FsCheck.
+They run as a console program rather than under `dotnet test`; pass `/m` to run
+them in parallel. Assertions are Fuchu's `Assert.Equal` and `failtestf`,
+wrapped in a small `Check` module in `tests/DotnetMetrics.Tests/Support.fs`.
+
+The project uses [FSharpPlus](https://github.com/fsprojects/FSharpPlus) where it
+fits, for example in config validation, which accumulates every error with
+`traverse` and `zapp`. The agent skill for it is in `.claude/skills/fsharpplus`.
+
+### Benchmarks
+
+`benchmarks/run.sh` runs the analyzer with `--format json --no-git` on pinned
+commits of dotnet/fsharp, dotnet/aspnetcore and dotnet/efcore, and compares
+with `benchmarks/results.json`. It isn't run in CI. It needs `git`, `jq` and
+`/usr/bin/time`, and runs each analysis under a `systemd-run` memory cap
+(`BENCH_MEMORY_MAX`, default 4G) when it can.
+
+```console
+benchmarks/run.sh                                   # all three, cloned into ~/.cache/dotnet-metrics-bench
+benchmarks/run.sh aspnetcore=../aspnetcore          # an existing checkout at the pinned commit
+BENCH_EFCORE=../efcore benchmarks/run.sh efcore     # the same, through the environment
+benchmarks/run.sh --update aspnetcore               # record this run as the new results
+```
+
+It records wall time and peak memory, and counts: files analyzed and not
+analyzed, functions, source lines, tests and the files that hold them,
+generated and excluded files left out by rule, near-duplicate pairs, clones and
+clone families. It prints what changed since the recorded results. Time and
+memory are only reported; counts that differ exit 3, so a change that moves
+them is either a bug or recorded with `--update`.
+
+## License
+
+Distributed under the [Eclipse Public License 2.0](LICENSE), as jolt-metrics is.
+Ported from jolt-metrics, Copyright (c) its authors. The SARIF output follows
+jolt-metrics' port of clj-kondo's, Copyright (c) Michiel Borkent, distributed
+under the Eclipse Public License 1.0.

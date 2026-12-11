@@ -1,0 +1,66 @@
+/// Syntax trees tens of thousands of levels deep: generated tables, long
+/// blocks and chains. Each overflowed the stack and killed the run.
+module DotnetMetrics.Tests.DeepTests
+
+open Fuchu
+open DotnetMetrics
+open DotnetMetrics.Tests.Support
+
+let private n = 30000
+
+let private lines (f: int -> string) = [ for i in 0 .. n - 1 -> f i ] |> String.concat "\n"
+
+[<Tests>]
+let tests =
+    testList "deep trees" [
+        test "an F# array literal of tens of thousands of items is analyzed" {
+            let source = "module M\nlet table = [| " + ([ for i in 0 .. n - 1 -> $"{i}us" ] |> String.concat ";") + " |]\n"
+            let r = Core.analyzeFiles [ "M.fs", source ] Core.defaultOptions
+            Check.isEmpty r.Errors "files not analyzed"
+            Check.equal (r.Files |> List.map _.Path) [ "M.fs" ] "analyzed"
+        }
+        test "an F# block of tens of thousands of statements is walked to its end" {
+            let source = "module M\nlet run x =\n" + lines (fun i -> $"    if x = {i} then printfn \"{i}\"") + "\n"
+            let f = fsharp source |> unitNamed "run"
+            Check.equal f.Cyclomatic (n + 1) "one per if"
+            Check.equal f.Cognitive n "one per if"
+            Check.equal f.Lloc (2 * n) "the binding, each if and each sequence step"
+        }
+        test "an F# pipeline and condition tens of thousands long are walked to their ends" {
+            let pipe = [ for _ in 1 .. n -> " |> f" ] |> String.concat ""
+            let condition = [ for i in 1 .. n -> $"x > {i}" ] |> String.concat " && "
+            let source = $"module M\nlet f x = x\nlet run () =\n    0{pipe}\nlet ok x = if {condition} then 1 else 0\n"
+            let file = fsharp source
+            Check.equal (unitNamed "run" file).Cyclomatic 1 "a pipeline decides nothing"
+            Check.equal (unitNamed "ok" file).Cyclomatic (n + 1) "the if and each &&"
+            Check.equal (unitNamed "ok" file).Cognitive 2 "the if and one run of &&"
+            Check.contains (file.Lints |> List.map _.Rule) "complex-condition" "the condition's operators counted"
+        }
+        test "an Expecto list of thousands of tests is read to its end" {
+            let count = n / 10
+            let items = [ for i in 0 .. count - 1 -> $"        test \"t{i}\" {{ Expect.equal {i} {i} \"same\" }}" ] |> String.concat "\n"
+            let source = "module M\nopen Expecto\n[<Tests>]\nlet tests =\n    testList \"all\" [\n" + items + "\n    ]\n"
+            let r = Core.analyzeFiles [ "M.fs", source ] Core.defaultOptions
+            Check.equal r.Tests.Cases.Length count "one per item"
+        }
+        test "a C# chain of tens of thousands of operators is walked to its end" {
+            let condition = [ for i in 1 .. n -> $"x > {i}" ] |> String.concat " || "
+            let f = csharp $"class C {{ bool F(int x) {{ return {condition}; }} }}" |> unitNamed "F"
+            Check.equal f.Cyclomatic n "one plus each ||"
+            Check.equal f.Cognitive 1 "one run of ||"
+        }
+        test "a VB chain of tens of thousands of operators is walked to its end" {
+            let condition = [ for i in 1 .. n -> $"x > {i}" ] |> String.concat " OrElse "
+            let source = $"Class C\n    Function F(x As Integer) As Boolean\n        Return {condition}\n    End Function\nEnd Class\n"
+            let f = Core.analyzeSource "Sample.vb" source |> unitNamed "F"
+            Check.equal f.Cyclomatic n "one plus each OrElse"
+            Check.equal f.Cognitive 1 "one run of OrElse"
+        }
+        test "a tree too deep even for the large stack fails its file, not the process" {
+            let rec down depth =
+                LargeStack.guard ()
+                if depth = 0 then 0 else 1 + down (depth - 1)
+            let message = try LargeStack.runWith (4 * 1024 * 1024) (fun () -> down System.Int32.MaxValue) |> string with e -> e.Message
+            Check.stringStarts message "nested too deeply to analyze" ""
+        }
+    ]

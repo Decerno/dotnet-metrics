@@ -1,0 +1,530 @@
+module DotnetMetrics.Tests.CloneTests
+
+open System.Text.Json
+open Fuchu
+open DotnetMetrics
+open DotnetMetrics.Tests.Support
+
+/// Each body line and its tokens, a local as $ and its name.
+let private linesOf (tokens: BodyToken array) =
+    tokens
+    |> List.ofArray
+    |> List.groupBy _.Line
+    |> List.map (fun (line, ts) -> line, ts |> List.map (fun t -> if t.Local then "$" + t.Text else t.Text) |> String.concat " ")
+
+let private bodyOf path name source =
+    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens |> linesOf
+
+let private range a b = { FromLine = a; ToLine = b }
+
+let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; EndLine = endLine }
+
+/// A token standing for a line of code that names something.
+let private token line text = { Line = line; Text = text; Local = false; Structure = false }
+
+/// A unit whose body lines are texts, one a line from firstLine on, each line
+/// one token, so that a window of 4 is four lines.
+let private unitOf language path line (texts: string list) : Clones.Unit =
+    { Place = place path line (line + texts.Length + 1)
+      Language = language
+      Tokens = texts |> List.mapi (fun i text -> token (line + 1 + i) text) |> Array.ofList }
+
+let private detectAt minEntropy minDensity minShared units =
+    Clones.detectWith { Window = 4; MinDensity = minDensity; MinSharedWindows = (fun _ -> minShared); MinEntropy = minEntropy } units
+
+let private detect minDensity minShared units = detectAt Clones.minEntropy minDensity minShared units
+
+let private shared = [ for i in 1 .. 6 -> $"copied{i} ( arg{i} ) ;" ]
+/// Closing brackets ending nested calls, as in an object mapper: 2 bits.
+let private closers = List.replicate 2 [ "} ) ;"; "} ;"; ") ;"; "}" ] |> List.concat
+
+let private uniqueTail = [ for i in 1 .. 6 -> $"own {i}" ]
+
+/// Six statements, its locals and the table named by the caller, so a match
+/// comes from normalization rather than identical text.
+let private csClass cls (table: string) =
+    $$"""class {{cls}} {
+  void Load() {
+    var {{table}}Conn = OpenConnection(server); // open it
+    var cmd = {{table}}Conn.CreateCommand();
+    cmd.CommandText = "SELECT * FROM {{table}}";
+    var reader = cmd.ExecuteReader();
+    while (reader.Read() && count < 10) {
+      results.Add(MapRow(reader));
+    }
+  }
+}
+"""
+
+let private vbClass cls (table: string) =
+    $"""Class {cls}
+    Sub Load()
+        Dim {table}Conn = OpenConnection(server) ' open it
+        Dim cmd = {table}Conn.CreateCommand()
+        cmd.CommandText = "SELECT * FROM {table}"
+        Dim reader = cmd.ExecuteReader()
+        While reader.Read() And count < 10
+          results.Add(MapRow(reader))
+        End While
+    End Sub
+End Class
+"""
+
+let private fsModule name (table: string) =
+    $"""module {name}
+
+let load server =
+    let conn{table} = openConnection server // open it
+    let cmd = conn{table}.CreateCommand ()
+    cmd.CommandText <- "SELECT * FROM {table}"
+    let reader = cmd.ExecuteReader ()
+    while reader.Read () && count < 10 do
+        results.Add (mapRow reader)
+"""
+
+/// The examples of issue #8: a call, then structure that recurs with any call.
+let private csStructure cls (call: string) =
+    $$"""class {{cls}} {
+  int A(int x) {
+    if ({{call}}(x))
+    {
+      {{call}}Done();
+    }
+    else
+    {
+      return x;
+    }
+    return 1;
+  }
+  bool C(int[] xs) {
+    foreach (var x in xs)
+    {
+      if ({{call}}Found(x))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+"""
+
+let private vbStructure cls (call: string) =
+    $"""Class {cls}
+    Function A(x As Integer) As Boolean
+        If {call}(x) Then
+            {call}Done()
+        Else
+            Return True
+        End If
+        Return False
+    End Function
+End Class
+"""
+
+let private fsStructure name (call: string) =
+    $"""module {name}
+
+let a x =
+    match {call} x with
+    | Some y -> y
+    | None -> 0
+"""
+
+let private analyze files = Core.analyzeFiles files Core.defaultOptions
+
+[<Tests>]
+let tests =
+    testList "clones" [
+        testList "body lines" [
+            test "C# leaves out the signature, braces and comments, and marks locals" {
+                let body = bodyOf "A.cs" "Load" (csClass "A" "Customers")
+                Check.equal (List.map fst body) [ 3 .. 9 ] "lines 3 to 9 hold the body"
+                Check.equal (snd body.Head) "var $CustomersConn = OpenConnection ( server ) ;" "first line"
+                Check.equal (snd body[2]) "$cmd . CommandText = \"\" ;" "locals marked, strings blanked"
+            }
+            test "VB leaves out the Sub and End Sub lines" {
+                let body = bodyOf "A.vb" "Load" (vbClass "A" "Customers")
+                Check.equal (List.map fst body) [ 3 .. 9 ] ""
+                Check.isFalse (body |> List.exists (fun (_, text) -> text.Contains "Sub")) "no Sub"
+            }
+            test "F# leaves out the let line" {
+                let body = bodyOf "A.fs" "load" (fsModule "A" "Customers")
+                Check.equal (List.map fst body) [ 4 .. 9 ] ""
+                Check.equal (snd body.Head) "let $connCustomers = openConnection $server" "a parameter is a local"
+            }
+            test "an F# return type stays out of the body" {
+                let body = bodyOf "A.fs" "f" "module A\n\nlet f (x: int) : int =\n    let y = x + 1\n    y * 2\n"
+                Check.equal body [ 4, "let $y = $x + 1"; 5, "$y * 2" ] ""
+            }
+            test "each F# string is one placeholder, however its pieces fall" {
+                let source =
+                    "module A\n\nlet f () =\n    let xs =\n        [ \"one two\"\n          \"three\\n\"\n          \"four\" ]\n"
+                    + "    let s = \"\"\"long\n  text\n\"\"\"\n    let t = $\"a {xs} b\"\n    xs, s, t\n"
+                Check.equal (bodyOf "A.fs" "f" source)
+                    [ 4, "let $xs ="; 5, "[ \"\""; 6, "\"\""; 7, "\"\" ]"; 8, "let $s = \"\""; 11, "let $t = \"\" $xs \"\""; 12, "$xs , $s , $t" ] ""
+            }
+            test "C# arrow bodies and accessors are bodies too" {
+                let source = "class A {\n  int P {\n    get {\n      return 1;\n    }\n  }\n  int M() =>\n    2;\n}\n"
+                Check.equal (bodyOf "A.cs" "P" source) [ 4, "return 1 ;" ] "accessor"
+                Check.equal (bodyOf "A.cs" "M" source) [ 8, "2" ] "arrow"
+            }
+        ]
+        testList "windows" [
+            let tokens (spec: (int * string) list) =
+                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Local = text.StartsWith "$"; Structure = text.StartsWith "$" }) |> Array.ofList
+            test "every run of window tokens is a window, over the lines it spans" {
+                let ts = tokens [ 3, "a"; 5, "b"; 5, "c"; 7, "d"; 9, "e" ]
+                Check.equal (Clones.keys 4 ts).Length 2 ""
+                Check.equal ([ 0; 1 ] |> List.map (Clones.windowLines 4 ts)) [ range 3 7; range 5 9 ] ""
+            }
+            test "fewer tokens than the window make no window" { Check.isEmpty (Clones.keys 4 (tokens [ 1, "a"; 2, "b"; 3, "c" ])) "" }
+            test "locals are numbered within each window, so only corresponding ones match" {
+                let keys spec = Clones.keys 4 (tokens spec)
+                let ab = keys [ 1, "$a"; 1, "="; 1, "$b"; 1, ";" ]
+                Check.equal (keys [ 1, "$x"; 1, "="; 1, "$y"; 1, ";" ]) ab "renamed alike"
+                Check.isFalse (keys [ 1, "$x"; 1, "="; 1, "$x"; 1, ";" ] = ab) "one local where there were two"
+                let shifted = keys [ 1, "$c"; 1, "$a"; 1, "="; 1, "$b"; 1, ";" ]
+                Check.equal shifted[1] ab[0] "a local first seen in the window is $0 there"
+                Check.isFalse (keys [ 1, "a"; 1, "="; 1, "b"; 1, ";" ] = ab) "a local is not a name kept as written"
+            }
+            test "merging joins overlapping and adjacent ranges" {
+                Check.equal (Clones.mergeRanges [ range 10 12; range 1 4; range 3 6; range 7 8 ]) [ range 1 8; range 10 12 ] ""
+                Check.equal (Clones.mergeRanges []) [] ""
+            }
+        ]
+        testList "structure" [
+            test "a window of structure where it occurs counts there for nothing, even when it carries elsewhere" {
+                let tok line text local = { Line = line; Text = text; Local = local; Structure = true }
+                let unit path tokens : Clones.Unit = { Place = place path 1 10; Language = "cs"; Tokens = tokens }
+                let call path = unit path [| tok 2 "return" false; tok 2 "f" true; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
+                let tuple = unit "c.cs" [| tok 2 "return" false; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
+                let found = detectAt 0.0 0.0 1 [ call "a.cs"; call "b.cs"; tuple ]
+                Check.isFalse (found |> List.exists (fun c -> c.Place.Path = "c.cs")) "the tuple's windows are all structure"
+                let a = found |> List.find (fun c -> c.Place.Path = "a.cs")
+                Check.equal (a.Partners |> List.map _.Place.Path) [ "b.cs" ] "nor is it anyone's partner"
+            }
+            let named path name source =
+                (Core.analyzeSource path source).Functions
+                |> List.find (fun f -> f.SimpleName = name)
+                |> _.BodyTokens
+                |> Array.filter (fun t -> not t.Structure)
+                |> Array.map _.Text
+                |> List.ofArray
+            test "each language marks what says nothing copied alone" {
+                Check.equal (named "A.cs" "A" (csStructure "A" "Alpha")) [ "Alpha"; "AlphaDone" ] "C# braces, else, return $0 ;"
+                Check.equal (named "A.cs" "C" (csStructure "A" "Alpha")) [ "AlphaFound" ] "C# var, return true/false ;"
+                Check.equal (named "A.vb" "A" (vbStructure "A" "Alpha")) [ "Alpha"; "AlphaDone" ] "VB Else, End If, Return True"
+                Check.equal (named "A.fs" "a" (fsStructure "A" "alpha")) [ "alpha" ] "F# |, ->, Some, None"
+                let csGuard = "class A {\n  bool G(object x) {\n    if (x is null) { return false; }\n    return x is bool;\n  }\n}\n"
+                Check.equal (named "A.cs" "G" csGuard) [ "is"; "is" ] "C# keywords that are operators count"
+                let vbGuard =
+                    "Class A\n  Function G(x As Object) As Boolean\n    If x IsNot Nothing AndAlso TypeOf x Is Boolean Then\n      Return CType(x, Boolean)\n    End If\n    Return False\n  End Function\nEnd Class\n"
+                Check.equal (named "A.vb" "G" vbGuard) [ "IsNot"; "AndAlso"; "TypeOf"; "Is"; "CType" ] "and VB's"
+            }
+            test "a window carries more than structure with a name, an operator, or a call or index of a local" {
+                let carry spec =
+                    spec
+                    |> List.map (fun (text: string) ->
+                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Local = text.StartsWith "$"; Structure = text.StartsWith "$" || text.EndsWith "!" })
+                    |> Array.ofList
+                    |> Clones.carriers 3
+                    |> List.ofArray
+                Check.equal (carry [ "}!"; "else!"; "{!"; "return!"; "$x"; ";!" ]) [ false; false; false; false ] "structure"
+                Check.equal (carry [ "$x"; "+"; "$y"; ";!"; "}!" ]) [ true; true; false ] "an operator"
+                Check.equal (carry [ "$f"; "(!"; ")!"; ";!"; "}!" ]) [ true; true; false ] "a call of a local"
+                Check.equal (carry [ "$a"; "[!"; "0!"; "]!"; ";!" ]) [ true; true; false ] "an index of one"
+            }
+            test "windows of structure alone pair nothing, though shared" {
+                let options =
+                    let clones = Map [ "window-tokens", 4.0; "min-shared-windows", 1.0; "min-entropy", 0.0; "min-density", 0.0 ]
+                    { Core.defaultOptions with Thresholds = Map [ "clones", clones ] }
+                for (a, b) in [ ("A.cs", csStructure "A" "Alpha"), ("B.cs", csStructure "B" "Beta")
+                                ("A.vb", vbStructure "A" "Alpha"), ("B.vb", vbStructure "B" "Beta")
+                                ("A.fs", fsStructure "A" "alpha"), ("B.fs", fsStructure "B" "beta") ] do
+                    let bodies = [ a; b ] |> List.map (fun f -> (Core.analyzeSource (fst f) (snd f)).Functions |> List.map _.BodyTokens)
+                    let keys = bodies |> List.map (List.collect (Clones.keys 4 >> List.ofArray) >> Set.ofList)
+                    Check.isNonEmpty (Set.intersect keys[0] keys[1]) $"{fst a} shares windows"
+                    Check.isEmpty (Core.analyzeFiles [ a; b ] options).Clones (fst a)
+            }
+            test "dotnet/efcore's forwarded parameter lists and dotnet/fsharp's tuple patterns pair nothing at the defaults" {
+                let ps = [ for i in 1 .. 15 -> $"p{i}" ]
+                let forward cls call =
+                    $"""class {cls} {{
+  object M(object c, {ps |> List.map (sprintf "int %s") |> String.concat ", "}) {{
+    return {call}(c, {String.concat ", " ps});
+  }}
+}}
+"""
+                let unpack name case call =
+                    $"""module {name}
+
+let f x =
+    let ({case}({String.concat ", " ps})) = x
+    {call} p1 p15
+"""
+                for case, files in [ "forwarded", [ "A.cs", forward "A" "ExecuteCore"; "B.cs", forward "B" "LogFoundColumn" ]
+                                     "unpacked", [ "A.fs", unpack "A" "ValScheme" "publish"; "B.fs", unpack "B" "Args" "compile" ] ] do
+                    let counts = files |> List.map (fun (path, source) -> (Core.analyzeSource path source).Functions.Head.BodyTokens |> Clones.keys Clones.window |> Array.countBy id |> Map.ofArray)
+                    let shared = counts[0] |> Map.toList |> List.sumBy (fun (k, n) -> min n (counts[1] |> Map.tryFind k |> Option.defaultValue 0))
+                    Check.isTrue (shared >= Clones.minSharedWindows) $"{case} shares enough windows to pair on before"
+                    Check.isEmpty (analyze files).Clones case
+            }
+        ]
+        testList "detection" [
+            test "renamed copies are clones of each other, line for line" {
+                let r = analyze [ "A.cs", csClass "A" "Customers"; "B.cs", csClass "B" "Orders" ]
+                match r.Clones with
+                | [ a; b ] ->
+                    Check.equal (a.Place.Path, b.Place.Path) ("A.cs", "B.cs") "ordered by place on a tie"
+                    Check.equal (a.Density, a.ClonedWindows, a.TotalWindows) (1.0, 37, 37) "56 body tokens"
+                    let p = a.Partners.Head
+                    Check.equal a.Partners [ { Place = b.Place; SharedWindows = 37; OwnLines = [ range 3 9 ]; PartnerLines = [ range 3 9 ]; Entropy = p.Entropy } ] ""
+                    Check.isTrue (p.Entropy >= Clones.minEntropy) "kept at the default floor"
+                | other -> failtestf "expected two clones, got %A" other
+            }
+            test "each language finds its own" {
+                for files in [ [ "A.vb", vbClass "A" "Customers"; "B.vb", vbClass "B" "Orders" ]
+                               [ "A.fs", fsModule "A" "Customers"; "B.fs", fsModule "B" "Orders" ] ] do
+                    Check.equal (analyze files).Clones.Length 2 (fst files.Head)
+            }
+            test "languages are indexed apart" {
+                let units = [ unitOf "cs" "a.cs" 1 shared; unitOf "vb" "b.vb" 1 shared ]
+                Check.isEmpty (detect 0.0 1 units) ""
+            }
+            test "a unit alone, or with too few windows, is no clone" {
+                Check.isEmpty (detect 0.0 1 [ unitOf "cs" "a.cs" 1 shared ]) "alone"
+                let short = List.truncate 5 shared
+                Check.isEmpty (detect 0.0 1 [ unitOf "cs" "a.cs" 1 short; unitOf "cs" "b.cs" 1 short ]) "two windows each"
+            }
+            test "a short unit is still a partner of a longer one" {
+                let found = detectAt 0.0 0.0 1 [ unitOf "cs" "a.cs" 1 shared; unitOf "cs" "b.cs" 1 (List.truncate 5 shared) ]
+                Check.equal (found |> List.map (fun c -> c.Place.Path, c.ClonedWindows)) [ "a.cs", 2 ] ""
+            }
+            test "density is the share of cloned windows, and min-density filters on it" {
+                let units = [ unitOf "cs" "a.cs" 1 (shared @ uniqueTail); unitOf "cs" "b.cs" 1 shared ]
+                let found = detect 0.0 1 units
+                Check.equal (found |> List.map (fun c -> c.Place.Path, c.ClonedWindows, c.TotalWindows)) [ "b.cs", 3, 3; "a.cs", 3, 9 ] ""
+                Check.equal (detect 0.5 1 units |> List.map _.Place.Path) [ "b.cs" ] ""
+            }
+            test "a partner lists the shared lines on both sides" {
+                let units = [ unitOf "cs" "a.cs" 1 (uniqueTail @ shared); unitOf "cs" "b.cs" 20 (shared @ [ for i in 1 .. 6 -> $"other {i}" ]) ]
+                let a = detect 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs")
+                let p = a.Partners.Head
+                Check.equal (p.OwnLines, p.PartnerLines) ([ range 8 13 ], [ range 21 26 ]) ""
+            }
+            test "a unit is no partner of one it contains or lies within" {
+                let outer = unitOf "cs" "a.cs" 1 (shared @ uniqueTail)
+                let inner = { unitOf "cs" "a.cs" 2 shared with Place = place "a.cs" 2 10 }
+                Check.isEmpty (detect 0.0 1 [ outer; inner ]) ""
+            }
+            test "min-shared-windows drops partners that share fewer" {
+                let units = [ unitOf "cs" "a.cs" 1 shared; unitOf "cs" "b.cs" 1 shared ]
+                Check.equal (detect 0.0 3 units).Length 2 "at 3"
+                Check.isEmpty (detect 0.0 4 units) "at 4"
+            }
+            test "a window repeated on one side matches only as often as it occurs on the other" {
+                let ticks n = List.replicate n "tick ( ) ;"
+                let a = unitOf "cs" "a.cs" 1 (ticks 9)
+                let b = unitOf "cs" "b.cs" 1 (ticks 5 @ [ "flush ( ) ;"; "stop ( ) ;"; "done ( ) ;" ])
+                Check.isEmpty (detectAt 0.0 0.0 3 [ a; b ]) "two shared occurrences are below 3"
+                let found = detectAt 0.0 0.0 2 [ a; b ] |> List.find (fun c -> c.Place.Path = "a.cs")
+                Check.equal (found.Partners |> List.map _.SharedWindows) [ 2 ] "shared"
+                Check.equal (found.ClonedWindows, found.TotalWindows) (2, 6) "density counts matched windows only"
+                Check.equal found.Partners.Head.OwnLines [ range 2 6 ] "own lines of the first two windows"
+                Check.equal found.Partners.Head.PartnerLines [ range 2 6 ] "partner lines of its two tick windows"
+            }
+            test "pairs sharing the same windows form one family; a definition with two copied blocks is in two" {
+                let moved = [ for i in 1 .. 6 -> $"moved{i} ( arg{i} ) ;" ]
+                let units =
+                    [ unitOf "cs" "hub.cs" 1 (shared @ moved)
+                      unitOf "cs" "a.cs" 1 (shared @ uniqueTail)
+                      unitOf "cs" "b.cs" 1 (shared @ [ for i in 1 .. 6 -> $"else {i}" ])
+                      unitOf "cs" "c.cs" 1 (moved @ [ for i in 1 .. 6 -> $"last {i}" ]) ]
+                let settings = { Clones.defaults with Window = 4; MinDensity = 0.0; MinSharedWindows = fun _ -> 3 }
+                let clones, families = Clones.analyzeWith settings units
+                Check.equal clones.Length 4 ""
+                let summary = families |> List.map (fun f -> f.CopiedLines, f.Pairs, f.Members |> List.map (fun m -> m.Definition.Path, m.Lines))
+                Check.equal summary
+                    [ 18, 3, [ "a.cs", [ range 2 7 ]; "b.cs", [ range 2 7 ]; "hub.cs", [ range 2 7 ] ]
+                      12, 1, [ "c.cs", [ range 2 7 ]; "hub.cs", [ range 8 13 ] ] ] "hub.cs doesn't chain c.cs to a.cs and b.cs"
+            }
+            test "a whole copy stays out of the family of a block it has in common with others" {
+                let body = shared @ [ for i in 1 .. 12 -> $"step{i} ( arg{i} ) ;" ]
+                let units = [ unitOf "cs" "a.cs" 1 body; unitOf "cs" "b.cs" 1 body; unitOf "cs" "x.cs" 1 (shared @ uniqueTail) ]
+                let settings = { Clones.defaults with Window = 4; MinDensity = 0.0; MinSharedWindows = fun _ -> 3 }
+                let summary =
+                    Clones.analyzeWith settings units
+                    |> snd
+                    |> List.map (fun f -> f.CopiedLines, f.Pairs, f.Members |> List.map (fun m -> m.Definition.Path))
+                Check.equal summary [ 36, 1, [ "a.cs"; "b.cs" ]; 18, 2, [ "a.cs"; "b.cs"; "x.cs" ] ] "a.cs and b.cs share 15 windows, 3 with x.cs"
+            }
+            test "pairs meet at a partner below min-density too" {
+                let body = shared @ [ for i in 1 .. 12 -> $"step{i} ( arg{i} ) ;" ]
+                let long = shared @ [ for i in 1 .. 40 -> $"own{i} ( arg{i} ) ;" ]
+                let units = [ unitOf "cs" "a.cs" 1 body; unitOf "cs" "b.cs" 1 body; unitOf "cs" "x.cs" 1 long ]
+                let settings = { Clones.defaults with Window = 4; MinDensity = 0.2; MinSharedWindows = fun _ -> 3 }
+                let clones, families = Clones.analyzeWith settings units
+                Check.equal (clones |> List.map _.Place.Path |> List.sort) [ "a.cs"; "b.cs" ] "x.cs is below min-density"
+                let summary = families |> List.map (fun f -> f.CopiedLines, f.Pairs, f.Members |> List.map (fun m -> m.Definition.Path))
+                Check.equal summary [ 36, 1, [ "a.cs"; "b.cs" ]; 18, 2, [ "a.cs"; "b.cs"; "x.cs" ] ] "a.cs ~ x.cs and b.cs ~ x.cs share the same block"
+            }
+            test "partners come most shared first, and density counts only kept partners" {
+                let units = [ unitOf "cs" "a.cs" 1 (shared @ uniqueTail); unitOf "cs" "b.cs" 1 shared; unitOf "cs" "c.cs" 1 (shared @ uniqueTail) ]
+                let a = detect 0.0 4 units |> List.find (fun c -> c.Place.Path = "a.cs")
+                Check.equal (a.Partners |> List.map (fun p -> p.Place.Path, p.SharedWindows)) [ "c.cs", 9 ] "b shares only 3"
+                Check.equal a.ClonedWindows 9 ""
+            }
+            test "shared tokens are counted once each" {
+                Check.equal (Clones.tokenEntropy [ token 1 "a"; token 1 "b"; token 2 "a"; token 2 "b" ]) 1.0 "two tokens, equally often"
+                Check.equal (Clones.tokenEntropy [ { token 1 "a" with Local = true }; token 1 "a" ]) 1.0 "a local is not the name it shadows"
+                Check.isTrue (Clones.tokenEntropy (closers |> List.map (token 1)) < Clones.minEntropy) "closers"
+            }
+            test "min-entropy drops partners that share only repetitive lines" {
+                let units = [ unitOf "cs" "a.cs" 1 closers; unitOf "cs" "b.cs" 1 closers ]
+                Check.isEmpty (detect 0.0 1 units) "at the default"
+                Check.equal (detectAt 0.0 0.0 1 units |> List.map _.Place.Path) [ "a.cs"; "b.cs" ] "at 0"
+            }
+            test "a partner carries the entropy its shared windows were filtered on" {
+                let units = [ unitOf "cs" "a.cs" 1 (shared @ closers); unitOf "cs" "b.cs" 1 shared; unitOf "cs" "c.cs" 1 closers ]
+                let partnersAt floor = detectAt floor 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs") |> _.Partners
+                let bits path = partnersAt 0.0 |> List.find (fun p -> p.Place.Path = path) |> _.Entropy
+                let tokensOf lines = lines |> List.map (token 1)
+                Check.equal (bits "b.cs") (Clones.tokenEntropy (tokensOf shared)) "shared"
+                Check.equal (bits "c.cs") (Clones.tokenEntropy (tokensOf closers)) "closers"
+                for floor in [ bits "c.cs"; bits "b.cs" ] do
+                    Check.isTrue (partnersAt floor |> List.forall (fun p -> p.Entropy >= floor)) $"kept at {floor}"
+                Check.equal (partnersAt (bits "c.cs" + 0.001) |> List.map _.Place.Path) [ "b.cs" ] "closers drop just above theirs"
+            }
+            test "density counts only partners above min-entropy" {
+                let a = unitOf "cs" "a.cs" 1 (shared @ closers)
+                let units = [ a; unitOf "cs" "b.cs" 1 shared; unitOf "cs" "c.cs" 1 closers ]
+                let found = detect 0.0 1 units
+                Check.equal (found |> List.map (fun c -> c.Place.Path, c.ClonedWindows, c.TotalWindows)) [ "b.cs", 3, 3; "a.cs", 3, 11 ] "c shares only closers"
+                let a = detectAt 0.0 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs")
+                Check.equal (a.ClonedWindows, a.Partners.Length) (8, 2) "at 0"
+            }
+            test "tests and test files are left out" {
+                let r = Core.analyzeFiles [ "tests/A.cs", csClass "A" "Customers"; "tests/B.cs", csClass "B" "Orders" ] Core.defaultOptions
+                Check.isEmpty r.Clones ""
+            }
+            test "DuplicatesInTests compares test code and marks it" {
+                let files = [ "tests/A.cs", csClass "A" "Customers"; "tests/B.cs", csClass "B" "Orders"; "C.cs", csClass "C" "Invoices" ]
+                let r = Core.analyzeFiles files { Core.defaultOptions with DuplicatesInTests = true }
+                Check.equal (r.Clones |> List.map _.Place.Path |> List.sort) [ "C.cs"; "tests/A.cs"; "tests/B.cs" ] "test code is compared"
+                Check.isNonEmpty r.Duplicates "and near-duplicates"
+                let md = Report.render r 10
+                Check.stringContains md "Test code included, marked (test)" ""
+                Check.stringContains md "(tests/A.cs:2-10) (test)" ""
+                Check.isFalse (md.Contains "(C.cs:2-10) (test)") "production code is not marked"
+                Check.stringContains (Html.render r 10) "(tests/A.cs:2-10) (test)" ""
+                use doc = System.Text.Json.JsonDocument.Parse (Json.render r)
+                let root = doc.RootElement
+                Check.isTrue (root.GetProperty("duplicates_in_tests").GetBoolean ()) ""
+                let marks =
+                    [ for c in root.GetProperty("clones").EnumerateArray () ->
+                          let d = c.GetProperty "definition"
+                          d.GetProperty("path").GetString (), d.GetProperty("test").GetBoolean () ]
+                    |> List.sort
+                Check.equal marks [ "C.cs", false; "tests/A.cs", true; "tests/B.cs", true ] ""
+                let off = Core.analyzeFiles files Core.defaultOptions
+                Check.isEmpty off.Clones "off by default"
+                Check.stringContains (Report.render off 10) "Tests aside" ""
+            }
+        ]
+        testList "reports" [
+            let files = [ for c in [ "A"; "B"; "C"; "D"; "E" ] -> $"{c}.cs", csClass c c ]
+            test "Markdown lists the top families and five members each" {
+                let md = Report.render (analyze (files @ [ "F.cs", csClass "F" "F" ])) 1
+                Check.stringContains md "## Cloned code" ""
+                Check.stringContains md "1 family among 6 cloned definitions and their partners." ""
+                Check.stringContains md "| 42 | 6 | 15 | `A.Load` (A.cs:2-10): lines 3-9<br>" ""
+                Check.stringContains md "`E.Load` (E.cs:2-10): lines 3-9<br>and 1 more |" ""
+                Check.stringContains md "| Cloned definitions | 6 |" ""
+                Check.stringContains md "| Clone families | 1 |" ""
+            }
+            test "JSON lists every clone and partner" {
+                use doc = JsonDocument.Parse (Json.render (analyze files))
+                let clones = doc.RootElement.GetProperty "clones"
+                Check.equal (clones.GetArrayLength ()) 5 ""
+                let first = clones[0]
+                Check.equal (first.GetProperty("definition").GetProperty("path").GetString ()) "A.cs" ""
+                Check.equal (first.GetProperty("density").GetDouble ()) 1.0 ""
+                let partners = first.GetProperty "partners"
+                Check.equal (partners.GetArrayLength ()) 4 ""
+                let ownLines = partners[0].GetProperty "own_lines"
+                Check.equal (ownLines[0].GetProperty("end_line").GetInt32 ()) 9 ""
+                let bits = partners[0].GetProperty("entropy").GetDouble ()
+                Check.equal bits (System.Math.Round ((analyze files).Clones.Head.Partners.Head.Entropy, 3)) "rounded like other numbers"
+                Check.isTrue (bits >= Clones.minEntropy) ""
+                Check.equal (doc.RootElement.GetProperty("summary").GetProperty("clones").GetInt32 ()) 5 ""
+                Check.equal (doc.RootElement.GetProperty("summary").GetProperty("clone_families").GetInt32 ()) 1 ""
+                let family = doc.RootElement.GetProperty("clone_families").[0]
+                Check.equal (family.GetProperty("copied_lines").GetInt32 (), family.GetProperty("pairs").GetInt32 ()) (35, 10) ""
+                let first = family.GetProperty("definitions").[0]
+                Check.equal (first.GetProperty("definition").GetProperty("path").GetString ()) "A.cs" ""
+                Check.equal (first.GetProperty("lines").[0].GetProperty("end_line").GetInt32 ()) 9 ""
+            }
+            test "a baseline without partner entropy still reads" {
+                let json = Json.render (analyze files)
+                let old = System.Text.Json.Nodes.JsonNode.Parse json
+                for c in old["clones"].AsArray () do
+                    for p in c["partners"].AsArray () do
+                        p.AsObject().Remove "entropy" |> ignore
+                let first = old["clones"].[0].["partners"].[0].AsObject ()
+                Check.isFalse (first.ContainsKey "entropy") "removed"
+                Check.equal (Json.readQueue (old.ToJsonString ())) (Json.readQueue json) ""
+            }
+            test "HTML has a section that honours top" {
+                let others = [ for c in [ "P"; "Q"; "R" ] -> $"{c}.vb", vbClass c c ]
+                let html = Html.render (analyze (files @ others)) 1
+                Check.stringContains html "<section id=\"clones\"><h2>Cloned code</h2>" ""
+                Check.stringContains html "<li><code>A.Load</code> (A.cs:2-10): lines 3-9</li>" ""
+                Check.stringContains html "and 1 more; use" ""
+            }
+            test "none says so" {
+                Check.stringContains (Report.render (analyze [ "A.cs", csClass "A" "A" ]) 25) $"under {Clones.window + 2} body tokens.\n\n_none_\n" ""
+            }
+        ]
+        test "thresholds are checked" {
+            Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-density", 1.5; "min-shared-windows", 0.0 ] ]))
+                [ "clones.min-density should be between 0 and 1"; "clones.min-shared-windows should be a whole number above 0" ] ""
+            Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "min-density") 0.2 ""
+            Check.equal (Thresholds.problems (Map [ "clones", Map [ "window-tokens", 1.0 ] ])) [ "clones.window-tokens should be a whole number of at least 2" ] ""
+            Check.equal (Thresholds.problems (Map [ "clones", Map [ "window", 4.0 ] ])) [ "unknown threshold clones.window" ] "lines no longer make windows"
+            Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-entropy", -0.5 ] ])) [ "clones.min-entropy should be a number of at least 0" ] ""
+            Check.isEmpty (Thresholds.problems (Map [ "clones", Map [ "min-entropy", 0.0 ] ])) "0 turns it off"
+            Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "min-entropy") 2.5 ""
+            Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "window-tokens") (float Clones.window) ""
+        }
+        test "VB and F# shared-window floors follow min-shared-windows unless set" {
+            let floors own =
+                let t = Thresholds.withDefaults own
+                [ "min-shared-windows"; "min-shared-windows-vb"; "min-shared-windows-fsharp" ] |> List.map (Thresholds.get t "clones")
+            Check.equal (floors Map.empty) [ 6.0; 5.0; 3.0 ] "defaults"
+            Check.equal (floors (Map [ "clones", Map [ "min-shared-windows", 12.0 ] ])) [ 12.0; 10.0; 6.0 ] "in the defaults' proportion"
+            Check.equal (floors (Map [ "clones", Map [ "min-shared-windows", 1.0 ] ])) [ 1.0; 1.0; 1.0 ] "never under 1"
+            Check.equal (floors (Map [ "clones", Map [ "min-shared-windows", 12.0; "min-shared-windows-fsharp", 2.0 ] ])) [ 12.0; 10.0; 2.0 ] "F# set"
+            Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-shared-windows-vb", 0.0 ] ])) [ "clones.min-shared-windows-vb should be a whole number above 0" ] ""
+            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults Map.empty) false) "sharing at least 6 windows (5 in VB, 3 in F#)" ""
+        }
+        test "each language's shared-window floor applies to its own definitions" {
+            let units language = [ unitOf language "a" 1 shared; unitOf language "b" 1 shared ]
+            let found language =
+                Clones.detectWith { Window = 4; MinDensity = 0.0; MinEntropy = 0.0; MinSharedWindows = fun l -> if l = "fsharp" then 3 else 4 } (units language)
+            Check.equal (found "fsharp").Length 2 "3 shared windows meet F#'s 3"
+            Check.isEmpty (found "csharp") "but not C#'s 4"
+        }
+        test "the intro names the entropy floor" {
+            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults Map.empty) false) "under 2.5 bits a token" ""
+            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults (Map [ "clones", Map [ "min-entropy", 3.0 ] ])) false) "under 3 bits a token" ""
+        }
+        test "the window comes from the thresholds" {
+            let source cls = $"class {cls} {{\n  void M() {{\n    a();\n    b();\n    c();\n    d();\n    e();\n  }}\n}}\n"
+            let files = [ "A.cs", source "A"; "B.cs", source "B" ]
+            let at window = { Core.defaultOptions with Thresholds = Map [ "clones", Map [ "window-tokens", window ] ] }
+            Check.equal ((Core.analyzeFiles files (at 19.0)).Clones |> List.map _.TotalWindows) [] "20 tokens are too few for windows of 19"
+            Check.equal ((Core.analyzeFiles files (at 8.0)).Clones |> List.map _.TotalWindows) [ 13; 13 ] "windows of 8"
+            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults (Map [ "clones", Map [ "window-tokens", 8.0 ] ])) false) "Each run of 8 body tokens" ""
+        }
+    ]

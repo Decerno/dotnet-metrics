@@ -1,0 +1,11 @@
+Class S4b
+    Sub SumProd(n As Integer)
+        Dim sum As Single = 0.0F ' C1
+        Dim prod As Single = 1.0F
+        For i As Integer = 1 To n
+            prod = prod * i
+            sum = sum + i
+            Foo(sum, prod)
+        Next
+    End Sub
+End Class

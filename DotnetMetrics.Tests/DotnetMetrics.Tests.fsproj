@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Support.fs" />
+    <Compile Include="MeasureTests.fs" />
+    <Compile Include="InformationTests.fs" />
+    <Compile Include="CloneTests.fs" />
+    <Compile Include="CloneBaselineTests.fs" />
+    <Compile Include="CSharpTests.fs" />
+    <Compile Include="FSharpTests.fs" />
+    <Compile Include="VisualBasicTests.fs" />
+    <Compile Include="DeepTests.fs" />
+    <Compile Include="ProjectTests.fs" />
+    <Compile Include="InventoryTests.fs" />
+    <Compile Include="ValueTestTests.fs" />
+    <Compile Include="TrxTests.fs" />
+    <Compile Include="TestQualityTests.fs" />
+    <Compile Include="CliTests.fs" />
+    <Compile Include="Main.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Update="FSharp.Core" Version="10.0.115" />
+    <PackageReference Include="Fuchu" Version="1.1.0" />
+    <PackageReference Include="Fuchu.FsCheck" Version="1.1.0" />
+    <PackageReference Include="FsCheck" Version="2.16.6" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DotnetMetrics/DotnetMetrics.fsproj" />
+  </ItemGroup>
+</Project>

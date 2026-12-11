@@ -1,0 +1,1217 @@
+/// The F# adapter: the untyped syntax tree of FSharp.Compiler.Service and its
+/// tokenizer read into the model the metrics share.
+///
+/// The decision table (cyclomatic complexity):
+///   if and elif -> 1 each
+///   match, match!, function -> 1 per clause after the first, 1 per when guard
+///   try/with -> 1 per handler, 1 per when guard
+///   while, while!, for -> 1 each
+///   && and || -> 1 each
+///
+/// Cognitive complexity: if adds 1 plus nesting depth, elif a flat 1; match,
+/// try/with handlers and loops add 1 plus nesting depth; a run of like logical
+/// operators adds a flat 1; lambdas and object expressions add nothing but nest
+/// what they hold. A function defined inside another (a local let with
+/// arguments) is a named helper, measured as a unit of its own.
+module DotnetMetrics.FSharpLang
+
+open System
+open System.Collections.Concurrent
+open Microsoft.FSharp.Reflection
+open FSharp.Compiler.CodeAnalysis
+open FSharp.Compiler.Syntax
+open FSharp.Compiler.Text
+open FSharp.Compiler.Tokenization
+open DotnetMetrics.Syntax
+
+// --- reading --------------------------------------------------------------
+
+let private checker = lazy (FSharpChecker.Create ())
+
+// as an application's last file, so one with no module declaration parses
+let private strict = { FSharpParsingOptions.Default with IsExe = true }
+
+// What the compiler accepts behind a flag: FSharp.Core's inline IL and other
+// library-only constructs, and indentation that --strict-indentation- allows.
+let private lenient = { strict with CompilingFSharpCore = true; StrictIndentation = Some false }
+
+/// FS0042, "only for use in the F# library": reported even when compiling FSharp.Core.
+let private libraryOnly = 42
+
+let private parseErrors (options: FSharpParsingOptions) path source =
+    let results =
+        checker.Value.ParseFile (path, SourceText.ofString source, { options with SourceFiles = [| path |] })
+        |> Async.RunSynchronously
+    let errors =
+        results.Diagnostics
+        |> Array.filter (fun d -> d.Severity = FSharp.Compiler.Diagnostics.FSharpDiagnosticSeverity.Error)
+        |> List.ofArray
+    results.ParseTree, errors
+
+let private parseTree path source =
+    match parseErrors strict path source with
+    | tree, [] -> tree
+    | _, errors ->
+        match parseErrors lenient path source with
+        | tree, rest when rest |> List.forall (fun d -> d.ErrorNumber = libraryOnly) -> tree
+        | _ ->
+            let first = List.head errors
+            failwith $"not valid F# at line {first.StartLine}: {first.Message}"
+
+// --- generic traversal ----------------------------------------------------
+//
+// The syntax tree has hundreds of cases; the walkers name the ones that matter
+// to a metric and reach every other expression by reflection, so a construct
+// they don't know still has its decisions counted.
+
+let private syntaxNamespace = "FSharp.Compiler.Syntax"
+
+let private readers = ConcurrentDictionary<Type, obj -> obj array> ()
+
+let private skipped =
+    [ typeof<range>; typeof<Ident>; typeof<SynType>; typeof<SynConst>; typeof<FSharp.Compiler.Xml.PreXmlDoc>; typeof<SynLongIdent>; typeof<SynAttributeList> ]
+
+let private readerFor (t: Type) : obj -> obj array =
+    readers.GetOrAdd (t, Func<Type, obj -> obj array> (fun t ->
+        if FSharpType.IsUnion (t, true) then
+            let tag = FSharpValue.PreComputeUnionTagReader (t, true)
+            let cases = FSharpType.GetUnionCases (t, true) |> Array.map (fun c -> FSharpValue.PreComputeUnionReader (c, true))
+            fun o -> cases[tag o] o
+        elif FSharpType.IsRecord (t, true) then FSharpValue.PreComputeRecordReader (t, true)
+        elif FSharpType.IsTuple t then FSharpValue.PreComputeTupleReader t
+        else fun _ -> [||]))
+
+let private generic (t: Type) =
+    t.IsGenericType && (let d = t.GetGenericTypeDefinition () in d = typedefof<list<_>> || d = typedefof<option<_>>)
+
+let private worthReadingType = ConcurrentDictionary<Type, bool> ()
+
+let private worthReading (o: obj) =
+    not (isNull o)
+    && worthReadingType.GetOrAdd (o.GetType (), Func<Type, bool> (fun t ->
+        not (skipped |> List.exists (fun s -> s.IsAssignableFrom t))
+        && (generic t || FSharpType.IsTuple t || (t.Namespace = syntaxNamespace))))
+
+/// The values directly under o, the items of its lists in place of the lists.
+let private fieldsOf (o: obj) : obj seq =
+    seq {
+        for field in readerFor (o.GetType ()) o do
+            if worthReading field then
+                match field with
+                | :? System.Collections.IEnumerable as xs when generic (field.GetType ()) ->
+                    for x in xs do
+                        if worthReading x then yield x
+                | _ -> yield field
+    }
+
+/// Every value under o, depth first, descending only where go says so. A stack
+/// of its own, not recursion: a long list literal nests tens of thousands deep,
+/// and nested yield! would pass each value up through every level.
+let private everything (go: obj -> bool) (o: obj) : obj seq =
+    seq {
+        let pending = Collections.Generic.Stack<Collections.Generic.IEnumerator<obj>> ()
+        pending.Push ((fieldsOf o).GetEnumerator ())
+        while pending.Count > 0 do
+            let top = pending.Peek ()
+            if top.MoveNext () then
+                let x = top.Current
+                yield x
+                if go x then pending.Push ((fieldsOf x).GetEnumerator ())
+            else pending.Pop () |> ignore
+    }
+
+/// The expressions directly under o, through anything that isn't an expression.
+let private childExprs (o: obj) =
+    everything (fun x -> not (x :? SynExpr)) o |> Seq.choose (function :? SynExpr as e -> Some e | _ -> None) |> List.ofSeq
+
+// --- bindings -------------------------------------------------------------
+
+let private headName =
+    function
+    | SynPat.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some (List.last ids).idText
+    | SynPat.Named (ident = SynIdent (ident, _)) -> Some ident.idText
+    | _ -> None
+
+let rec private stripTyped =
+    function
+    | SynExpr.Typed (e, _, _) -> stripTyped e
+    | SynExpr.Paren (e, _, _, _) -> stripTyped e
+    | e -> e
+
+let private bindingExpr (SynBinding (expr = e)) = e
+
+let private hasArgs (SynBinding (headPat = head; expr = e)) =
+    match head with
+    | SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _)) -> true
+    | _ ->
+        match stripTyped e with
+        | SynExpr.Lambda _
+        | SynExpr.MatchLambda _ -> true
+        | _ -> false
+
+let rec private patArity =
+    function
+    | SynPat.Paren (SynPat.Const (SynConst.Unit, _), _) -> 0
+    | SynPat.Const (SynConst.Unit, _) -> 0
+    | SynPat.Paren (p, _) -> patArity p
+    | SynPat.Typed (p, _, _) -> patArity p
+    | SynPat.Tuple (elementPats = ps) -> List.length ps
+    | _ -> 1
+
+let private paramCount (SynBinding (headPat = head; expr = e)) =
+    match head with
+    | SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _ as ps)) -> ps |> List.sumBy patArity
+    | _ ->
+        match stripTyped e with
+        | SynExpr.Lambda (parsedData = Some (pats, _)) -> pats |> List.sumBy patArity
+        | SynExpr.MatchLambda _ -> 1
+        | _ -> 0
+
+let private attributeNames (SynBinding (attributes = attrs)) =
+    attrs |> List.collect _.Attributes |> List.map (fun a -> attributeName (a.TypeName.LongIdent |> List.map _.idText |> String.concat "."))
+
+let private isPrivateBinding (SynBinding (accessibility = access; headPat = head)) =
+    let patternAccess =
+        match head with
+        | SynPat.LongIdent (accessibility = a)
+        | SynPat.Named (accessibility = a) -> a
+        | _ -> None
+    match Option.orElse patternAccess access with
+    | Some (SynAccess.Private _) -> true
+    | _ -> false
+
+let private overrides (SynBinding (valData = SynValData (memberFlags = flags))) =
+    match flags with
+    | Some f -> f.IsOverrideOrExplicitImpl
+    | None -> false
+
+let private isProperty (SynBinding (valData = SynValData (memberFlags = flags))) =
+    match flags with
+    | Some f -> f.MemberKind <> SynMemberKind.Member && f.MemberKind <> SynMemberKind.Constructor && f.MemberKind <> SynMemberKind.ClassConstructor
+    | None -> false
+
+// --- expressions ----------------------------------------------------------
+
+let private opName =
+    function
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ op ])) -> Some op.idText
+    | SynExpr.Ident op -> Some op.idText
+    | _ -> None
+
+/// An infix application: its operator's compiled name and its operands.
+let private (|Infix|_|) =
+    function
+    | SynExpr.App (_, false, SynExpr.App (_, true, op, left, _), right, _) -> opName op |> Option.map (fun o -> o, left, right)
+    | _ -> None
+
+let private logicalOps = set [ "op_BooleanAnd"; "op_BooleanOr" ]
+
+/// Local function bindings directly in an expression: the named helpers.
+let private isHelperBinding b = hasArgs b
+
+let private bindingLead = set [ "let"; "rec"; "and"; "inline"; "private"; "internal"; "public" ]
+
+/// The expressions under e, its helpers' bodies left out.
+let private children (e: SynExpr) =
+    LargeStack.guard ()
+    match e with
+    | SynExpr.LetOrUse (bindings = bs; body = body) ->
+        (bs |> List.filter (isHelperBinding >> not) |> List.map bindingExpr) @ [ body ]
+    | SynExpr.Lambda (parsedData = Some (_, body)) -> [ body ]
+    | _ -> childExprs e
+
+let private clauseParts (SynMatchClause (whenExpr = guard; resultExpr = result)) = Option.toList guard @ [ result ]
+let private clauseGuarded (SynMatchClause (whenExpr = guard)) = Option.isSome guard
+
+let private matchDecisions clauses =
+    List.replicate (max 0 (List.length clauses - 1)) "match" @ (clauses |> List.filter clauseGuarded |> List.map (fun _ -> "when"))
+
+/// What own finds in e and every expression under it, its helpers' bodies
+/// left out, in one list. Not a list built per level: a long block would copy
+/// what its tail found once per statement.
+let private gather (own: SynExpr -> 'a list) (e: SynExpr) : 'a list =
+    let found = ResizeArray<'a> ()
+    let rec walk e =
+        found.AddRange (own e)
+        children e |> List.iter walk
+    walk e
+    List.ofSeq found
+
+let private decisions =
+    gather (fun e ->
+        match e with
+        | SynExpr.IfThenElse _ -> [ "if" ]
+        | SynExpr.Match (clauses = cs)
+        | SynExpr.MatchBang (clauses = cs)
+        | SynExpr.MatchLambda (matchClauses = cs) -> matchDecisions cs
+        | SynExpr.TryWith (withCases = cs) -> (cs |> List.map (fun _ -> "catch")) @ (cs |> List.filter clauseGuarded |> List.map (fun _ -> "when"))
+        | SynExpr.While _
+        | SynExpr.WhileBang _ -> [ "while" ]
+        | SynExpr.For _
+        | SynExpr.ForEach _ -> [ "for" ]
+        | Infix ("op_BooleanAnd", _, _) -> [ "&&" ]
+        | Infix ("op_BooleanOr", _, _) -> [ "||" ]
+        | _ -> [])
+
+let rec private flowOf (parentOp: string option) (e: SynExpr) : Flow =
+    let all (xs: SynExpr seq) = xs |> Seq.map (flowOf None) |> Cognitive.sequence
+    let clauses cs = cs |> Seq.collect clauseParts |> all
+    match e with
+    | SynExpr.IfThenElse (ifExpr = c; thenExpr = t; elseExpr = el) ->
+        If (flowOf None c, flowOf None t, (match el with Some x -> Else (flowOf None x) | None -> Leaf))
+    | SynExpr.Match (expr = x; clauses = cs)
+    | SynExpr.MatchBang (expr = x; clauses = cs) -> Seq (flowOf None x, Nest (clauses cs))
+    | SynExpr.MatchLambda (matchClauses = cs) -> Deep (Nest (clauses cs))
+    | SynExpr.TryWith (tryExpr = t; withCases = cs) -> Seq (flowOf None t, Nest (clauses cs))
+    | SynExpr.While _
+    | SynExpr.WhileBang _
+    | SynExpr.For _
+    | SynExpr.ForEach _ -> Nest (all (children e))
+    | Infix (op, l, r) when logicalOps.Contains op ->
+        let body = Cognitive.sequence [ flowOf (Some op) l; flowOf (Some op) r ]
+        if parentOp = Some op then body else Flat body
+    | SynExpr.Lambda _
+    | SynExpr.ObjExpr _ -> Deep (all (children e))
+    | _ -> all (children e)
+
+/// A binding's body as its own: a function bound to a lambda or `function`
+/// doesn't nest what it holds. One with parameters returns that lambda, so it does.
+let private bodyFlow (SynBinding (headPat = head; expr = e)) =
+    match head, stripTyped e with
+    | SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _)), _ -> flowOf None e
+    | _, (SynExpr.Lambda _ | SynExpr.MatchLambda _ as lambda) ->
+        match flowOf None lambda with
+        | Deep f -> f
+        | f -> f
+    | _ -> flowOf None e
+
+let rec private lloc (e: SynExpr) : int =
+    let own =
+        match e with
+        | SynExpr.Sequential _ -> 1
+        | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter (isHelperBinding >> not) |> List.length
+        | SynExpr.Match (clauses = cs)
+        | SynExpr.MatchBang (clauses = cs)
+        | SynExpr.MatchLambda (matchClauses = cs)
+        | SynExpr.TryWith (withCases = cs) -> List.length cs
+        | SynExpr.IfThenElse _
+        | SynExpr.While _
+        | SynExpr.For _
+        | SynExpr.ForEach _ -> 1
+        | _ -> 0
+    own + (children e |> List.sumBy lloc)
+
+/// The helper bindings under e, not those inside them.
+let private helpersIn =
+    gather (fun e ->
+        match e with
+        | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter isHelperBinding
+        | _ -> [])
+
+/// Every name a pattern under o binds, as locals.
+let private boundNames (o: obj) =
+    everything (fun _ -> true) o
+    |> Seq.choose (function
+        | :? SynPat as p ->
+            match p with
+            | SynPat.Named (ident = SynIdent (ident, _)) -> Some ident.idText
+            | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when Char.IsLower ident.idText[0] -> Some ident.idText
+            | _ -> None
+        | :? SynSimplePat as p ->
+            match p with
+            | SynSimplePat.Id (ident = ident) -> Some ident.idText
+            | _ -> None
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.For (ident = ident) -> Some ident.idText
+            | _ -> None
+        | _ -> None)
+    |> Set.ofSeq
+
+// --- tokens ---------------------------------------------------------------
+
+let private closingTokens = set [ ")"; "]"; "}"; "|]"; "|}"; ">]"; ","; ";" ]
+
+/// Keywords that compute rather than direct; openers, match arms,
+/// annotations, wildcards, and the option and result cases, which don't.
+let private structure =
+    structural
+        (set [ "new"; "upcast"; "downcast" ])
+        (set [ "("; "["; "{"; "[|"; "{|"; "[<"; "|"; "->"; ":"; "_"; "Some"; "None"; "ValueSome"; "ValueNone"; "Ok"; "Error" ])
+
+type private Lexeme = { Token: Token; Class: FSharpTokenCharKind; EndColumn: int }
+
+let private lex path (lines: string array) =
+    let tokenizer = FSharpSourceTokenizer ([], Some path, None, None)
+    let mutable state = FSharpTokenizerLexState.Initial
+    [ for i in 0 .. lines.Length - 1 do
+          let line = lines[i]
+          let lt = tokenizer.CreateLineTokenizer line
+          let mutable go = true
+          while go do
+              match lt.ScanToken state with
+              | Some info, next ->
+                  state <- next
+                  let right = min info.RightColumn (line.Length - 1)
+                  let text = if info.LeftColumn <= right then line.Substring (info.LeftColumn, right - info.LeftColumn + 1) else ""
+                  let kind =
+                      match info.CharClass with
+                      | FSharpTokenCharKind.Identifier -> Some Identifier
+                      | FSharpTokenCharKind.String -> Some StringLiteral
+                      | FSharpTokenCharKind.Literal -> Some Literal
+                      | FSharpTokenCharKind.Keyword when text = "true" || text = "false" || text = "null" -> Some Literal
+                      | FSharpTokenCharKind.Keyword -> Some Keyword
+                      | FSharpTokenCharKind.Operator
+                      | FSharpTokenCharKind.Delimiter
+                      | FSharpTokenCharKind.Default
+                      | FSharpTokenCharKind.Text -> Some (if closingTokens.Contains text then Closing else Operator)
+                      | _ -> None
+                  let token =
+                      { Kind = defaultArg kind Operator
+                        Text = text
+                        Line = i + 1
+                        Column = info.LeftColumn + 1 }
+                  // The tokenizer reads `1..n` as `1..` and `n`, but `1 .. n` as `1`, `..` and `n`.
+                  if text.Length > 2 && text.EndsWith ".." && Char.IsDigit text[0] then
+                      let number = text.Substring (0, text.Length - 2)
+                      yield { Token = { token with Kind = Literal; Text = number }; Class = FSharpTokenCharKind.Literal; EndColumn = token.Column + number.Length - 1 }
+                      yield { Token = { token with Kind = Operator; Text = ".."; Column = token.Column + number.Length }; Class = FSharpTokenCharKind.Operator; EndColumn = right + 1 }
+                  elif text <> "" then yield { Token = token; Class = info.CharClass; EndColumn = right + 1 }
+              | None, next ->
+                  state <- next
+                  go <- false ]
+
+let private isComment (l: Lexeme) =
+    l.Class = FSharpTokenCharKind.LineComment || l.Class = FSharpTokenCharKind.Comment
+
+let private isCode (l: Lexeme) = not (isComment l) && l.Class <> FSharpTokenCharKind.WhiteSpace
+
+let private inRange (r: range) (t: Token) =
+    (t.Line > r.StartLine || t.Line = r.StartLine && t.Column - 1 >= r.StartColumn)
+    && (t.Line < r.EndLine || t.Line = r.EndLine && t.Column - 1 < r.EndColumn)
+
+/// The tokens of code, in order by line, that are in r and pass keep.
+let private tokensIn (code: Token array) (r: range) keep =
+    let mutable lo = 0
+    let mutable hi = code.Length
+    while lo < hi do
+        let mid = (lo + hi) / 2
+        if code[mid].Line < r.StartLine then lo <- mid + 1 else hi <- mid
+    [ let mutable i = lo
+      while i < code.Length && code[i].Line <= r.EndLine do
+          let t = code[i]
+          if inRange r t && keep t then yield t
+          i <- i + 1 ]
+
+// --- units ----------------------------------------------------------------
+
+/// What an Expecto or Fuchu function makes of a test written as a value.
+type private Form =
+    /// A test, which argument is its label, whether FsCheck checks what it
+    /// returns, and whether it is pending.
+    | Case of label: int * property: bool * pending: bool
+    /// A testList, and whether it is pending.
+    | Group of pending: bool
+    /// testSequenced: what it wraps keeps its name.
+    | Sequenced
+
+/// A test framework that writes tests as values: the module its functions
+/// sit in, the text its runner joins labels with, and its forms by name.
+type private ValueTests = { Module: string; Joiner: string; Forms: Map<string, Form> }
+
+let private expecto =
+    let cases =
+        [ "test", 0, false; "testAsync", 0, false; "testTask", 0, false
+          "testCase", 0, false; "testCaseAsync", 0, false; "testCaseTask", 0, false
+          "testProperty", 0, true; "testPropertyWithConfig", 1, true; "testPropertyWithConfigs", 2, true ]
+    { Module = "Expecto"
+      Joiner = "."
+      Forms =
+        Map.ofList
+            [ for name, label, property in cases do
+                  yield name, Case (label, property, false)
+                  yield "f" + name, Case (label, property, false)
+                  yield "p" + name, Case (label, property, true)
+              yield "testList", Group false
+              yield "ftestList", Group false
+              yield "ptestList", Group true
+              yield "testSequenced", Sequenced ] }
+
+let private fuchu =
+    { Module = "Fuchu"
+      Joiner = "/"
+      Forms =
+        Map.ofList
+            [ "test", Case (0, false, false)
+              "testCase", Case (0, false, false)
+              "testProperty", Case (0, true, false)
+              "testPropertyWithConfig", Case (1, true, false)
+              "testList", Group false ] }
+
+/// The modules and namespaces declarations open, in order, those in nested modules included.
+let rec private opened (ds: SynModuleDecl list) : string seq =
+    seq {
+        LargeStack.guard ()
+        for d in ds do
+            match d with
+            | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), _) ->
+                yield ids |> List.map _.idText |> String.concat "."
+            | SynModuleDecl.NestedModule (decls = inner)
+            | SynModuleDecl.NamespaceFragment (SynModuleOrNamespace (decls = inner)) -> yield! opened inner
+            | _ -> ()
+    }
+
+/// The framework a file's [<Tests>] values are read for: the first one it opens.
+let private valueTestsIn (tree: ParsedInput) =
+    match tree with
+    | ParsedInput.ImplFile file ->
+        file.Contents
+        |> Seq.collect (fun (SynModuleOrNamespace (decls = ds)) -> opened ds)
+        |> Seq.tryPick (fun m -> [ expecto; fuchu ] |> List.tryFind (fun v -> v.Module = m))
+    | ParsedInput.SigFile _ -> None
+
+type private Context =
+    { Path: string
+      /// The code tokens in order, by line.
+      Code: Token array
+      Lines: string array
+      /// The namespace declarations are in: a module's own name is a type's.
+      Namespace: string
+      /// The attributes that make a function a test.
+      Marks: Set<string>
+      /// The modules and types around a declaration as runners name them,
+      /// outermost first, generic types with their arity.
+      Types: string list
+      /// The attributes on those modules and types.
+      TypeAttributes: AttributeUse list
+      /// The framework [<Tests>] values hold tests of, if the file opens one.
+      ValueTests: ValueTests option }
+
+// --- tests ----------------------------------------------------------------
+
+let private rangeText (lines: string array) (r: range) =
+    let line n = if n >= 1 && n <= lines.Length then lines[n - 1] else ""
+    let cut (text: string) start stop = text.Substring (min start text.Length, max 0 (min stop text.Length - min start text.Length))
+    if r.StartLine = r.EndLine then cut (line r.StartLine) r.StartColumn r.EndColumn
+    else
+        [ yield cut (line r.StartLine) r.StartColumn Int32.MaxValue
+          for n in r.StartLine + 1 .. r.EndLine - 1 do
+              yield line n
+          yield cut (line r.EndLine) 0 r.EndColumn ]
+        |> String.concat "\n"
+
+let private dotted (ids: Ident list) = ids |> List.map _.idText |> String.concat "."
+
+/// The function an application calls, when an identifier names it: its text and last name.
+let rec private callee (text: range -> string) (f: SynExpr) =
+    match f with
+    | SynExpr.Ident i -> Some (i.idText, i.idText)
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some (dotted ids, (List.last ids).idText)
+    | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some (collapse (text f.Range), (List.last ids).idText)
+    | SynExpr.TypeApp (expr = inner) -> callee text inner
+    | _ -> None
+
+/// A curried application's function and the arguments it is applied to.
+let rec private curried (e: SynExpr) =
+    match e with
+    | SynExpr.App (_, false, f, a, _) when (match f with SynExpr.App (isInfix = true) -> false | _ -> true) ->
+        let h, args = curried f
+        h, args @ [ a ]
+    | _ -> e, []
+
+/// The functions an application chain calls, each with its arguments,
+/// operators' operands and method chains included, a pipe's function applied
+/// to what it pipes last, and the expressions outside it: arguments, and
+/// operands that aren't applications.
+let rec private spine (e: SynExpr) : (SynExpr * SynExpr list) list * SynExpr list =
+    let piped (f: SynExpr) (a: SynExpr) spread =
+        let h, args = curried f
+        let hc, ho = spine h
+        let ac, ao = spine a
+        let items =
+            match a with
+            | SynExpr.Paren (expr = SynExpr.Tuple (isStruct = false; exprs = xs)) when spread -> xs
+            | _ -> [ a ]
+        ac @ (h, args @ items) :: hc, ao @ ho @ args
+    LargeStack.guard ()
+    match e with
+    | Infix ("op_PipeRight" | "op_PipeRight2" | "op_PipeRight3" as op, left, right) -> piped right left (op <> "op_PipeRight")
+    | Infix ("op_PipeLeft" | "op_PipeLeft2" | "op_PipeLeft3" as op, left, right) -> piped left right (op <> "op_PipeLeft")
+    | SynExpr.App (_, false, SynExpr.App (_, true, _, left, _), right, _) ->
+        let lc, lo = spine left
+        let rc, ro = spine right
+        lc @ rc, lo @ ro
+    | SynExpr.App (isInfix = false) ->
+        let f, args = curried e
+        let fc, fo = spine f
+        (f, args) :: fc, fo @ args
+    | SynExpr.App (funcExpr = f; argExpr = a) ->
+        let fc, fo = spine f
+        (f, [ a ]) :: fc, fo @ [ a ]
+    | SynExpr.DotGet (expr = inner)
+    | SynExpr.TypeApp (expr = inner) -> spine inner
+    | _ -> [], [ e ]
+
+let rec private isLiteral (e: SynExpr) =
+    match e with
+    | SynExpr.Const (SynConst.Unit, _) -> false
+    | SynExpr.Const _
+    | SynExpr.Null _ -> true
+    | SynExpr.Paren (expr = inner) -> isLiteral inner
+    | SynExpr.App (_, false, SynExpr.Ident op, SynExpr.Const _, _) -> op.idText = "op_UnaryNegation"
+    | _ -> false
+
+/// The arguments as written: a parenthesized tuple's items, each without parentheses.
+let private arguments (text: range -> string) (args: SynExpr list) =
+    let rec bare =
+        function
+        | SynExpr.Paren (expr = inner) -> bare inner
+        | e -> e
+    match args with
+    | [ SynExpr.Paren (expr = SynExpr.Tuple (isStruct = false; exprs = items)) ] -> items
+    | _ -> args |> List.map bare
+    |> List.map (fun a -> { Text = collapse (text a.Range); Literal = isLiteral a })
+
+/// Every call under e, with the application chain it is part of: all of
+/// x |> should equal 1 for should, and do! or let! before what they await.
+let rec private invocations (text: range -> string) (e: SynExpr) : Invocation list =
+    let rec within (outer: range option) (e: SynExpr) =
+        match e with
+        | SynExpr.App _ ->
+            let calls, others = spine e
+            // what an assertion's result is piped into to drop it isn't part of it
+            let r =
+                match outer, e with
+                | Some o, _ -> o
+                | _, SynExpr.App (_, false, SynExpr.App (_, true, op, left, _), SynExpr.Ident i, _) when opName op = Some "op_PipeRight" && i.idText = "ignore" -> left.Range
+                | _ -> e.Range
+            [ for f, args in calls do
+                  match callee text f with
+                  | Some (c, n) ->
+                      yield
+                          { Callee = c
+                            Name = n
+                            Arguments = arguments text args
+                            Chain = collapse (text r)
+                            Start = r.StartLine, r.StartColumn + 1
+                            End = r.EndLine, r.EndColumn + 1 }
+                  | None -> () ]
+            @ (others |> List.collect (invocations text))
+        | SynExpr.Paren (expr = inner) when outer.IsSome -> within outer inner
+        | SynExpr.DoBang (expr = awaited; range = r)
+        | SynExpr.YieldOrReturnFrom (expr = awaited; range = r) -> within (Some r) awaited
+        | SynExpr.LetOrUse (isBang = true; bindings = b :: ands; body = body; trivia = t) ->
+            let awaited = bindingExpr b
+            within (Some (Range.unionRanges t.LetOrUseKeyword awaited.Range)) awaited
+            @ (ands |> List.collect (bindingExpr >> invocations text))
+            @ invocations text body
+        | _ -> children e |> List.collect (invocations text)
+    within None e
+
+/// The names an expression refers to, its helpers' bodies left out.
+let private names =
+    gather (fun e ->
+        match e with
+        | SynExpr.Ident i -> [ i.idText ]
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ i ])) -> [ i.idText ]
+        | _ -> [])
+
+/// A test's calls: its own and those of the helpers it refers to, in its
+/// body or among the enclosing ones given.
+let private testInvocations (text: range -> string) (enclosing: SynBinding list) (body: SynExpr) =
+    let rec reach (bodies: SynExpr list) =
+        let named = bodies |> List.collect names |> Set.ofList
+        let more =
+            (bodies |> List.collect helpersIn) @ enclosing
+            |> List.filter (fun (SynBinding (headPat = head)) -> headName head |> Option.exists named.Contains)
+            |> List.map bindingExpr
+            |> List.filter (fun h -> bodies |> List.forall (fun b -> b.Range <> h.Range))
+        if more.IsEmpty then bodies else reach (bodies @ more)
+    reach [ body ] |> List.collect (invocations text)
+
+let private argument (text: range -> string) name (e: SynExpr) =
+    { Name = name
+      Text =
+        match e with
+        | SynExpr.Const (SynConst.String (text = t), _) -> t
+        | other -> text other.Range
+      IsNull = (match e with SynExpr.Null _ -> true | _ -> false) }
+
+/// An attribute's arguments; Name = value sets a property.
+let rec private attributeArgs (text: range -> string) (e: SynExpr) =
+    match e with
+    | SynExpr.Paren (expr = inner) -> attributeArgs text inner
+    | SynExpr.Tuple (exprs = es) -> es |> List.collect (attributeArgs text)
+    | SynExpr.Const (SynConst.Unit, _) -> []
+    | Infix ("op_Equality", SynExpr.Ident p, value) -> [ argument text (Some p.idText) value ]
+    | other -> [ argument text None other ]
+
+let private attributeUses text (attrs: SynAttributes) : AttributeUse list =
+    attrs |> List.collect _.Attributes |> List.map (fun a -> attributeName (dotted a.TypeName.LongIdent), attributeArgs text a.ArgExpr)
+
+let private isUnit =
+    function
+    | SynExpr.Const (SynConst.Unit, _) -> true
+    | _ -> false
+
+/// Namespace, the modules and types around it joined by +, and name, as test runners report a test.
+let private testId (ctx: Context) name = runnerName [ ctx.Namespace ] ctx.Types name
+
+/// The code tokens in r, the named helpers in it and their `let` and modifiers left out.
+let private ownTokens (ctx: Context) (r: range) (helperRanges: range list) =
+    // A binding's range starts at its name, so a helper's `let` and modifiers sit just before it.
+    let leadsHelper (t: Token) =
+        t.Kind = Keyword && bindingLead.Contains t.Text
+        && helperRanges |> List.exists (fun h -> t.Line = h.StartLine && t.Column - 1 < h.StartColumn)
+    tokensIn ctx.Code r (fun t -> not (leadsHelper t) && helperRanges |> List.forall (fun h -> not (inRange h t)))
+
+let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
+    let (SynBinding (headPat = head; expr = body; attributes = attrLists)) = b
+    let r = b.RangeOfBindingWithRhs
+    let name = headName head |> Option.defaultValue "<binding>"
+    let helpers = helpersIn body
+    let helperRanges = helpers |> List.map _.RangeOfBindingWithRhs
+    let ts = ownTokens ctx r helperRanges
+    let ofKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let attrs = attributeNames b
+    let display = if container = "" then name else container + "." + name
+    let locals = boundNames b |> Set.remove name
+    // the name it declares, and the self identifier before it, aren't references
+    let declared =
+        match head with
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = ids)) -> ids
+        | SynPat.Named (ident = SynIdent (ident, _)) -> [ ident ]
+        | _ -> []
+        |> List.map (fun i -> i.idRange.StartLine, i.idRange.StartColumn + 1)
+        |> Set.ofList
+    let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
+    let self =
+        { Name = name
+          Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then "test" else kind)
+          Container = container
+          Line = r.StartLine
+          Column = r.StartColumn + 1
+          EndLine = r.EndLine
+          Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
+          Params = paramCount b
+          Private = isPrivate
+          Pinned = pinned || not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
+          Fixture = isFixture "fs" kind name attrs
+          Operators = ofKind [ Keyword; Operator ]
+          Operands = ofKind [ Identifier; Literal; StringLiteral ]
+          Decisions = decisions body
+          Flow = bodyFlow b
+          Lloc = 1 + lloc body
+          Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
+          BodyTokens = bodyTokens structure locals (ts |> List.filter (inRange body.Range))
+          References = references locals referring
+          TestFacts =
+            if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
+                let text = rangeText ctx.Lines
+                let own = attributeUses text attrLists
+                Some
+                    { Id = testId ctx name
+                      Attributes = attrs |> List.filter (isTestAttribute ctx.Marks "fs")
+                      Traits = own @ ctx.TypeAttributes |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits "fs"
+                      Parameterized = paramCount b > 0
+                      Invocations = testInvocations text [] body
+                      Skip = skipOf "fs" ctx.Marks own ctx.TypeAttributes
+                      TimeoutMs = timeoutOf "fs" ctx.Marks own
+                      Empty = isUnit body
+                      ChecksResult = false
+                      AssemblyPrefixed = false
+                      Source = text (attrLists |> List.map _.Range |> List.fold Range.unionRanges r) }
+            else None }
+    self :: (helpers |> List.collect (unitsOf ctx display "local-function" true false))
+
+// --- tests written as values ---------------------------------------------
+
+/// A test read from a [<Tests>] value: the labels from the value down to its
+/// own, the expression that makes it, from its function's name on, and the
+/// arguments after its label.
+type private ValueCase =
+    { Labels: string list
+      Form: SynExpr
+      Body: SynExpr list
+      Property: bool
+      Pending: bool
+      /// The helpers its enclosing lists bind between their tests.
+      Helpers: SynBinding list }
+
+let private label (e: SynExpr) =
+    match stripTyped e with
+    | SynExpr.Const (SynConst.String (text = t), _) -> Some t
+    | _ -> None
+
+/// The form an expression applies and its arguments, a pipe's function applied to what it pipes.
+let private applied (v: ValueTests) (e: SynExpr) =
+    let head, args =
+        match e with
+        | Infix ("op_PipeLeft", f, a)
+        | Infix ("op_PipeRight", a, f) ->
+            let head, args = curried f
+            head, args @ [ a ]
+        | _ -> curried e
+    match head with
+    | SynExpr.Ident i -> Some i.idText
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ q; i ])) when q.idText = v.Module -> Some i.idText
+    | _ -> None
+    |> Option.bind v.Forms.TryFind
+    |> Option.map (fun form -> form, args)
+
+/// The statements of a sequence in order, and the bindings of the lets
+/// among them. A stack of its own: a long list nests deep.
+let private statements (e: SynExpr) =
+    let found = ResizeArray<SynExpr> ()
+    let lets = ResizeArray<SynBinding> ()
+    let pending = Collections.Generic.Stack<SynExpr> [ e ]
+    while pending.Count > 0 do
+        match pending.Pop () with
+        | SynExpr.Sequential (expr1 = a; expr2 = b) ->
+            pending.Push b
+            pending.Push a
+        | SynExpr.LetOrUse (isBang = false; bindings = bs; body = body) ->
+            lets.AddRange bs
+            pending.Push body
+        | x -> found.Add x
+    List.ofSeq found, List.ofSeq lets
+
+/// A list or array literal's items, a yielded one as what it yields, and the
+/// bindings of the lets among them.
+let private items (e: SynExpr) =
+    match stripTyped e with
+    | SynExpr.ArrayOrListComputed (expr = x) -> Some (statements x)
+    | SynExpr.ArrayOrList (exprs = xs) -> Some (xs, [])
+    | _ -> None
+    |> Option.map (fun (xs, lets) ->
+        xs
+        |> List.map (function
+            | SynExpr.YieldOrReturn (flags = (true, _); expr = x) -> x
+            | x -> x),
+        lets)
+
+/// The tests a [<Tests>] value's expression writes with literal labels, the
+/// code around them that belongs to no test, and the named helpers its lists
+/// bind between tests.
+let private valueCases (v: ValueTests) (root: SynExpr) =
+    let cases = ResizeArray<ValueCase> ()
+    let rest = ResizeArray<SynExpr> ()
+    let helpers = ResizeArray<SynBinding> ()
+    let rec read labels pending scope (e: SynExpr) =
+        LargeStack.guard ()
+        let e = stripTyped e
+        match applied v e with
+        | Some (Sequenced, [ inner ]) -> read labels pending scope inner
+        | Some (Group p, [ name; list ]) when (label name).IsSome ->
+            match items list with
+            | Some (xs, lets) ->
+                let own = lets |> List.filter isHelperBinding
+                helpers.AddRange own
+                for b in lets do
+                    if not (isHelperBinding b) then rest.Add (bindingExpr b)
+                xs |> List.iter (read ((label name).Value :: labels) (pending || p) (own @ scope))
+            | None -> rest.Add e
+        | Some (Case (at, property, p), args) when args.Length > at + 1 && (label args[at]).IsSome ->
+            cases.Add
+                { Labels = List.rev ((label args[at]).Value :: labels)
+                  Form = e
+                  Body = List.skip (at + 1) args
+                  Property = property
+                  Pending = pending || p
+                  Helpers = scope }
+        | _ -> rest.Add e
+    read [] false [] root
+    List.ofSeq cases, List.ofSeq rest, List.ofSeq helpers
+
+let private emptyBody (body: SynExpr list) =
+    match body |> List.map stripTyped with
+    | [ SynExpr.ComputationExpr (expr = e) ]
+    | [ SynExpr.Lambda (parsedData = Some (_, e)) ] -> isUnit e
+    | _ -> false
+
+/// A test written as a value, as a unit of kind test inside the value, and its helpers.
+let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : ParsedUnit list =
+    let r = c.Form.Range
+    let name = List.last c.Labels
+    let helpers = c.Body |> List.collect helpersIn
+    let helperRanges = helpers |> List.map _.RangeOfBindingWithRhs
+    let ts = ownTokens ctx r helperRanges
+    let body = ts |> List.filter (fun t -> c.Body |> List.exists (fun b -> inRange b.Range t))
+    let ofKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let locals = c.Body |> List.map boundNames |> Set.unionMany
+    let text = rangeText ctx.Lines
+    let self =
+        { Name = name
+          Kind = "test"
+          Container = container
+          Line = r.StartLine
+          Column = r.StartColumn + 1
+          EndLine = r.EndLine
+          Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
+          Params = 0
+          Private = false
+          Pinned = true
+          Fixture = false
+          Operators = ofKind [ Keyword; Operator ]
+          Operands = ofKind [ Identifier; Literal; StringLiteral ]
+          Decisions = c.Body |> List.collect decisions
+          Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
+          Lloc = 1 + (c.Body |> List.sumBy lloc)
+          Tokens = normalize locals body
+          BodyTokens = bodyTokens structure locals body
+          References = references locals body
+          TestFacts =
+            Some
+                { Id = String.concat v.Joiner c.Labels
+                  Attributes = []
+                  Traits = []
+                  Parameterized = c.Property
+                  Invocations = c.Body |> List.collect (testInvocations text c.Helpers)
+                  Skip = if c.Pending then Some { Reason = None } else None
+                  TimeoutMs = None
+                  Empty = emptyBody c.Body
+                  ChecksResult = c.Property
+                  AssemblyPrefixed = c.Labels.Length = 1
+                  Source = text r } }
+    self :: (helpers |> List.collect (unitsOf ctx (container + "." + name) "local-function" true false))
+
+/// Does a binding hold tests as a value: one without arguments [<Tests>] marks,
+/// in a file that opens Expecto or Fuchu?
+let private testsValue (ctx: Context) (b: SynBinding) =
+    match ctx.ValueTests, b with
+    | Some v, SynBinding (headPat = head) when not (hasArgs b) && attributeNames b |> List.contains "Tests" ->
+        headName head |> Option.map (fun name -> v, name)
+    | _ -> None
+
+let private longName (ids: Ident list) = ids |> List.map _.idText |> String.concat "."
+
+type private Collected =
+    { Units: ParsedUnit list
+      Top: SynExpr list
+      Namespaces: string list
+      Imports: string list
+      Declares: string list }
+
+let private empty = { Units = []; Top = []; Namespaces = []; Imports = []; Declares = [] }
+
+let private (++) a b =
+    { Units = a.Units @ b.Units
+      Top = a.Top @ b.Top
+      Namespaces = a.Namespaces @ b.Namespaces
+      Imports = a.Imports @ b.Imports
+      Declares = a.Declares @ b.Declares }
+
+/// Code outside any function, its helpers measured as units of their own,
+/// contained in the value they belong to when it has a name.
+let private topLevel ctx container (owned: (string option * SynExpr) list) =
+    let inside name =
+        match name with
+        | Some n when container = "" -> n
+        | Some n -> container + "." + n
+        | None -> container
+    { empty with
+        Units = owned |> List.collect (fun (name, e) -> helpersIn e |> List.collect (unitsOf ctx (inside name) "local-function" true false))
+        Top = owned |> List.map snd }
+
+let private letBindings ctx container classLet (bs: SynBinding list) =
+    let functions, values = bs |> List.partition hasArgs
+    let inside name = if container = "" then name else container + "." + name
+    let read = values |> List.map (fun b -> b, if classLet then None else testsValue ctx b)
+    let values = read |> List.filter (snd >> Option.isNone) |> List.map fst
+    { empty with Units = functions |> List.collect (fun b -> unitsOf ctx container "function" (classLet || isPrivateBinding b) false b) }
+    ++ topLevel ctx container (values |> List.map (fun (SynBinding (headPat = head; expr = e)) -> headName head, e))
+    ++ (read
+        |> List.choose (fun (b, found) -> found |> Option.map (fun (v, name) -> b, v, name))
+        |> List.map (fun (b, v, name) ->
+            let cases, rest, helpers = valueCases v (bindingExpr b)
+            { empty with
+                Units =
+                    (cases |> List.collect (caseUnits ctx v (inside name)))
+                    @ (helpers |> List.collect (unitsOf ctx (inside name) "local-function" true false)) }
+            ++ topLevel ctx container (rest |> List.map (fun e -> Some name, e)))
+        |> List.fold (++) empty)
+
+let private memberKind (SynBinding (headPat = head; valData = SynValData (memberFlags = flags)) as b) =
+    match flags with
+    | Some f when f.MemberKind = SynMemberKind.Constructor -> "constructor"
+    | _ when isProperty b && headName head = Some "Item" -> "indexer"
+    | _ when isProperty b -> "property"
+    | _ -> "method"
+
+let private memberUnits ctx container pinned (b: SynBinding) =
+    unitsOf ctx container (memberKind b) (isPrivateBinding b) pinned b
+
+let rec private members ctx container (ms: SynMemberDefn list) =
+    ms
+    |> List.map (function
+        | SynMemberDefn.Member (b, _) -> { empty with Units = memberUnits ctx container false b }
+        | SynMemberDefn.GetSetMember (get, set, r, _) ->
+            let accessors = (Option.toList get @ Option.toList set) |> List.map (memberUnits ctx container false)
+            let property =
+                match accessors |> List.map List.head with
+                | [ g; s ] ->
+                    [ { g with
+                          Helpers = g.Helpers @ s.Helpers
+                          Params = min g.Params s.Params
+                          Private = g.Private && s.Private
+                          Pinned = g.Pinned || s.Pinned
+                          Operators = g.Operators @ s.Operators
+                          Operands = g.Operands @ s.Operands
+                          Decisions = g.Decisions @ s.Decisions
+                          Flow = Cognitive.sequence [ g.Flow; s.Flow ]
+                          Lloc = g.Lloc + s.Lloc - 1
+                          Tokens = g.Tokens @ s.Tokens
+                          BodyTokens = Array.append g.BodyTokens s.BodyTokens
+                          References = g.References @ s.References } ]
+                | units -> units
+                |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine })
+            { empty with Units = property @ (accessors |> List.collect List.tail) }
+        | SynMemberDefn.LetBindings (bindings = bs) -> letBindings ctx container true bs
+        | SynMemberDefn.Interface (members = Some ms) ->
+            let inner = members ctx container ms
+            { inner with Units = inner.Units |> List.map (fun u -> { u with Pinned = true }) }
+        | SynMemberDefn.AutoProperty (ident = ident; synExpr = e) -> topLevel ctx container [ Some ident.idText, e ]
+        | _ -> empty)
+    |> List.fold (++) empty
+
+let private typeDefn ctx container (SynTypeDefn (typeInfo = SynComponentInfo (attributes = attrs; longId = ids; typeParams = typars); typeRepr = repr; members = ms)) =
+    let name = longName ids
+    let inner = if container = "" then name else container + "." + name
+    let arity = typars |> Option.map (fun (t: SynTyparDecls) -> t.TyparDecls.Length) |> Option.defaultValue 0
+    let ctx = { ctx with Types = ctx.Types @ [ (if arity > 0 then $"{name}`{arity}" else name) ]; TypeAttributes = ctx.TypeAttributes @ attributeUses (rangeText ctx.Lines) attrs }
+    let reprMembers =
+        match repr with
+        | SynTypeDefnRepr.ObjectModel (members = rms) -> rms
+        | _ -> []
+    { members ctx inner (reprMembers @ ms) with Declares = [ name ] }
+
+let rec private decls ctx container (ds: SynModuleDecl list) =
+    ds
+    |> List.map (function
+        | SynModuleDecl.Let (_, bs, _) -> letBindings ctx container false bs
+        | SynModuleDecl.Types (defns, _) -> defns |> List.map (typeDefn ctx container) |> List.fold (++) empty
+        | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (attributes = attrs; longId = ids); decls = inner) ->
+            let name = longName ids
+            let full = if container = "" then name else container + "." + name
+            decls { ctx with Types = ctx.Types @ [ name ]; TypeAttributes = ctx.TypeAttributes @ attributeUses (rangeText ctx.Lines) attrs } full inner ++ { empty with Declares = [ name ]; Namespaces = [ full ] }
+        | SynModuleDecl.Expr (e, _) -> topLevel ctx container [ None, e ]
+        | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), _) -> { empty with Imports = [ longName ids ] }
+        | SynModuleDecl.NamespaceFragment m -> moduleOrNamespace ctx m
+        | _ -> empty)
+    |> List.fold (++) empty
+
+and private moduleOrNamespace ctx (SynModuleOrNamespace (longId = ids; kind = kind; decls = ds; attribs = attrs)) =
+    let full = longName ids
+    let ctx =
+        if kind.IsModule then { ctx with Namespace = longName (List.truncate (ids.Length - 1) ids); Types = [ (List.last ids).idText ]; TypeAttributes = attributeUses (rangeText ctx.Lines) attrs }
+        else { ctx with Namespace = full; Types = []; TypeAttributes = [] }
+    let inner = decls ctx (if kind.IsModule then full else "") ds
+    let declared =
+        if kind.IsModule then
+            { empty with Declares = [ (List.last ids).idText ]; Namespaces = [ full; longName (List.truncate (ids.Length - 1) ids) ] }
+        else { empty with Namespaces = [ full ] }
+    inner ++ declared
+
+// --- lint -----------------------------------------------------------------
+
+/// The name a handler's pattern gives the caught exception: ex, :? E as ex.
+let rec private caughtName =
+    function
+    | SynPat.Named (ident = SynIdent (id, _))
+    | SynPat.As (rhsPat = SynPat.Named (ident = SynIdent (id, _))) -> Some id.idText
+    | SynPat.Paren (p, _)
+    | SynPat.Typed (p, _, _) -> caughtName p
+    | _ -> None
+
+let private failers = set [ "failwith"; "failwithf"; "invalidOp"; "invalidArg"; "nullArg" ]
+
+let rec private appHead =
+    function
+    | SynExpr.App (funcExpr = f) -> appHead f
+    | e -> e
+
+/// A raise of a new exception (true), or a failwith or kin that can't carry an
+/// inner exception (false). Raising a value already made is neither.
+let private (|Throw|_|) (e: SynExpr) =
+    let named name = function SynExpr.Ident i -> i.idText = name | _ -> false
+    let failer = function SynExpr.Ident i -> failers.Contains i.idText | _ -> false
+    let raised arg = match stripTyped arg with SynExpr.Ident _ | SynExpr.LongIdent _ -> None | _ -> Some true
+    match e with
+    | SynExpr.App (funcExpr = f; argExpr = arg) when named "raise" f -> raised arg
+    | Infix ("op_PipeRight", arg, f)
+    | Infix ("op_PipeLeft", f, arg) when named "raise" f -> raised arg
+    | Infix ("op_PipeRight", _, f)
+    | Infix ("op_PipeLeft", f, _) when failer f -> Some false
+    | SynExpr.App _ when failer (appHead e) -> Some false
+    | _ -> None
+
+/// The throws e makes itself, with whether each can carry an inner exception;
+/// not those in lambdas, local functions or nested handlers.
+let rec private throwsIn (e: SynExpr) : (SynExpr * bool) list =
+    match e with
+    | Throw canCarry -> [ e, canCarry ]
+    | SynExpr.Lambda _
+    | SynExpr.MatchLambda _
+    | SynExpr.ObjExpr _ -> []
+    | SynExpr.TryWith (tryExpr = t) -> throwsIn t
+    | SynExpr.LetOrUse (bindings = bs; body = body) ->
+        (bs |> List.filter (isHelperBinding >> not) |> List.collect (bindingExpr >> throwsIn)) @ throwsIn body
+    | _ -> childExprs e |> List.collect throwsIn
+
+/// Does e hand on the value name whole: as itself, cast or parenthesised, as an
+/// argument of an application or creation, an element of a tuple, array or
+/// list, or a branch of an if? Its members (name.Message) don't count.
+let rec private passesWhole name (e: SynExpr) =
+    let any = List.exists (passesWhole name)
+    match e with
+    | SynExpr.Ident i -> i.idText = name
+    | SynExpr.Paren (expr = x)
+    | SynExpr.Typed (expr = x)
+    | SynExpr.Upcast (expr = x)
+    | SynExpr.Downcast (expr = x)
+    | SynExpr.InferredUpcast (expr = x)
+    | SynExpr.InferredDowncast (expr = x)
+    | SynExpr.New (expr = x)
+    | SynExpr.ArrayOrListComputed (expr = x) -> passesWhole name x
+    | SynExpr.App (funcExpr = (SynExpr.App _ as f); argExpr = arg) -> any [ f; arg ]
+    | SynExpr.App (argExpr = arg) -> passesWhole name arg
+    | SynExpr.Tuple (exprs = xs)
+    | SynExpr.ArrayOrList (exprs = xs) -> any xs
+    | SynExpr.Sequential (expr1 = a; expr2 = b) -> any [ a; b ]
+    | SynExpr.IfThenElse (thenExpr = t; elseExpr = f) -> any (t :: Option.toList f)
+    | _ -> false
+
+/// The throws in a handler that leave the caught exception out: a raise in any
+/// handler, failwith and kin only where the handler names the exception.
+let private droppingCaught (SynMatchClause (pat = p; resultExpr = result)) =
+    let name = caughtName p
+    throwsIn result
+    |> List.filter (fun (t, canCarry) ->
+        match name with
+        | Some n -> not (passesWhole n t)
+        | None -> canCarry)
+
+/// The && and || in a condition, those in its lambdas left out.
+let rec private logicalCount (e: SynExpr) =
+    match e with
+    | SynExpr.Lambda _
+    | SynExpr.MatchLambda _ -> 0
+    | Infix (op, l, r) when logicalOps.Contains op -> 1 + logicalCount l + logicalCount r
+    | _ -> childExprs e |> List.sumBy logicalCount
+
+let private keywords =
+    set [ "let"; "rec"; "mutable"; "in"; "fun"; "function"; "match"; "with"; "if"; "then"; "else"; "elif"; "not"; "use"; "do"
+          "yield"; "return"; "new"; "member"; "type"; "of"; "and"; "or"; "true"; "false"; "null"; "ignore"; "raise"; "failwith"
+          "async"; "task"; "seq"; "for"; "to"; "downto"; "while"; "done"; "try"; "finally"; "open"; "module"; "private"
+          "inline"; "when"; "printfn"; "sprintf" ]
+
+let private codeLine =
+    Text.RegularExpressions.Regex (@"^(?:(?:let|use|do)!?\s.*=.*|.*\|>.*|.* <- .*|match\s.*\bwith|if\s.*\bthen\b.*|\|\s.*->.*)$")
+
+let private looksLikeCode (text: string) =
+    let t = text.Trim ()
+    codeLine.IsMatch t && not (Lint.readsAsProse keywords t)
+
+/// The // comments alone on their lines (line, column, text after the
+/// slashes), doc comments left out.
+let private lineComments (lines: string array) (lexemes: Lexeme list) =
+    lexemes
+    |> List.filter (fun l -> l.Class = FSharpTokenCharKind.LineComment)
+    |> List.groupBy _.Token.Line
+    |> List.choose (fun (line, ls) ->
+        let column = (ls |> List.minBy _.Token.Column).Token.Column
+        let text = lines[line - 1]
+        let comment = text.Substring (column - 1)
+        let doc = comment.StartsWith "///" && not (comment.StartsWith "////")
+        if String.IsNullOrWhiteSpace (text.Substring (0, column - 1)) && comment.StartsWith "//" && not doc then
+            Some (line, column, comment.TrimStart '/')
+        else None)
+
+let private lints path (nodes: obj seq) =
+    let at rule (r: range) = Lint.finding path r.StartLine (r.StartColumn + 1) rule
+    let isBool =
+        function
+        | SynExpr.Const (SynConst.Bool _, _) -> true
+        | _ -> false
+    let isZero =
+        function
+        | SynExpr.Const (SynConst.Int32 0, _) -> true
+        | _ -> false
+    let isLength =
+        function
+        | SynExpr.App (funcExpr = SynExpr.LongIdent (longDotId = SynLongIdent (id = [ m; f ]))) ->
+            f.idText = "length" && List.contains m.idText [ "List"; "Seq"; "Array" ]
+        | _ -> false
+    let single =
+        function
+        | SynExpr.ArrayOrListComputed (false, SynExpr.Sequential _, _) -> false
+        | SynExpr.ArrayOrListComputed (false, _, _) -> true
+        | SynExpr.ArrayOrList (false, [ _ ], _) -> true
+        | _ -> false
+    let swallows (SynMatchClause (pat = p; whenExpr = guard; resultExpr = result)) =
+        guard.IsNone
+        && (match p with SynPat.Wild _ -> true | _ -> false)
+        && (match result with SynExpr.Const (SynConst.Unit, _) -> true | _ -> false)
+    let complex (c: SynExpr) =
+        match logicalCount c with
+        | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path c.Range.StartLine (c.Range.StartColumn + 1) count ]
+        | _ -> []
+    [ for o in nodes do
+              match o with
+              | :? SynMatchClause as SynMatchClause (whenExpr = Some guard) -> yield! complex guard
+              | :? SynExpr as x ->
+                  match x with
+                  | SynExpr.IfThenElse (ifExpr = c)
+                  | SynExpr.While (whileExpr = c)
+                  | SynExpr.WhileBang (whileExpr = c) -> yield! complex c
+                  | Infix (("op_Equality" | "op_Inequality"), l, r) when isBool l || isBool r -> yield at "bool-literal-comparison" x.Range
+                  | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
+                      yield at "length-for-empty" x.Range
+                  | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at "list-append-single" x.Range
+                  | SynExpr.TryWith (withCases = cs) ->
+                      if cs |> List.exists swallows then yield at "empty-catch" x.Range
+                      for t, canCarry in cs |> List.collect droppingCaught do
+                          let f = at "throw-without-inner" t.Range
+                          yield if canCarry then f else { f with Message = "failwith can't carry the caught exception: raise one built with it as the inner exception" }
+                  | _ -> ()
+              | _ -> () ]
+    |> List.distinct
+
+// --- the file -------------------------------------------------------------
+
+/// The file at path; marks are the attributes that make a function a test.
+let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
+    let tree = parseTree path source
+    let lines = source.Replace("\r\n", "\n").Split '\n'
+    let lines = if lines.Length > 0 && lines[lines.Length - 1] = "" then lines[.. lines.Length - 2] else lines
+    let lexemes = lex path lines
+    let code = lexemes |> List.filter isCode |> List.map _.Token
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; Namespace = ""; Marks = marks; Types = []; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let collected =
+        match tree with
+        | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty
+        | ParsedInput.SigFile _ -> empty
+    let classes =
+        lineClasses lines.Length (lexemes |> List.filter isCode |> List.map _.Token.Line) (lexemes |> List.filter isComment |> List.map _.Token.Line)
+    let comments =
+        lexemes
+        |> List.filter isComment
+        |> List.groupBy _.Token.Line
+        |> List.map (fun (line, ls) ->
+            let first = ls |> List.minBy _.Token.Column
+            line, first.Token.Column, lines[line - 1].Substring (first.Token.Column - 1))
+    let extents =
+        let fromUnits = collected.Units |> List.map (fun u -> u.Line, u.EndLine)
+        let fromTop = collected.Top |> List.map (fun e -> e.Range.StartLine, e.Range.EndLine)
+        fromUnits @ fromTop
+    { Namespaces = collected.Namespaces |> List.filter ((<>) "") |> List.distinct
+      Imports = collected.Imports |> List.distinct
+      Declares = collected.Declares |> List.distinct
+      Mentions = mentions code
+      TopDecisions = collected.Top |> List.collect decisions
+      TopFlow = collected.Top |> List.map (flowOf None) |> Cognitive.sequence
+      Units = collected.Units
+      Tokens = normalize (boundNames tree) code
+      Classes = classes
+      Ignores = ignoreMarkers classes extents comments
+      Lints = lints path (everything (fun _ -> true) tree) @ Lint.commentedOutCode path looksLikeCode (lineComments lines lexemes) }
