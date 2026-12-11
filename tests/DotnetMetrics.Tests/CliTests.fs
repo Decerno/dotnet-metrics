@@ -161,11 +161,13 @@ let tests =
         }
         test "a directory symlink loop lists each file once" {
             use tree = new TempTree ([ "a/A.cs", "class A { }" ])
-            Directory.CreateSymbolicLink (Path.Combine (tree.Root, "a", "up"), "..") |> ignore
+            linkDirectory (Path.Combine (tree.Root, "a", "up")) ".."
             Check.equal (Core.sourceFiles tree.Root |> List.map Path.GetFileName) [ "A.cs" ] ""
         }
         test "churn counts files whose names git would quote" {
-            let names = [ "src/Café.cs"; "src/Q\"t\tab.cs"; "src/back\\slash.cs" ]
+            let names =
+                [ "src/Café.cs"; "src/日本.cs" ]
+                @ (if System.OperatingSystem.IsWindows () then [] else [ "src/Q\"t\tab.cs"; "src/back\\slash.cs" ])
             use tree = new TempTree (names |> List.map (fun n -> n, "class C { }\n"))
             git tree.Root "init -q"
             for i in 1 .. 2 do

@@ -23,7 +23,7 @@ let tests =
             use tree = new TempTree ([ "tests/T.cs", "public class T { [Fact] public void A() { Assert.True(true); } }" ])
             let results = Path.Combine (tree.Root, "TestResults")
             Directory.CreateDirectory results |> ignore
-            File.CreateSymbolicLink (Path.Combine (results, "broken.trx"), Path.Combine (tree.Root, "missing.trx")) |> ignore
+            use _ = unreadableFile (Path.Combine (results, "broken.trx"))
             let o = Program.run [ tree.Root; "--no-git"; "--trx"; results ]
             Check.equal o.Exit 0 ""
             Check.stringContains o.Out.Value "## Files not analyzed" ""

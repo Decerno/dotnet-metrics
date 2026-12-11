@@ -42,4 +42,38 @@ type TempTree (files: (string * string) list) =
             File.WriteAllText (path, text)
     member _.Root = root
     interface System.IDisposable with
-        member _.Dispose () = if Directory.Exists root then Directory.Delete (root, true)
+        member _.Dispose () =
+            // Windows won't delete read-only files, git writes its objects read-only,
+            // and a recursive delete there fails on a junction
+            let rec clear (dir: DirectoryInfo) =
+                for entry in dir.EnumerateFileSystemInfos () do
+                    if entry.Attributes.HasFlag FileAttributes.ReparsePoint then entry.Delete ()
+                    else
+                        entry.Attributes <- FileAttributes.Normal
+                        match entry with
+                        | :? DirectoryInfo as sub -> clear sub
+                        | _ -> ()
+            if Directory.Exists root then
+                clear (DirectoryInfo root)
+                Directory.Delete (root, true)
+
+/// A directory link at `link` to `target`. Windows makes a junction, which
+/// unlike a symlink needs neither admin rights nor Developer Mode.
+let linkDirectory (link: string) (target: string) =
+    if System.OperatingSystem.IsWindows () then
+        let target = Path.GetFullPath (target, Path.GetDirectoryName link)
+        let info = System.Diagnostics.ProcessStartInfo ("cmd", $"/c mklink /J \"{link}\" \"{target}\"", RedirectStandardOutput = true)
+        use p = System.Diagnostics.Process.Start info
+        p.WaitForExit ()
+        if p.ExitCode <> 0 then failtestf "mklink /J %s failed" link
+    else
+        Directory.CreateSymbolicLink (link, target) |> ignore
+
+/// A file at `path` that can't be read until disposed: a dangling symlink, or
+/// on Windows, where symlinks need privileges, a file held open exclusively.
+let unreadableFile (path: string) : System.IDisposable =
+    if System.OperatingSystem.IsWindows () then
+        new FileStream (path, FileMode.Create, FileAccess.ReadWrite, FileShare.None)
+    else
+        File.CreateSymbolicLink (path, path + ".missing") |> ignore
+        { new System.IDisposable with member _.Dispose () = () }

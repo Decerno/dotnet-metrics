@@ -210,7 +210,8 @@ let tests =
         test "a relative path's project is looked for up to the current directory" {
             Check.equal (TestProjects.directoriesAbove "Tests.fs") [ "." ] "a bare file name"
             Check.equal (TestProjects.directoriesAbove "sub/Tests.fs") [ "sub"; "." ] ""
-            Check.equal (TestProjects.directoriesAbove "/r/sub/Tests.fs") [ "/r/sub"; "/r"; "/" ] "an absolute path up to the root"
+            let native (p: string) = p.Replace ('/', System.IO.Path.DirectorySeparatorChar)
+            Check.equal (TestProjects.directoriesAbove "/r/sub/Tests.fs") (List.map native [ "/r/sub"; "/r"; "/" ]) "an absolute path up to the root"
         }
         test "the assembly name is the project's AssemblyName, else its file name" {
             Check.equal (TestProjects.assemblyName "a/Probe.fsproj" "<Project><PropertyGroup><AssemblyName>Other</AssemblyName></PropertyGroup></Project>") "Other" ""
