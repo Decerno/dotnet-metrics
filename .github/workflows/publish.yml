@@ -47,7 +47,7 @@ jobs:
         id: nuget
         uses: NuGet/login@v1
         with:
-          user: decerno
+          user: ${{ secrets.NUGET_USER }}
 
       - name: Publish
         run: dotnet nuget push "artifacts/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}"
