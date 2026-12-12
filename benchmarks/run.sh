@@ -11,7 +11,8 @@
 # ...) does the same. Existing checkouts are only read.
 #
 # Counts that differ from the results file exit 3. --update writes this run's
-# results into the file instead. Time and memory are reported, never checked.
+# results into the file instead. Time, memory and the seconds each analysis
+# stage took are reported, never checked.
 #
 # Environment: BENCH_CACHE (clones and reports, default ~/.cache/dotnet-metrics-bench),
 # BENCH_MEMORY_MAX (cgroup cap for each run, default 4G).
@@ -144,19 +145,23 @@ for n in "${names[@]}"; do
   commit=$(git -C "${repo[$n]}" rev-parse HEAD 2>/dev/null || echo none)
   report=$cache/reports/$n.json
   timing=$cache/reports/$n.time
+  stages=$cache/reports/$n.stages
   wait_alone
   echo "== analyzing $n (${repo[$n]})" >&2
   if ! /usr/bin/time -f '%e %M' -o "$timing" \
-       "${capped[@]}" dotnet "$dll" "${repo[$n]}" "$report" --format json --no-git >&2; then
+       env DOTNET_METRICS_TIMINGS=1 "${capped[@]}" dotnet "$dll" "${repo[$n]}" "$report" --format json --no-git 2>"$stages"; then
+    grep -v '^timing ' "$stages" >&2 || true
     echo "run.sh: $n failed: $(tail -1 "$timing")" >&2
     status=1
     continue
   fi
+  grep -v '^timing ' "$stages" >&2 || true
   read -r secs kb <"$timing"
   mb=$(((kb + 512) / 1024))
+  stage_seconds=$(awk '$1 == "timing" { print $2, $3 }' "$stages" | jq -Rn '[inputs | split(" ") | {key: .[0], value: (.[1] | tonumber)}] | from_entries')
   run=$(leading_sections "$report" |
-    jq --arg commit "$commit" --arg tool "$tool" --argjson secs "$secs" --argjson mb "$mb" \
-      "{commit: \$commit, tool: \$tool, wall_seconds: \$secs, peak_memory_mb: \$mb, counts: $counts}")
+    jq --arg commit "$commit" --arg tool "$tool" --argjson secs "$secs" --argjson mb "$mb" --argjson stages "$stage_seconds" \
+      "{commit: \$commit, tool: \$tool, wall_seconds: \$secs, peak_memory_mb: \$mb, stage_seconds: \$stages, counts: $counts}")
 
   before=$(jq --arg n "$n" '.[$n] // empty' "$results")
   echo "-- $n at ${commit:0:12}: ${secs}s, ${mb} MB peak"
@@ -169,6 +174,8 @@ for n in "${names[@]}"; do
       (if $a.commit != $b.commit then "   commit: \($a.commit[:12]) -> \($b.commit[:12])" else empty end),
       "   time: \($a.wall_seconds)s -> \($b.wall_seconds)s\(pct($a.wall_seconds; $b.wall_seconds))",
       "   peak memory: \($a.peak_memory_mb) MB -> \($b.peak_memory_mb) MB\(pct($a.peak_memory_mb; $b.peak_memory_mb))",
+      ($b.stage_seconds | to_entries[] | .key as $s | ($a.stage_seconds[$s] // null) as $was
+       | "   \($s): \(if $was == null then "" else "\($was)s -> " end)\(.value)s\(if $was == null then "" else pct($was; .value) end)"),
       ($a.counts | flat) as $x | ($b.counts | flat) as $y
       | ([$x, $y | keys[]] | unique[]) as $k
       | select($x[$k] != $y[$k])

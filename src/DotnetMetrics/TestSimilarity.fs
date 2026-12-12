@@ -108,21 +108,41 @@ let pairs minSim maxN (cases: TestCase list) : SimilarTests list =
     let vs = vectors docs wordCount
     let postings = Array.init wordCount (fun _ -> List<int> ())
     vs |> Array.iteri (fun i v -> for w in v.Words do postings[w].Add i)
-    let closest = Array.init vs.Length (fun _ -> lazy Closest (max maxN 0))
-    let proposedBy = Array.create vs.Length -1
-    for i in 0 .. vs.Length - 1 do
-        for w in probed (fun w -> postings[w].Count) minSim vs[i] do
-            for j in postings[w] do
-                if j > i && proposedBy[j] <> i then
-                    proposedBy[j] <- i
-                    let s = cosine vs[i] vs[j]
-                    if s >= minSim then
-                        closest[i].Force().Offer (s, j)
-                        closest[j].Force().Offer (s, i)
+    // Closest keeps the same tests whatever order they are offered in, so
+    // chunks of tests are scored apart and their closest merged
+    let scoreChunk (first, last) =
+        let closest = Dictionary<int, Closest> ()
+        let offer k (s, other) =
+            match closest.TryGetValue k with
+            | true, c -> c.Offer (s, other)
+            | _ ->
+                let c = Closest (max maxN 0)
+                closest.Add (k, c)
+                c.Offer (s, other)
+        let proposedBy = Array.create vs.Length -1
+        for i in first .. last do
+            for w in probed (fun w -> postings[w].Count) minSim vs[i] do
+                for j in postings[w] do
+                    if j > i && proposedBy[j] <> i then
+                        proposedBy[j] <- i
+                        let s = cosine vs[i] vs[j]
+                        if s >= minSim then
+                            offer i (s, j)
+                            offer j (s, i)
+        closest
+    let chunk = max 1 (vs.Length / (8 * System.Environment.ProcessorCount) + 1)
+    let closest = Dictionary<int, Closest> ()
+    for part in [| for first in 0 .. chunk .. vs.Length - 1 -> first, min (vs.Length - 1) (first + chunk - 1) |] |> Array.Parallel.map scoreChunk do
+        for KeyValue (k, c) in part do
+            match closest.TryGetValue k with
+            | true, into -> for struct (s, other) in c.Kept do into.Offer (s, other)
+            | _ -> closest.Add (k, c)
     let kept = HashSet<struct (int * int)> ()
     [ for i in 0 .. vs.Length - 1 do
-          if closest[i].IsValueCreated then
-              for struct (s, j) in closest[i].Value.Kept do
-                  if kept.Add (struct (min i j, max i j)) then yield min i j, max i j, s ]
+          match closest.TryGetValue i with
+          | true, c ->
+              for struct (s, j) in c.Kept do
+                  if kept.Add (struct (min i j, max i j)) then yield min i j, max i j, s
+          | _ -> () ]
     |> List.sortBy (fun (a, b, s) -> -s, a, b)
     |> List.map (fun (a, b, s) -> { Similarity = s; A = cs[a]; B = cs[b] })

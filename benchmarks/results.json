@@ -1,9 +1,18 @@
 {
   "fsharp": {
     "commit": "775aac53dbbfbb6f3a3bc7281696d4bf83e4617b",
-    "tool": "7cc2b7330a820199e20db4ebe2c99c53f4007de9",
-    "wall_seconds": 304.95,
-    "peak_memory_mb": 2537,
+    "tool": "46d20e3d406e6819ed8a4e1921e43c08ec3afe5f",
+    "wall_seconds": 224.39,
+    "peak_memory_mb": 3022,
+    "stage_seconds": {
+      "load": 127.74,
+      "annotate": 10.33,
+      "test-links": 13.90,
+      "queue": 0.36,
+      "duplicates": 2.45,
+      "clones": 2.39,
+      "similar-tests": 5.86
+    },
     "counts": {
       "files": 5988,
       "files_not_analyzed": 740,
@@ -22,9 +31,18 @@
   },
   "aspnetcore": {
     "commit": "37c1b59faad79b88391bff53bd2fc0f8a1929941",
-    "tool": "7cc2b7330a820199e20db4ebe2c99c53f4007de9",
-    "wall_seconds": 204.33,
-    "peak_memory_mb": 1937,
+    "tool": "46d20e3d406e6819ed8a4e1921e43c08ec3afe5f",
+    "wall_seconds": 169.55,
+    "peak_memory_mb": 1961,
+    "stage_seconds": {
+      "load": 65.58,
+      "annotate": 4.16,
+      "test-links": 19.30,
+      "queue": 0.34,
+      "duplicates": 8.95,
+      "clones": 4.16,
+      "similar-tests": 18.11
+    },
     "counts": {
       "files": 10675,
       "files_not_analyzed": 0,
@@ -46,9 +64,18 @@
   },
   "efcore": {
     "commit": "c17b95eda51d58a7321af40c6558598fe0a1c43e",
-    "tool": "7cc2b7330a820199e20db4ebe2c99c53f4007de9",
-    "wall_seconds": 139.59,
-    "peak_memory_mb": 1844,
+    "tool": "46d20e3d406e6819ed8a4e1921e43c08ec3afe5f",
+    "wall_seconds": 122.63,
+    "peak_memory_mb": 1846,
+    "stage_seconds": {
+      "load": 62.24,
+      "annotate": 2.60,
+      "test-links": 12.84,
+      "queue": 0.31,
+      "duplicates": 4.04,
+      "clones": 6.07,
+      "similar-tests": 9.41
+    },
     "counts": {
       "files": 5503,
       "files_not_analyzed": 0,

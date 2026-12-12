@@ -19,13 +19,14 @@ let reachFactor reach =
 
 /// Everything reachable from starts through next, starts included.
 let closure (next: 'a -> 'a list) (starts: 'a seq) =
-    let rec walk seen =
-        function
-        | [] -> seen
-        | x :: rest ->
-            let fresh = next x |> List.filter (fun y -> not (Set.contains y seen))
-            walk (Set.union seen (Set.ofList fresh)) (fresh @ rest)
-    walk (Set.ofSeq starts) (List.ofSeq starts)
+    let seen = System.Collections.Generic.HashSet<'a> HashIdentity.Structural
+    let pending = System.Collections.Generic.Stack<'a> ()
+    for x in starts do
+        if seen.Add x then pending.Push x
+    while pending.Count > 0 do
+        for y in next (pending.Pop ()) do
+            if seen.Add y then pending.Push y
+    Set.ofSeq seen
 
 /// Strongly connected components of a graph over 0 .. n - 1, by Tarjan's
 /// algorithm with a stack of its own: each node's component, and how many.
