@@ -25,6 +25,7 @@ first, and why.
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
+| Abstraction opportunities | `Abstractions`, the C# adapter | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
 | Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
 | Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
@@ -441,9 +442,8 @@ only as written.
 
 ## Not ported
 
-- Abstraction opportunities (jolt's e-graph pass): the report has their
-  section, JSON keys and thresholds, and `--no-abstractions` skips them, but
-  the search is not in yet, so the section always says none.
+- Abstraction opportunities (jolt's e-graph pass) are found in C# only: F#
+  and VB definitions are not searched yet.
 - EDN output is gone. The JSON report is the full machine-readable output and
   what `--baseline` reads.
 - Unused `using`/`open` detection: it needs a semantic model to be right.

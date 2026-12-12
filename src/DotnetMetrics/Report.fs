@@ -202,7 +202,7 @@ let abstractionsIntro (limits: Limits) =
     "Code shapes that recur often enough for one method to replace them. "
     + "Each pattern is the most specific code its uses share, with ?a, ?b and so on where they differ; "
     + "a local the pattern declares stays a local of the new method, not a parameter. "
-    + "Saves is roughly how many syntax nodes extracting it removes: every use becomes a call, less the new method. "
+    + "Saves is roughly how many bits extracting it removes, each syntax node weighed by how unlikely the code's own grammar finds it where it stands: every use becomes a call, less the new method. "
     + $"Tests aside; patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters."
 
 let sitesShown = 3
