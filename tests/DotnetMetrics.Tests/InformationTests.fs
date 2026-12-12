@@ -63,6 +63,39 @@ let tests =
             test "signatures are stable across runs" {
                 Check.equal (MinHash.signature [ "a"; "b"; "c" ]) (MinHash.signature [ "a"; "b"; "c" ]) ""
             }
+            let candidate item size tokens =
+                let signature, trigrams = MinHash.signatureAndTrigrams tokens
+                { MinHash.Item = item; MinHash.Size = size; MinHash.Signature = signature; MinHash.Trigrams = trigrams }
+            // every pair of a size-sorted sweep, as similarPairs gave them before it looked pairs up by bucket
+            let sweep maxGap minShared (cs: MinHash.Candidate<int> list) =
+                let cs = cs |> List.sortBy (fun c -> c.Size, c.Item) |> Array.ofList
+                [ for i in 0 .. cs.Length - 1 do
+                      for j in i + 1 .. cs.Length - 1 do
+                          if float (cs[j].Size - cs[i].Size) <= maxGap * float cs[j].Size
+                             && MinHash.sharedEstimate cs[i].Signature cs[j].Signature >= minShared
+                             && MinHash.shared cs[i].Trigrams cs[j].Trigrams >= minShared then
+                              yield cs[i].Item, cs[j].Item ]
+            let found maxGap minShared cs =
+                MinHash.similarPairs (fun (c: MinHash.Candidate<int>) -> c.Item) maxGap minShared cs |> List.map (fun (a, b) -> a.Item, b.Item)
+            testProperty "pairs are those of a size-sorted sweep, in its order" <| fun (units: (byte * byte array * byte list) list) ->
+                // signatures mostly empty and two values per bucket, so pairs often share a single bucket; few sizes, so the band's edge is often met
+                let cs =
+                    units
+                    |> List.mapi (fun i (size, buckets, trigrams) ->
+                        { MinHash.Item = i
+                          MinHash.Size = 1 + int size % 40
+                          MinHash.Signature = Array.init 32 (fun k -> if k < buckets.Length && buckets[k] % 16uy < 2uy then int64 (buckets[k] % 16uy) else System.Int64.MaxValue)
+                          MinHash.Trigrams = trigrams |> List.map (fun t -> int64 (t % 6uy)) |> List.distinct |> List.sort |> Array.ofList })
+                [ 0.0; 0.12; 0.5 ]
+                |> List.forall (fun minShared ->
+                    [ 0.0; 0.35; 1.0 ] |> List.forall (fun maxGap -> found maxGap minShared cs = sweep maxGap minShared cs))
+            test "candidates agreeing in every bucket pair once" {
+                let tokens = [ for i in 1 .. 50 -> string i ]
+                let cs = [ for i in 0 .. 9 -> candidate i 100 tokens ]
+                let pairs = found 0.35 0.12 cs
+                Check.equal pairs.Length 45 ""
+                Check.equal pairs (sweep 0.35 0.12 cs) ""
+            }
         ]
         testList "baseline" [
             let entry name score =

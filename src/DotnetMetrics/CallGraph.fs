@@ -168,19 +168,25 @@ let testLinks (files: FileMetrics list) =
         | [] -> reached
         | live -> reachFrom names reached (List.map fst live)
     let reached = reachFrom (namesIn (Calls.closure testShared starts)) Set.empty (throughTestCode testShared productionAny starts)
-    // a test's links, by file and index, then by path and line; as a Set of
-    // nodes would order them, without comparing nodes as records
+    // a test's links by path and line, then by file and index, as a stable
+    // sort of production nodes in file and index order puts them; ranked once
+    let byRank =
+        production
+        |> List.map fst
+        |> List.sortWith (fun a b ->
+            let a, b = place a, place b
+            match System.String.CompareOrdinal (a.Path, b.Path) with 0 -> compare a.Line b.Line | c -> c)
+        |> Array.ofList
+    let rank = functions |> Array.map (fun fns -> Array.create fns.Length -1)
+    byRank |> Array.iteri (fun r n -> rank[n.File][n.Index] <- r)
     let linked (starts: Node list) =
-        let seen = System.Collections.Generic.HashSet<int64> ()
+        let seen = System.Collections.Generic.HashSet<int> ()
         for n in Calls.closure testSettled starts do
             for p in productionShared n do
-                seen.Add ((int64 p.File <<< 32) ||| int64 p.Index) |> ignore
-        let keys = Array.ofSeq seen
-        Array.sortInPlace keys
-        keys
-        |> List.ofArray
-        |> List.map (fun k -> place { File = int (k >>> 32); Index = int k })
-        |> List.sortWith (fun a b -> match System.String.CompareOrdinal (a.Path, b.Path) with 0 -> compare a.Line b.Line | c -> c)
+                seen.Add (rank[p.File][p.Index]) |> ignore
+        let ranks = Array.ofSeq seen
+        Array.sortInPlace ranks
+        ranks |> List.ofArray |> List.map (fun r -> place byRank[r])
     { Refers =
         tests
         |> List.map (fun t ->

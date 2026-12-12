@@ -48,18 +48,23 @@ let nearDuplicates (units: Unit seq) maxD (minN: string -> int) : Duplicate list
     let candidates =
         units
         |> Seq.filter (fun u -> List.length u.Tokens >= minN u.Language)
-        |> Seq.map (fun u ->
-            let text = tokenText u.Tokens
-            { MinHash.Item = u.Place, text
-              MinHash.Size = Deflate.compressedSize text
-              MinHash.Signature = MinHash.signature u.Tokens
-              MinHash.Trigrams = MinHash.trigrams u.Tokens })
-    MinHash.similarPairs (fun (c: MinHash.Candidate<Place * string>) -> (fst c.Item).Path, (fst c.Item).Line) maxD minShared candidates
-    |> List.choose (fun (x, y) ->
+        |> Array.ofSeq
+        |> Array.Parallel.map (fun u ->
+            let bytes = Deflate.utf8 (tokenText u.Tokens)
+            let signature, trigrams = MinHash.signatureAndTrigrams u.Tokens
+            { MinHash.Item = u.Place, bytes
+              MinHash.Size = Deflate.bytesCompressedSize bytes
+              MinHash.Signature = signature
+              MinHash.Trigrams = trigrams })
+    MinHash.similarPairs (fun (c: MinHash.Candidate<Place * byte array>) -> (fst c.Item).Path, (fst c.Item).Line) maxD minShared candidates
+    |> Array.ofList
+    |> Array.Parallel.map (fun (x, y) ->
         let (px: Place, _), (py: Place, _) = x.Item, y.Item
         if within px py || within py px then None
         else
             let a, b = if compare (px.Path, px.Line) (py.Path, py.Line) > 0 then y, x else x, y
-            let d = distance (snd a.Item) a.Size (snd b.Item) b.Size
+            let d = ncd (Deflate.joinedCompressedSize (snd a.Item) (snd b.Item)) a.Size b.Size
             if d <= maxD then Some { Distance = d; A = fst a.Item; B = fst b.Item } else None)
+    |> Array.choose id
+    |> List.ofArray
     |> List.sortBy (fun (p: Duplicate) -> p.Distance, p.A.Path, p.A.Line, p.B.Path, p.B.Line)

@@ -303,6 +303,18 @@ let private load root (marks: Set<string>) (loaders: (string * (unit -> string))
     List.choose (function Choice2Of3 e -> Some e | _ -> None) outcomes,
     List.choose (function Choice3Of3 rule -> Some rule | _ -> None) outcomes |> List.countBy id |> Map.ofList
 
+/// With DOTNET_METRICS_TIMINGS set, each stage's seconds go to stderr as
+/// "timing STAGE SECONDS", for benchmarks/run.sh.
+let private timingsOn = not (System.String.IsNullOrEmpty (System.Environment.GetEnvironmentVariable "DOTNET_METRICS_TIMINGS"))
+
+let private timed stage f =
+    if not timingsOn then f ()
+    else
+        let clock = System.Diagnostics.Stopwatch.StartNew ()
+        let result = f ()
+        eprintfn "timing %s %.2f" stage clock.Elapsed.TotalSeconds
+        result
+
 let private untestedNote = "No test reaches it: cover it before refactoring."
 
 /// The queue with a note on each function no test reaches.
@@ -313,16 +325,18 @@ let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
 
 let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes
-    let files, errors, generated = load opts.Root marks loaders
-    let edges = dependencyEdges files
-    let files =
-        files
-        |> List.map (markTest opts)
-        |> withCoupling edges
-        |> List.map (fun f -> { f with Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0) })
-        |> CallGraph.annotate
-        |> withSurprisal
-    let links = CallGraph.testLinks files
+    let files, errors, generated = timed "load" (fun () -> load opts.Root marks loaders)
+    let edges, files =
+        timed "annotate" (fun () ->
+            let edges = dependencyEdges files
+            edges,
+            files
+            |> List.map (markTest opts)
+            |> withCoupling edges
+            |> List.map (fun f -> { f with Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0) })
+            |> CallGraph.annotate
+            |> withSurprisal)
+    let links = timed "test-links" (fun () -> CallGraph.testLinks files)
     let runs, runErrors =
         opts.TestRuns
         |> List.map (fun (path, xml) -> try Choice1Of2 (Trx.read xml) with e -> Choice2Of2 { Path = path; Error = e.Message })
@@ -349,15 +363,15 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let cleanup =
         { UnusedPrivate = Cleanup.unusedPrivate files
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
-    let queue, cleanup, lints = Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters
+    let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.DuplicatesInTests files
-    let duplicates = nearDuplicates limits candidates
-    let clones, families = clones limits candidates
+    let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
+    let clones, families = timed "clones" (fun () -> clones limits candidates)
     let similar = Thresholds.get limits "similar-tests"
     let tests =
         { Cases = cases
           Runs = runs.Length
-          Similar = TestSimilarity.pairs (similar "min-similarity") (int (similar "max-neighbours")) cases
+          Similar = timed "similar-tests" (fun () -> TestSimilarity.pairs (similar "min-similarity") (int (similar "max-neighbours")) cases)
           Unreached = links.Unreached }
     { Files = files
       Errors = errors
