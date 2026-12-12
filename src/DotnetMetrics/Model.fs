@@ -99,6 +99,32 @@ type TestFacts =
       /// Its text, attributes and signature included.
       Source: string }
 
+/// What a term node is, as abstraction search reads it.
+[<System.Flags>]
+type TermFlags =
+    | None = 0uy
+    /// A local or parameter of the definition: it never stays concrete.
+    | Local = 1uy
+    /// Where it stands, a parameter could take its place: a value, not a name, type or target.
+    | Hole = 2uy
+    /// It declares a local.
+    | Binder = 4uy
+    /// A pattern can start here: an expression, or a statement that leaves no jump or local behind.
+    | Root = 8uy
+    /// Syntax that only wraps its children, such as an argument list: it counts no size.
+    | Wrapper = 16uy
+
+/// A definition's body as a tree of syntax nodes, in preorder. A node's label
+/// is its kind and the words it holds, as an index into Terms.labels; its
+/// children follow it.
+type Term =
+    { Labels: int array
+      Children: int array
+      Flags: TermFlags array
+      /// Each node's span in the source, start and length.
+      Starts: int array
+      Lengths: int array }
+
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
 /// separator, as its language reads them, saying nothing copied alone.
@@ -130,6 +156,8 @@ type ParsedUnit =
       Tokens: string list
       /// The body's tokens, signature aside.
       BodyTokens: BodyToken array
+      /// The body as abstraction search reads it, where the language has one.
+      Term: Term option
       References: string list
       TestFacts: TestFacts option }
 
@@ -175,6 +203,8 @@ type FunctionMetrics =
       Reach: int option
       Tokens: string list
       BodyTokens: BodyToken array
+      /// The body as abstraction search reads it, where the language has one.
+      Term: Term option
       References: string list
       TestFacts: TestFacts option }
 

@@ -1,0 +1,546 @@
+/// Abstraction opportunities: code shapes that recur across definitions with
+/// different arguments, often enough that one method could replace them. After
+/// jolt's metrics.abstraction, itself after babble (Cao et al., POPL 2023) and
+/// Stitch (Bowers et al., POPL 2023), without the e-graph: no rewrites are
+/// needed once the front end has seen through parentheses and this., so
+/// every body goes into one hash-consed tree and equal subtrees are one class.
+///
+/// Pairs of classes are anti-unified (Plotkin 1970): the most specific pattern
+/// both fit, the same pair of differing subtrees always the same variable. A
+/// variable may stand only where a parameter could; a local is never kept
+/// concrete, and a local the pattern declares stays a local of the new method.
+/// Pairs are only made inside a bucket of classes of one kind and head, sorted
+/// by a sketch of their shape, each with its next few neighbours (Hernandez
+/// and Stolfo's sorted neighbourhood). Patterns are matched back over the
+/// classes, scored as Stitch does, and taken greedily, each spending the code
+/// it covers.
+module DotnetMetrics.Abstractions
+
+open System
+open System.Collections.Generic
+open System.Text.RegularExpressions
+
+/// The fewest syntax nodes a pattern can have.
+let minSize = 8
+
+/// The most parameters a pattern can take.
+let maxArity = 4
+
+/// How many sorted neighbours each class is paired with.
+let window = 8
+
+/// How deep anti-unification goes.
+let depth = 16
+
+/// How many opportunities the result keeps.
+let kept = 50
+
+/// About how many syntax nodes extracting a pattern removes: every use becomes
+/// a call, less the new definition.
+let saving uses size arity = uses * (size - 2) - (size + arity + 3)
+
+// --- the graph ------------------------------------------------------------
+
+[<Literal>]
+let private HasLocal = 32uy
+
+type private KidsComparer () =
+    interface IEqualityComparer<struct (int * int array)> with
+        member _.Equals (struct (l1, k1), struct (l2, k2)) = l1 = l2 && ReadOnlySpan(k1).SequenceEqual (ReadOnlySpan k2)
+        member _.GetHashCode (struct (l, k)) =
+            let mutable h = HashCode ()
+            h.Add l
+            for x in k do h.Add x
+            h.ToHashCode ()
+
+/// Every body's subtrees, equal ones one class.
+type private Graph =
+    { Label: int array
+      Kids: int array array
+      /// Per child: whether a variable may stand there, and whether it declares a local.
+      Slots: TermFlags array array
+      Flags: byte array
+      Size: int array
+      Occurrences: int array
+      /// The unit and node each class first occurs at.
+      First: struct (int * int) array
+      /// The units each class of at least minSize occurs in, once per occurrence.
+      Units: List<int> array }
+
+let private flagged (f: TermFlags) (x: byte) = (x &&& byte f) <> 0uy
+
+let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
+
+let private graphOf minSize (terms: Term array) =
+    let ids = Dictionary<struct (int * int array), int> (KidsComparer ())
+    let label, kids, slots, flags, size, occurrences, first = List<int> (), List<int array> (), List<TermFlags array> (), List<byte> (), List<int> (), List<int> (), List<struct (int * int)> ()
+    let units = List<List<int>> ()
+    let stack = Stack<struct (int * int)> ()
+    for u in 0 .. terms.Length - 1 do
+        let t = terms[u]
+        for i in t.Labels.Length - 1 .. -1 .. 0 do
+            let n = t.Children[i]
+            let ks = Array.zeroCreate n
+            let ss = Array.zeroCreate n
+            for j in 0 .. n - 1 do
+                let struct (c, node) = stack.Pop ()
+                ks[j] <- c
+                ss[j] <- t.Flags[node] &&& (TermFlags.Hole ||| TermFlags.Binder)
+            let own = t.Flags[i]
+            let key = struct (t.Labels[i], ks)
+            let id =
+                match ids.TryGetValue key with
+                | true, id -> id
+                | _ ->
+                    let id = label.Count
+                    ids[key] <- id
+                    label.Add t.Labels[i]
+                    kids.Add ks
+                    slots.Add ss
+                    let local = has TermFlags.Local own || ks |> Array.exists (fun k -> flags[k] &&& HasLocal <> 0uy)
+                    flags.Add (byte (own &&& (TermFlags.Local ||| TermFlags.Wrapper)) ||| (if local then HasLocal else 0uy))
+                    size.Add ((if has TermFlags.Wrapper own then 0 else 1) + (ks |> Array.sumBy (fun k -> size[k])))
+                    occurrences.Add 0
+                    first.Add (struct (u, i))
+                    units.Add null
+                    id
+            occurrences[id] <- occurrences[id] + 1
+            if has TermFlags.Root own then flags[id] <- flags[id] ||| byte TermFlags.Root
+            if size[id] >= minSize then
+                if isNull units[id] then units[id] <- List<int> ()
+                units[id].Add u
+            stack.Push (struct (id, i))
+        stack.Clear ()
+    { Label = label.ToArray ()
+      Kids = kids.ToArray ()
+      Slots = slots.ToArray ()
+      Flags = flags.ToArray ()
+      Size = size.ToArray ()
+      Occurrences = occurrences.ToArray ()
+      First = first.ToArray ()
+      Units = units.ToArray () }
+
+let private isLocal (g: Graph) c = flagged TermFlags.Local g.Flags[c]
+let private hasLocal (g: Graph) c = (g.Flags[c] &&& HasLocal) <> 0uy
+
+// --- anti-unification -----------------------------------------------------
+
+/// A pattern as anti-unification builds it: a class kept whole, the variable
+/// for a pair of classes, or a node over child patterns.
+type private Pat =
+    | Whole of int
+    | Var of int64
+    | Node of label: int * wrapper: bool * kids: Pat array
+
+/// What a pattern needs: its variables, those it declares, and those standing
+/// where a parameter cannot.
+type private Needs =
+    { Vars: Set<int64>
+      Binders: Set<int64>
+      Bad: Set<int64> }
+
+let private noNeeds = { Vars = Set.empty; Binders = Set.empty; Bad = Set.empty }
+
+let private arityOf (n: Needs) = (n.Vars - n.Binders).Count
+
+let private combine a b =
+    { Vars = a.Vars + b.Vars; Binders = a.Binders + b.Binders; Bad = a.Bad + b.Bad }
+
+let private pairKey (a: int) (b: int) = (int64 a <<< 32) ||| int64 (uint32 b)
+
+/// Anti-unifies pairs of classes, remembering the pairs it has seen.
+type private Unifier (g: Graph, maxArity: int) =
+    let memo = Dictionary<struct (int * int * int * TermFlags), struct (Pat * Needs) voption> ()
+
+    let var a b (slot: TermFlags) =
+        let k = pairKey a b
+        let needs =
+            { Vars = Set.singleton k
+              Binders = (if has TermFlags.Binder slot then Set.singleton k else Set.empty)
+              Bad = (if has TermFlags.Hole slot || has TermFlags.Binder slot then Set.empty else Set.singleton k) }
+        ValueSome (struct (Var k, needs))
+
+    let sameShape a b = g.Label[a] = g.Label[b] && g.Kids[a].Length = g.Kids[b].Length
+
+    let rec au d a b (slot: TermFlags) =
+        if a = b && not (hasLocal g a) then ValueSome (struct (Whole a, noNeeds))
+        elif isLocal g a && isLocal g b then var a b slot
+        else
+            let key = struct (a, b, d, slot)
+            match memo.TryGetValue key with
+            | true, r -> r
+            | _ ->
+                let fallback () = if has TermFlags.Hole slot then var a b slot else ValueNone
+                let r =
+                    if d = 0 || isLocal g a || isLocal g b || not (sameShape a b) then fallback ()
+                    else
+                        match node d a b with
+                        | ValueSome r -> ValueSome r
+                        | ValueNone -> fallback ()
+                memo[key] <- r
+                r
+
+    /// The node over a and b's children's patterns, if each child has one and
+    /// it takes few enough parameters.
+    and node d a b =
+        let ka, kb, slots = g.Kids[a], g.Kids[b], g.Slots[a]
+        let kids = Array.zeroCreate ka.Length
+        let mutable needs = noNeeds
+        let mutable ok = true
+        let mutable i = 0
+        while ok && i < ka.Length do
+            match au (d - 1) ka[i] kb[i] slots[i] with
+            | ValueSome (struct (p, n)) ->
+                kids[i] <- p
+                needs <- combine needs n
+                ok <- arityOf needs <= maxArity
+            | ValueNone -> ok <- false
+            i <- i + 1
+        if ok then ValueSome (struct (Node (g.Label[a], flagged TermFlags.Wrapper g.Flags[a], kids), needs)) else ValueNone
+
+    /// The most specific pattern a and b share, rooted in a node.
+    member _.Root (a, b) = if sameShape a b then node depth a b else ValueNone
+
+// --- patterns -------------------------------------------------------------
+
+/// A pattern with its variables numbered by first appearance.
+type Pattern =
+    | PWhole of int
+    | PVar of int
+    | PNode of int * Pattern array
+
+type private Shaped = { Pattern: Pattern; Size: int; Arity: int }
+
+let rec private sizeOf (g: Graph) =
+    function
+    | Whole c -> g.Size[c]
+    | Var _ -> 0
+    | Node (_, wrapper, kids) -> (if wrapper then 0 else 1) + Array.sumBy (sizeOf g) kids
+
+let private numbered (p: Pat) =
+    let seen = Dictionary<int64, int> ()
+    let rec walk =
+        function
+        | Whole c -> PWhole c
+        | Var k ->
+            match seen.TryGetValue k with
+            | true, i -> PVar i
+            | _ ->
+                seen[k] <- seen.Count
+                PVar (seen.Count - 1)
+        | Node (l, _, kids) -> PNode (l, Array.map walk kids)
+    walk p
+
+/// The labels of the locals c uses.
+let private localsIn (g: Graph) c =
+    let found = HashSet<int> ()
+    let rec walk c =
+        if isLocal g c then found.Add g.Label[c] |> ignore
+        elif hasLocal g c then for k in g.Kids[c] do walk k
+    walk c
+    found
+
+/// Does a parameter of the pattern use a local the pattern declares? Then it
+/// can't be passed in: the local exists only inside the new method.
+let private escapes (g: Graph) (needs: Needs) =
+    if needs.Binders.IsEmpty then false
+    else
+        let sides (k: int64) = int (k >>> 32), int (k &&& 0xffffffffL)
+        let declaredA = needs.Binders |> Seq.map (fun k -> g.Label[fst (sides k)]) |> HashSet
+        let declaredB = needs.Binders |> Seq.map (fun k -> g.Label[snd (sides k)]) |> HashSet
+        (needs.Vars - needs.Binders)
+        |> Seq.exists (fun k ->
+            let a, b = sides k
+            (hasLocal g a && (localsIn g a).Overlaps declaredA) || (hasLocal g b && (localsIn g b).Overlaps declaredB))
+
+/// The pattern if it is worth a method: big enough, with few enough
+/// parameters, each standing where a parameter can and none using what the
+/// pattern declares.
+let private shaped (g: Graph) minSize (struct (p: Pat, needs: Needs)) =
+    let size = sizeOf g p
+    if size < minSize || not (needs.Bad - needs.Binders).IsEmpty || escapes g needs then None
+    else Some { Pattern = numbered p; Size = size; Arity = arityOf needs }
+
+// --- candidates -----------------------------------------------------------
+
+/// A class's shape to depth d, locals blanked, for sorting copies together.
+/// Labels go in by a hash of their text: their ids depend on the order files
+/// were read in, and the sort must not.
+let rec private sketch (g: Graph) (stable: Dictionary<int, int64>) (out: Text.StringBuilder) c d =
+    if isLocal g c then out.Append '_' |> ignore
+    elif d = 0 then out.Append '.' |> ignore
+    else
+        let l = g.Label[c]
+        let h =
+            match stable.TryGetValue l with
+            | true, h -> h
+            | _ ->
+                let h = Fnv.text Fnv.offset (Terms.labelText l)
+                stable[l] <- h
+                h
+        out.Append(h).Append '(' |> ignore
+        for k in g.Kids[c] do sketch g stable out k (d - 1)
+        out.Append ')' |> ignore
+
+let private nameLabel (g: Graph) c =
+    let text = Terms.labelText g.Label[c]
+    if text.StartsWith "IdentifierName" || text.StartsWith "GenericName" then Some g.Label[c]
+    elif text.StartsWith "SimpleMemberAccessExpression" && g.Kids[c].Length = 2 then Some g.Label[g.Kids[c][1]]
+    else None
+
+/// What a class is bucketed by: its label, how many children, and what it calls or creates.
+let private bucketKey (g: Graph) c =
+    let head =
+        let text = Terms.labelText g.Label[c]
+        if g.Kids[c].Length = 0 then -1
+        elif text.StartsWith "InvocationExpression" then nameLabel g (g.Kids[c][0]) |> Option.defaultValue -1
+        elif text.StartsWith "ObjectCreationExpression" then g.Kids[c][0]
+        else -1
+    struct (g.Label[c], g.Kids[c].Length, head)
+
+let private candidatePairs (g: Graph) (ids: int array) window =
+    let buckets = Dictionary<struct (int * int * int), List<int>> ()
+    for c in ids do
+        let k = bucketKey g c
+        match buckets.TryGetValue k with
+        | true, l -> l.Add c
+        | _ -> buckets[k] <- List<int> [ c ]
+    let pairs = List<struct (int * int)> ()
+    for c in ids do
+        if g.Occurrences[c] >= 2 then pairs.Add (struct (c, c))
+    let out = Text.StringBuilder ()
+    let stable = Dictionary<int, int64> ()
+    for bucket in buckets.Values do
+        if bucket.Count > 1 then
+            let sorted =
+                bucket.ToArray ()
+                |> Array.map (fun c ->
+                    out.Clear () |> ignore
+                    sketch g stable out c 3
+                    struct (out.ToString (), c))
+                |> Array.sortWith (fun (struct (s1, c1)) (struct (s2, c2)) -> match String.CompareOrdinal (s1, s2) with 0 -> compare c1 c2 | n -> n)
+            for i in 0 .. sorted.Length - 1 do
+                let struct (_, a) = sorted[i]
+                for j in i + 1 .. min (sorted.Length - 1) (i + window) do
+                    let struct (_, b) = sorted[j]
+                    pairs.Add (struct (a, b))
+    pairs.ToArray ()
+
+let private patternsOf (g: Graph) minSize maxArity (pairs: struct (int * int) array) =
+    let chunk = 512
+    Array.Parallel.init ((pairs.Length + chunk - 1) / chunk) (fun i ->
+        let unifier = Unifier (g, maxArity)
+        [| for j in i * chunk .. min pairs.Length ((i + 1) * chunk) - 1 do
+               let struct (a, b) = pairs[j]
+               match unifier.Root (a, b) with
+               | ValueSome r ->
+                   match shaped g minSize r with
+                   | Some s -> s
+                   | None -> ()
+               | ValueNone -> () |])
+    |> Array.concat
+    |> Array.distinctBy _.Pattern
+
+// --- matching -------------------------------------------------------------
+
+/// Which classes hold each class, and at which child.
+let private parentsOf (g: Graph) =
+    let parents = Array.init g.Label.Length (fun _ -> null: List<struct (int * int)>)
+    for p in 0 .. g.Label.Length - 1 do
+        g.Kids[p] |> Array.iteri (fun i k ->
+            if isNull parents[k] then parents[k] <- List<struct (int * int)> ()
+            parents[k].Add (struct (p, i)))
+    parents
+
+let rec private matches (g: Graph) (bound: int array) p c =
+    match p with
+    | PWhole k -> k = c
+    | PVar i ->
+        if bound[i] < 0 then
+            bound[i] <- c
+            true
+        else bound[i] = c
+    | PNode (l, kids) ->
+        g.Label[c] = l && g.Kids[c].Length = kids.Length
+        && (let ks = g.Kids[c]
+            let mutable ok = true
+            let mutable i = 0
+            while ok && i < kids.Length do
+                ok <- matches g bound kids[i] ks[i]
+                i <- i + 1
+            ok)
+
+/// The path from the pattern's root to its rarest whole class: the child index at each step.
+let private anchor (parents: List<struct (int * int)> array) (p: Pattern) =
+    let rec walk path p =
+        match p with
+        | PWhole k -> [ (match parents[k] with null -> 0 | l -> l.Count), k, List.rev path ]
+        | PVar _ -> []
+        | PNode (_, kids) -> kids |> Array.toList |> List.mapi (fun i kid -> walk ((i, kid) :: path) kid) |> List.concat
+    walk [] p |> List.sortBy (fun (n, _, _) -> n) |> List.tryHead
+
+/// The classes p can match: up from its rarest whole class through the
+/// parents its path allows.
+let private candidates (g: Graph) (parents: List<struct (int * int)> array) (p: Pattern) =
+    match anchor parents p with
+    | None -> [||]
+    | Some (_, k, path) ->
+        // path is root-first, the child index at each step; labels pairs each with its node's label
+        let labels =
+            let rec labelsOf p path =
+                match path, p with
+                | [], _ -> []
+                | (i, _) :: rest, PNode (l, kids) -> (l, i) :: labelsOf kids[i] rest
+                | _ -> []
+            labelsOf p path
+        let mutable set = HashSet<int> [ k ]
+        for l, i in List.rev labels do
+            let next = HashSet<int> ()
+            for c in set do
+                match parents[c] with
+                | null -> ()
+                | ps ->
+                    for struct (parent, slot) in ps do
+                        if slot = i && g.Label[parent] = l then next.Add parent |> ignore
+            set <- next
+        Seq.toArray set |> Array.sort
+
+let rec private lastVar =
+    function
+    | PWhole _ -> -1
+    | PVar i -> i
+    | PNode (_, kids) -> kids |> Array.fold (fun m k -> max m (lastVar k)) -1
+
+/// The classes a pattern matches, extractable ones only.
+let private matched (g: Graph) parents (s: Shaped) =
+    let vars = lastVar s.Pattern + 1
+    candidates g parents s.Pattern
+    |> Array.filter (fun c ->
+        flagged TermFlags.Root g.Flags[c]
+        && matches g (Array.create vars -1) s.Pattern c)
+
+// --- choosing -------------------------------------------------------------
+
+type private Scored =
+    { Shaped: Shaped
+      Matched: int array
+      /// Per matched class, the classes a use there takes up: those the
+      /// pattern's nodes and whole subtrees match, not those its variables bind.
+      Consumed: int array array }
+
+let private consumed (g: Graph) (p: Pattern) c =
+    let out = List<int> ()
+    let rec walk p c =
+        match p with
+        | PWhole _ -> out.Add c
+        | PVar _ -> ()
+        | PNode (_, kids) ->
+            out.Add c
+            Array.iteri (fun i k -> walk k (g.Kids[c][i])) kids
+    walk p c
+    out.ToArray ()
+
+let private uses (g: Graph) (spent: Dictionary<int, int>) c =
+    max 0 (g.Occurrences[c] - (match spent.TryGetValue c with | true, n -> n | _ -> 0))
+
+/// Up to top opportunities, greedily: the one saving most is taken, the code
+/// its uses take up is spent, and the rest are scored again on what is left.
+/// This stands in for Stitch's rewriting of the code after each abstraction:
+/// a use is left only where none of the code it takes up was taken already,
+/// so a pattern that holds, or sits inside, a chosen one drops out.
+let private choose (g: Graph) (pool: Scored array) top =
+    let spent = Dictionary<int, int> ()
+    let left (s: Scored) i = s.Consumed[i] |> Array.fold (fun n k -> min n (uses g spent k)) (uses g spent s.Matched[i])
+    let score (s: Scored) =
+        let lefts = Array.init s.Matched.Length (left s)
+        let n = Array.sum lefts
+        let save = saving n s.Shaped.Size s.Shaped.Arity
+        if n >= 2 && save > 0 then Some (s, lefts, n, save) else None
+    let rec go chosen (pool: Scored list) =
+        if List.length chosen >= top then List.rev chosen
+        else
+            match pool |> List.choose score |> List.sortBy (fun (_, _, _, save) -> -save) with
+            | [] -> List.rev chosen
+            | (best, lefts, n, save) :: _ ->
+                lefts |> Array.iteri (fun i taken ->
+                    for k in best.Consumed[i] do
+                        spent[k] <- (match spent.TryGetValue k with | true, x -> x | _ -> 0) + taken)
+                let live = best.Matched |> Array.indexed |> Array.filter (fun (i, _) -> lefts[i] > 0) |> Array.map snd
+                go ((best, live, n, save) :: chosen) (pool |> List.filter (fun s -> not (obj.ReferenceEquals (s, best))))
+    go [] (List.ofArray pool)
+
+// --- rendering ------------------------------------------------------------
+
+/// Each node's index past its subtree.
+let private ends (t: Term) =
+    let e = Array.zeroCreate t.Labels.Length
+    let stack = Stack<int> ()
+    for i in t.Labels.Length - 1 .. -1 .. 0 do
+        let mutable last = i + 1
+        for _ in 1 .. t.Children[i] do last <- stack.Pop ()
+        e[i] <- last
+        stack.Push e[i]
+    e
+
+let private varName i = if i < 26 then "?" + string (char (int 'a' + i)) else $"?v{i}"
+
+/// Code on one line: a line break and its indentation go where code
+/// continues across it, as before .Append or after (, else become one space.
+let private oneLine (text: string) =
+    let marked = Regex.Replace (text, @"[ \t]*\r?\n\s*", "\n")
+    Regex.Replace(marked, @"(?<=[(\[])\n|\n(?=[.,)\]?])", "").Replace('\n', ' ').Trim ()
+
+/// The pattern as the code of one of its uses reads, its variables ?a, ?b
+/// and so on.
+let private render (term: Term) (source: string) (p: Pattern) at =
+    let ends = ends term
+    let holes = List<struct (int * int * string)> ()
+    let rec walk p i =
+        match p with
+        | PWhole _ -> ()
+        | PVar v -> holes.Add (struct (term.Starts[i], term.Lengths[i], varName v))
+        | PNode (_, kids) ->
+            let mutable child = i + 1
+            for k in kids do
+                walk k child
+                child <- ends[child]
+    walk p at
+    let start, stop = term.Starts[at], term.Starts[at] + term.Lengths[at]
+    let text = Text.StringBuilder ()
+    let mutable from = start
+    for struct (s, l, name) in holes |> Seq.sortBy (fun (struct (s, _, _)) -> s) do
+        if s >= from then
+            text.Append(source, from, s - from).Append name |> ignore
+            from <- s + l
+    text.Append (source, from, stop - from) |> ignore
+    oneLine (string text)
+
+// --- the search -----------------------------------------------------------
+
+/// The abstractions worth extracting from definitions, most saving first.
+/// read gives a path's source, to show each pattern as written.
+let opportunities minSize maxArity (units: (Place * Term) array) (read: string -> string) : Abstraction list =
+    let g = graphOf minSize (Array.map snd units)
+    let ids =
+        [| for c in 0 .. g.Label.Length - 1 do
+               if g.Size[c] >= minSize && flagged TermFlags.Root g.Flags[c] then c |]
+    let shapes = patternsOf g minSize maxArity (candidatePairs g ids window)
+    let parents = parentsOf g
+    let pool =
+        shapes
+        |> Array.Parallel.choose (fun s ->
+            let m = matched g parents s
+            let n = m |> Array.sumBy (fun c -> g.Occurrences[c])
+            if n >= 2 && saving n s.Size s.Arity > 0 then
+                Some { Shaped = s; Matched = m; Consumed = m |> Array.map (consumed g s.Pattern) }
+            else None)
+    choose g pool kept
+    |> List.map (fun (s, live, n, save) ->
+        let struct (u, at) = g.First[live[0]]
+        let place, term = units[u]
+        { Pattern = render term (read place.Path) s.Shaped.Pattern at
+          Size = s.Shaped.Size
+          Arity = s.Shaped.Arity
+          Uses = n
+          Saving = save
+          Sites = live |> Seq.collect (fun c -> g.Units[c]) |> Seq.distinct |> Seq.map (fun u -> fst units[u]) |> List.ofSeq })

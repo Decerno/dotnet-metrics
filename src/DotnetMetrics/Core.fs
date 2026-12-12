@@ -49,6 +49,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Reach = None
       Tokens = u.Tokens
       BodyTokens = u.BodyTokens
+      Term = u.Term
       References = u.References
       TestFacts = u.TestFacts }
 
@@ -371,7 +372,19 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let candidates = copyCandidates opts.DuplicatesInTests files
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
-    let abstractions = if opts.Abstractions then Some [] else None
+    let abstractions =
+        if not opts.Abstractions then None
+        else
+            let limit = Thresholds.get limits "abstractions"
+            let read = dict loaders
+            let units =
+                [| for f in files do
+                       if not f.Test then
+                           for fn in f.Functions do
+                               match fn.Term with
+                               | Some term when fn.Kind <> "test" -> { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine }, term
+                               | _ -> () |]
+            Some (timed "abstractions" (fun () -> Abstractions.opportunities (int (limit "min-size")) (int (limit "max-arity")) units (fun path -> read[path] ())))
     let similar = Thresholds.get limits "similar-tests"
     let tests =
         { Cases = cases

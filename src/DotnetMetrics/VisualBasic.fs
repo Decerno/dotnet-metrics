@@ -367,6 +367,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Lloc = lloc n
       Tokens = normalize (locals n) code
       BodyTokens = bodyTokens structure (locals n) (bodyCode n)
+      Term = None
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)

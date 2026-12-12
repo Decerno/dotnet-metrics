@@ -363,6 +363,183 @@ let private bodyCode (helperSpans: Text.TextSpan list) (n: SyntaxNode) =
     |> Seq.filter (fun t -> helperSpans |> List.forall (fun s -> not (s.Contains t.Span)))
     |> Seq.map token
 
+// --- terms ----------------------------------------------------------------
+
+/// The identifier a node declares a local with, if it declares one.
+let private binderToken (n: SyntaxNode) =
+    match n with
+    | :? VariableDeclaratorSyntax as v -> Some v.Identifier
+    | :? SingleVariableDesignationSyntax as d -> Some d.Identifier
+    | :? ForEachStatementSyntax as f -> Some f.Identifier
+    | :? CatchDeclarationSyntax as c -> Some c.Identifier
+    | :? ParameterSyntax as p -> Some p.Identifier
+    | :? FromClauseSyntax as q -> Some q.Identifier
+    | :? LetClauseSyntax as q -> Some q.Identifier
+    | :? JoinClauseSyntax as q -> Some q.Identifier
+    | :? JoinIntoClauseSyntax as q -> Some q.Identifier
+    | :? QueryContinuationSyntax as q -> Some q.Identifier
+    | _ -> None
+
+let private jumps =
+    set [ SyntaxKind.ReturnStatement
+          SyntaxKind.BreakStatement
+          SyntaxKind.ContinueStatement
+          SyntaxKind.GotoStatement
+          SyntaxKind.GotoCaseStatement
+          SyntaxKind.GotoDefaultStatement
+          SyntaxKind.YieldReturnStatement
+          SyntaxKind.YieldBreakStatement ]
+
+let private wrappers =
+    set [ SyntaxKind.ArgumentList
+          SyntaxKind.BracketedArgumentList
+          SyntaxKind.Argument
+          SyntaxKind.ExpressionStatement
+          SyntaxKind.EqualsValueClause
+          SyntaxKind.ElseClause ]
+
+/// Statements that can't be pulled out on their own, whatever they hold.
+let private unmovable =
+    set [ SyntaxKind.LocalDeclarationStatement
+          SyntaxKind.Block
+          SyntaxKind.LabeledStatement
+          SyntaxKind.LocalFunctionStatement
+          SyntaxKind.EmptyStatement ]
+
+let private isIncrement (n: SyntaxNode) =
+    n.IsKind SyntaxKind.PreIncrementExpression || n.IsKind SyntaxKind.PreDecrementExpression
+    || n.IsKind SyntaxKind.PostIncrementExpression || n.IsKind SyntaxKind.PostDecrementExpression
+    || n.IsKind SyntaxKind.AddressOfExpression
+
+let private isNameof (a: ArgumentSyntax) =
+    match a.Parent with
+    | :? ArgumentListSyntax as l ->
+        match l.Parent with
+        | :? InvocationExpressionSyntax as i -> i.Expression.ToString () = "nameof"
+        | _ -> false
+    | _ -> false
+
+/// Could a parameter stand where e stands: is it a value, not a name, a type,
+/// a constant, something written to or a statement?
+let private valuePosition (e: SyntaxNode) =
+    match e with
+    | :? ExpressionSyntax as x when not (SyntaxFacts.IsInNamespaceOrTypeContext x) ->
+        match e.Parent with
+        | :? MemberAccessExpressionSyntax as m -> not (obj.ReferenceEquals (m.Name, e))
+        | :? InvocationExpressionSyntax as i -> not (obj.ReferenceEquals (i.Expression, e))
+        | :? AssignmentExpressionSyntax as a -> not (obj.ReferenceEquals (a.Left, e))
+        | :? ArgumentSyntax as a -> a.RefKindKeyword.IsKind SyntaxKind.None && not (isNameof a)
+        | :? MemberBindingExpressionSyntax
+        | :? ExpressionStatementSyntax
+        | :? CaseSwitchLabelSyntax
+        | :? ConstantPatternSyntax
+        | :? AttributeArgumentSyntax
+        | :? NameColonSyntax
+        | :? NameEqualsSyntax
+        | :? QualifiedNameSyntax
+        | :? DeclarationExpressionSyntax -> false
+        | p -> not (isIncrement p)
+    | _ -> false
+
+/// Is n a name other code gives the member it stands for, never a local?
+let private memberName (n: SyntaxNode) =
+    match n.Parent with
+    | :? MemberAccessExpressionSyntax as m -> obj.ReferenceEquals (m.Name, n)
+    | :? MemberBindingExpressionSyntax
+    | :? NameColonSyntax
+    | :? NameEqualsSyntax
+    | :? QualifiedNameSyntax -> true
+    | _ -> false
+
+let private wordToken (t: SyntaxToken) =
+    let k = t.Kind ()
+    k = SyntaxKind.IdentifierToken || SyntaxFacts.IsKeywordKind k || SyntaxFacts.IsContextualKeyword k
+    || k = SyntaxKind.NumericLiteralToken || k = SyntaxKind.CharacterLiteralToken || stringKinds.Contains k
+
+let private isLambda (n: SyntaxNode) = n :? AnonymousFunctionExpressionSyntax
+
+/// A definition's body as a term: parentheses and this. seen through, locals
+/// as locals, local functions left to their own units.
+let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
+    let b = Terms.Builder ()
+    let leaf text (t: SyntaxToken) flags =
+        let node = b.Add (t.SpanStart, t.Span.Length)
+        b.Finish (node, Terms.label text, 0, flags)
+    // returns whether the subtree holds a jump, and whether it declares a local, lambdas aside
+    let rec build (at: SyntaxNode) (n: SyntaxNode) : bool * bool =
+        LargeStack.guard ()
+        let hole = if valuePosition at then TermFlags.Hole else TermFlags.None
+        match n with
+        | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
+        | :? MemberAccessExpressionSyntax as m when m.Expression.IsKind SyntaxKind.ThisExpression && (m.Name :? IdentifierNameSyntax) ->
+            let node = b.Add (at.SpanStart, at.Span.Length)
+            b.Finish (node, Terms.label ("IdentifierName " + m.Name.Identifier.ValueText), 0, hole)
+            false, false
+        | :? IdentifierNameSyntax as i when locals.Contains i.Identifier.ValueText && not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) ->
+            leaf ("local " + i.Identifier.ValueText) i.Identifier (TermFlags.Local ||| hole)
+            false, false
+        | _ ->
+            let declared = binderToken n
+            let words = System.Text.StringBuilder (n.Kind().ToString ())
+            let node = b.Add (at.SpanStart, at.Span.Length)
+            let mutable count = 0
+            let mutable jump = jumps.Contains (n.Kind ())
+            let mutable declares = declared.IsSome && not (n :? ParameterSyntax)
+            for c in n.ChildNodesAndTokens () do
+                if c.IsNode then
+                    let child = c.AsNode ()
+                    if not (child :? LocalFunctionStatementSyntax) then
+                        let j, d = build child child
+                        count <- count + 1
+                        if not (isLambda child) then
+                            jump <- jump || j
+                            declares <- declares || d
+                else
+                    let t = c.AsToken ()
+                    match declared with
+                    | Some d when t = d ->
+                        leaf ("local " + t.ValueText) t (TermFlags.Local ||| TermFlags.Binder)
+                        count <- count + 1
+                    | _ ->
+                        if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
+            let kind = n.Kind ()
+            let root =
+                match n with
+                | :? ExpressionSyntax -> hole <> TermFlags.None
+                | :? StatementSyntax ->
+                    not (unmovable.Contains kind) && not jump
+                    && not (kind = SyntaxKind.ExpressionStatement && declares)
+                | _ -> false
+            let flags =
+                hole
+                ||| (if root then TermFlags.Root else TermFlags.None)
+                ||| (if wrappers.Contains kind then TermFlags.Wrapper else TermFlags.None)
+            b.Finish (node, Terms.label (string words), count, flags)
+            jump, (declares && not (n :? BlockSyntax))
+    let top = b.Add (0, 0)
+    for body in bodies do build body body |> ignore
+    b.Finish (top, Terms.label "body", bodies.Length, TermFlags.None)
+    b.Term
+
+/// The nodes a definition's body is: its block or arrow's expression, or its accessors'.
+let private bodyNodes (n: SyntaxNode) : SyntaxNode list =
+    let inside (block: BlockSyntax) (arrow: ArrowExpressionClauseSyntax) : SyntaxNode list =
+        match block, arrow with
+        | null, null -> []
+        | null, arrow -> [ arrow.Expression ]
+        | block, _ -> [ block ]
+    let accessors (list: AccessorListSyntax) =
+        match list with
+        | null -> []
+        | list -> list.Accessors |> List.ofSeq |> List.collect (fun a -> inside a.Body a.ExpressionBody)
+    match n with
+    | :? BaseMethodDeclarationSyntax as m -> inside m.Body m.ExpressionBody
+    | :? LocalFunctionStatementSyntax as l -> inside l.Body l.ExpressionBody
+    | :? PropertyDeclarationSyntax as p -> inside null p.ExpressionBody @ accessors p.AccessorList
+    | :? IndexerDeclarationSyntax as i -> inside null i.ExpressionBody @ accessors i.AccessorList
+    | :? BasePropertyDeclarationSyntax as p -> accessors p.AccessorList
+    | _ -> []
+
 let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
@@ -400,6 +577,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Lloc = lloc isHelper n
       Tokens = normalize ls code
       BodyTokens = bodyTokens structure ls (bodyCode helperSpans n)
+      Term = if kind = "test" then None else Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
         let own (t: Token) = declared |> Option.exists (fun d -> d.Line = t.Line && d.Column = t.Column)
