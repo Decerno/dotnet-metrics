@@ -475,6 +475,8 @@ type private Context =
       /// The code tokens in order, by line.
       Code: Token array
       Lines: string array
+      /// Where each line starts in the source as read, carriage returns and all.
+      LineStarts: int array
       /// The namespace declarations are in: a module's own name is a type's.
       Namespace: string
       /// The attributes that make a function a test.
@@ -665,6 +667,227 @@ let private ownTokens (ctx: Context) (r: range) (helperRanges: range list) =
         && helperRanges |> List.exists (fun h -> t.Line = h.StartLine && t.Column - 1 < h.StartColumn)
     tokensIn ctx.Code r (fun t -> not (leadsHelper t) && helperRanges |> List.forall (fun h -> not (inRange h t)))
 
+// --- terms ----------------------------------------------------------------
+//
+// A body becomes a term by reflection too: each syntax value is a node
+// labelled by its case, the names, constants and types it holds are words of
+// its label, and lists, options and tuples stand open in their parent.
+
+/// A union value's case: its name, its fields' names and a reader for them.
+type private CaseInfo = { Case: string; Names: string array; Read: obj -> obj array }
+
+let private caseReaders = ConcurrentDictionary<Type, obj -> CaseInfo> ()
+
+let private caseOf (o: obj) =
+    let read =
+        caseReaders.GetOrAdd (o.GetType (), Func<Type, obj -> CaseInfo> (fun t ->
+            if FSharpType.IsUnion (t, true) then
+                let tag = FSharpValue.PreComputeUnionTagReader (t, true)
+                let cases =
+                    FSharpType.GetUnionCases (t, true)
+                    |> Array.map (fun c ->
+                        { Case = c.Name
+                          Names = c.GetFields () |> Array.map _.Name
+                          Read = FSharpValue.PreComputeUnionReader (c, true) })
+                fun o -> cases[tag o]
+            elif FSharpType.IsRecord (t, true) then
+                let info = { Case = t.Name; Names = FSharpType.GetRecordFields (t, true) |> Array.map _.Name; Read = FSharpValue.PreComputeRecordReader (t, true) }
+                fun _ -> info
+            else
+                let info = { Case = t.Name; Names = [||]; Read = fun _ -> [||] }
+                fun _ -> info))
+    read o
+
+/// Syntax that says nothing about what code does: where it is, its doc
+/// comments, its debug points and what the compiler infers about arguments.
+let private unsaid =
+    set [ "SynValData"; "SynValInfo"; "SynArgInfo"; "PreXmlDoc"; "SynAttributeList"; "SynAttribute"; "SynAccess" ]
+
+let private silent (t: Type) =
+    t = typeof<range> || t.Namespace = "FSharp.Compiler.SyntaxTrivia" || unsaid.Contains t.Name
+    || (not (isNull t.DeclaringType) && unsaid.Contains t.DeclaringType.Name)
+    || t.Name.StartsWith "DebugPoint" || (not (isNull t.DeclaringType) && t.DeclaringType.Name.StartsWith "DebugPoint")
+
+let private isSyntax (t: Type) = t.Namespace = syntaxNamespace && not (silent t)
+
+/// Fields where a parameter can't stand in for the expression: what is
+/// called, and what is assigned to.
+let private nameOnly =
+    set [ "App", "funcExpr"; "TypeApp", "expr"; "Set", "targetExpr"; "DotIndexedSet", "objectExpr"; "NamedIndexedPropertySet", "longDotId" ]
+
+/// Constructs that only make sense inside their computation expression.
+let private ceOnly = set [ "YieldOrReturn"; "YieldOrReturnFrom"; "LetOrUseBang"; "MatchBang"; "DoBang"; "WhileBang"; "AndBang" ]
+
+let private isPipe (op: SynExpr) =
+    match op with
+    | SynExpr.Ident i
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ i ])) -> i.idText = "op_PipeRight"
+    | _ -> false
+
+let private operatorName (op: SynExpr) =
+    match op with
+    | SynExpr.Ident i -> i.idText
+    | SynExpr.LongIdent (longDotId = l) -> l.LongIdent |> List.map _.idText |> String.concat "."
+    | _ -> ""
+
+let private constText (c: SynConst) =
+    match c with
+    | SynConst.String (text = s) -> "\"" + s + "\""
+    | SynConst.Char c -> $"'{c}'"
+    | SynConst.Unit -> "()"
+    | c ->
+        let info = caseOf c
+        info.Case + " " + (info.Read c |> Array.filter (fun f -> not (isNull f) && f.GetType().IsPrimitive) |> Array.map string |> String.concat " ")
+
+/// A definition's body as a term: parentheses and pipes seen through, locals
+/// as locals, a lambda as written rather than as the compiler desugars it.
+let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (body: SynExpr) =
+    let b = Terms.Builder ()
+    let offset (p: pos) =
+        let line = p.Line - 1
+        if line < 0 || line >= ctx.LineStarts.Length then 0 else ctx.LineStarts[line] + p.Column
+    let spanOf (r: range) = offset r.Start, max 0 (offset r.End - offset r.Start)
+    let leaf text (r: range) flags =
+        let start, length = spanOf r
+        let node = b.Add (start, length)
+        b.Finish (node, Terms.label text, 0, flags)
+    let isHelper (o: obj) =
+        match o with
+        | :? SynBinding as h -> helpers |> List.exists (fun r -> Range.equals r h.RangeOfBindingWithRhs)
+        | _ -> false
+    // returns whether the subtree holds what only a computation expression may
+    let rec build (hole: bool) (o: obj) : bool =
+        LargeStack.guard ()
+        let holeFlag = if hole then TermFlags.Hole else TermFlags.None
+        match o with
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.Paren (expr = inner) -> buildAt hole e.Range inner
+            | SynExpr.Ident ident when locals.Contains ident.idText ->
+                leaf ("local " + ident.idText) e.Range (TermFlags.Local ||| holeFlag)
+                false
+            | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = first :: rest); expr = value) when locals.Contains first.idText && not rest.IsEmpty ->
+                let start, length = spanOf e.Range
+                let node = b.Add (start, length)
+                leaf ("local " + first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
+                let inCe = build true value
+                b.Finish (node, Terms.label ("DotSet " + (rest |> List.map _.idText |> String.concat ".")), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                inCe
+            | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: rest)) when locals.Contains first.idText && not rest.IsEmpty ->
+                let start, length = spanOf e.Range
+                let node = b.Add (start, length)
+                leaf ("local " + first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
+                b.Finish (node, Terms.label ("DotGet " + (rest |> List.map _.idText |> String.concat ".")), 1, holeFlag ||| (if hole then TermFlags.Root else TermFlags.None))
+                false
+            | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = f) when isPipe op ->
+                let start, length = spanOf e.Range
+                let node = b.Add (start, length)
+                let j1 = build false f
+                let j2 = build true x
+                let inCe = j1 || j2
+                b.Finish (node, Terms.label "App", 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                inCe
+            | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = y) ->
+                // an operator and its operands as one node, as C# has them
+                let start, length = spanOf e.Range
+                let node = b.Add (start, length)
+                let left = build true x
+                let right = build true y
+                let inCe = left || right
+                b.Finish (node, Terms.label ("Infix " + operatorName op), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                inCe
+            | _ -> structural hole (Some e.Range) o
+        | :? SynPat as p ->
+            match p with
+            | SynPat.Named (ident = SynIdent (ident, _)) ->
+                leaf ("local " + ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
+                false
+            | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when Char.IsLower ident.idText[0] ->
+                leaf ("local " + ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
+                false
+            | SynPat.Paren (pat = inner) -> build false inner
+            | _ -> structural false (Some p.Range) o
+        | _ -> structural false None o
+    and buildAt hole (r: range) (inner: SynExpr) =
+        match inner with
+        | SynExpr.Paren (expr = deeper) -> buildAt hole r deeper
+        | _ -> build hole inner
+    and structural hole (r: range option) (o: obj) =
+        let start, length = r |> Option.map spanOf |> Option.defaultValue (0, 0)
+        let node = b.Add (start, length)
+        let info = caseOf o
+        let words = Text.StringBuilder (info.Case)
+        let mutable count = 0
+        let mutable inCe = ceOnly.Contains info.Case
+        let rec field (name: string) (v: obj) =
+            match v with
+            | null -> ()
+            | :? Ident as i ->
+                if info.Case = "For" && name = "ident" then
+                    leaf ("local " + i.idText) i.idRange (TermFlags.Local ||| TermFlags.Binder)
+                    count <- count + 1
+                else words.Append(' ').Append (i.idText) |> ignore
+            | :? SynLongIdent as l -> words.Append(' ').Append (l.LongIdent |> List.map _.idText |> String.concat ".") |> ignore
+            | :? SynConst as c -> words.Append(' ').Append (constText c) |> ignore
+            | :? SynType as t -> words.Append(' ').Append (rangeText ctx.Lines t.Range) |> ignore
+            | :? string as s -> words.Append(' ').Append (s) |> ignore
+            | :? bool as x -> if x then words.Append(' ').Append (name) |> ignore
+            | _ when isHelper v -> ()
+            | _ ->
+                let t = v.GetType ()
+                if silent t || t.IsEnum then ()
+                elif generic t || FSharpType.IsTuple t then
+                    match v with
+                    | :? Collections.IEnumerable as xs when generic t -> for x in xs do field name x
+                    | _ -> for x in readerFor t v do field name x
+                elif isSyntax t then
+                    if not (v :? SynExpr || v :? SynPat) && wordOnly v then
+                        let inner = caseOf v
+                        let said = inner.Read v |> Array.filter (fun f -> not (isNull f) && not (silent (f.GetType ())))
+                        if said.Length = 0 then words.Append(' ').Append (inner.Case) |> ignore
+                        else for f in said do field name f
+                    else
+                        let childHole = (v :? SynExpr) && not (nameOnly.Contains (info.Case, name))
+                        let c = build childHole v
+                        count <- count + 1
+                        if info.Case <> "ComputationExpr" then inCe <- inCe || c
+        match o, info.Case with
+        | (:? SynExpr as e), "Lambda" ->
+            match e with
+            | SynExpr.Lambda (parsedData = Some (pats, lambdaBody)) ->
+                for p in pats do field "pat" p
+                field "body" lambdaBody
+            | _ -> Array.iter2 field info.Names (info.Read o)
+        | _ -> Array.iter2 field info.Names (info.Read o)
+        let root = (o :? SynExpr) && hole && not inCe
+        b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None))
+        inCe && info.Case <> "ComputationExpr"
+    /// Does a syntax value hold only words: no expression or pattern, at any depth?
+    and wordOnly (v: obj) =
+        let rec said (f: obj) =
+            match f with
+            | null
+            | :? Ident | :? SynLongIdent | :? SynConst | :? SynType | :? string | :? bool -> true
+            | :? SynExpr | :? SynPat -> false
+            | _ ->
+                let t = f.GetType ()
+                if silent t then true
+                elif generic t || FSharpType.IsTuple t then
+                    match f with
+                    | :? Collections.IEnumerable as xs -> xs |> Seq.cast<obj> |> Seq.forall said
+                    | _ -> readerFor t f |> Array.forall said
+                elif isSyntax t then (caseOf f).Read f |> Array.forall said
+                else true
+        (caseOf v).Read v |> Array.forall said
+    try
+        let top = b.Add (0, 0)
+        build true body |> ignore
+        b.Finish (top, Terms.label "body", 1, TermFlags.None)
+        Some b.Term
+    // a term is only for abstraction search: a tree it can't read costs that
+    // definition its term, not the file its metrics
+    with _ -> None
+
 let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
     let (SynBinding (headPat = head; expr = body; attributes = attrLists)) = b
     let r = b.RangeOfBindingWithRhs
@@ -704,7 +927,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           BodyTokens = bodyTokens structure locals (ts |> List.filter (inRange body.Range))
-          Term = None
+          Term = if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then None else termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
             if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
@@ -1188,7 +1411,8 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
     let lines = if lines.Length > 0 && lines[lines.Length - 1] = "" then lines[.. lines.Length - 2] else lines
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; Namespace = ""; Marks = marks; Types = []; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty

@@ -591,23 +591,30 @@ let private oneLine (text: string) =
 /// and so on.
 let private render (term: Term) (source: string) (p: Pattern) at =
     let ends = ends term
-    let holes = List<struct (int * int * string)> ()
+    let holes = List<struct (int * int * int)> ()
     let rec walk p i =
         match p with
         | PWhole _ -> ()
-        | PVar v -> holes.Add (struct (term.Starts[i], term.Lengths[i], varName v))
+        | PVar v -> holes.Add (struct (term.Starts[i], term.Lengths[i], v))
         | PNode (_, kids) ->
             let mutable child = i + 1
             for k in kids do
                 walk k child
                 child <- ends[child]
     walk p at
-    let start, stop = term.Starts[at], term.Starts[at] + term.Lengths[at]
+    // a node's range can leave out parts of it, as F#'s static optimizations
+    // (when 'T : float = ...) do: the text spans its holes too
+    let start = holes |> Seq.fold (fun m (struct (s, _, _)) -> min m s) term.Starts[at]
+    let stop = holes |> Seq.fold (fun m (struct (s, l, _)) -> max m (s + l)) (term.Starts[at] + term.Lengths[at])
     let text = Text.StringBuilder ()
     let mutable from = start
-    for struct (s, l, name) in holes |> Seq.sortBy (fun (struct (s, _, _)) -> s) do
+    // variables are lettered as they first appear in the text, which a pipe
+    // seen through can order differently from the tree
+    let letters = Dictionary<int, string> ()
+    for struct (s, l, v) in holes |> Seq.sortBy (fun (struct (s, _, _)) -> s) do
         if s >= from then
-            text.Append(source, from, s - from).Append name |> ignore
+            if not (letters.ContainsKey v) then letters[v] <- varName letters.Count
+            text.Append(source, from, s - from).Append letters[v] |> ignore
             from <- s + l
     text.Append (source, from, stop - from) |> ignore
     oneLine (string text)
