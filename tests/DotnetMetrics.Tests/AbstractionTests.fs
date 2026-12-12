@@ -124,6 +124,38 @@ let tests =
                   cs "A" [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"b\n            .Append(Header.Text) // the \"title\"\n            .Append(\n                Footer.Text /* end */)\n            .Append(\n                {i});" ] ]
             Check.contains (patterns Map.empty files) "?a.Append(Header.Text).Append(Footer.Text).Append(?b);" ""
         }
+        test "F#: a shape shared across functions is found, its locals as parameters" {
+            let files =
+                [ "src/A.fs",
+                  "module A\n\n"
+                  + "let one (m: Order) k =\n    m.Status <- compute (m.Lines.[k]) Ready.Now + format \"system\" k\n\n"
+                  + "let two (c: Customer) j =\n    c.Status <- compute (c.Lines.[j]) Ready.Now + format \"system\" j\n\n"
+                  + "let three (inv: Invoice) q =\n    inv.Status <- compute (inv.Lines.[q]) Ready.Now + format \"system\" q\n" ]
+            match search Map.empty files with
+            | [ a ] ->
+                Check.isTrue (a.Pattern.EndsWith "compute (?a.Lines.[?b]) Ready.Now + format \"system\" ?b") a.Pattern
+                Check.equal (a.Uses, a.Arity) (3, 2) ""
+            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+        }
+        test "F#: a pipe reads as the call it makes, and a lambda's parameter is declared" {
+            let files =
+                [ "src/A.fs",
+                  "module A\n\n"
+                  + "let a1 xs = xs |> List.map (fun x -> x.Name.Trim ()) |> String.concat \", \" |> printfn \"%s\"\n"
+                  + "let a2 ys = ys |> List.map (fun y -> y.Name.Trim ()) |> String.concat \", \" |> printfn \"%s\"\n"
+                  + "let a3 zs = printfn \"%s\" (String.concat \", \" (List.map (fun z -> z.Name.Trim ()) zs))\n" ]
+            match search Map.empty files with
+            | [ a ] ->
+                Check.equal (a.Uses, a.Arity) (3, 1) a.Pattern
+                Check.stringContains a.Pattern "(fun ?b -> ?b.Name.Trim ())" ""
+            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+        }
+        test "F#: an operator and its operands are one node, so a chain of them is no pattern" {
+            let files =
+                [ "src/A.fs",
+                  "module A\n\n" + String.concat "" [ for i in 1 .. 6 -> $"let f{i} a b c d = a + b + c + d + {i}\n" ] ]
+            Check.isEmpty (search Map.empty files) ""
+        }
         test "they are looked for by default, and skipped on request" {
             let on = analyzed true
             Check.equal on.Abstractions (Some []) ""
