@@ -27,6 +27,7 @@ Prints the report, or writes it to out.
   --duplicates-in-tests
                     Look for near-duplicates and clones in test code too
                     (default duplicatesInTests in the config, else off)
+  --no-abstractions Skip the search for abstraction opportunities
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated
   --config FILE     The config file (default <dir>/.dotnet-metrics.json)
   --trx DIR         Test run results (.trx) under DIR: each test's runs and
@@ -49,6 +50,7 @@ type Options =
       Git: bool
       Gitignore: bool
       DuplicatesInTests: bool
+      Abstractions: bool
       Exclude: string list
       ConfigFile: string option
       Baseline: string option
@@ -64,6 +66,7 @@ let private defaults =
       Git = true
       Gitignore = true
       DuplicatesInTests = false
+      Abstractions = true
       Exclude = []
       ConfigFile = None
       Baseline = None
@@ -94,7 +97,7 @@ let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> 
     | "--no-git" :: rest -> parseArgs { opts with Git = false } rest
     | "--no-gitignore" :: rest -> parseArgs { opts with Gitignore = false } rest
     | "--duplicates-in-tests" :: rest -> parseArgs { opts with DuplicatesInTests = true } rest
-    | "--no-abstractions" :: rest -> parseArgs opts rest
+    | "--no-abstractions" :: rest -> parseArgs { opts with Abstractions = false } rest
     | "--format" :: rest ->
         value (fun v -> if v = "htm" then None else formatOf v) "--format takes md, json, html or sarif" (fun f -> { opts with Format = Some f }) rest
     | "--top" :: rest -> value count "--top takes a number" (fun n -> { opts with Top = n }) rest
@@ -147,6 +150,7 @@ let private analyze (dir: string) (config: Config.Config) opts testRuns unread =
             ApiNamespaces = config.ApiNamespaces
             ApiPaths = config.ApiPaths
             DuplicatesInTests = opts.DuplicatesInTests || config.DuplicatesInTests
+            Abstractions = opts.Abstractions
             Thresholds = config.Thresholds
             Linters = config.Linters
             Days = opts.Days }

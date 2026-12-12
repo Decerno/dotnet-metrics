@@ -67,6 +67,7 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--commits N` | 500 | how many recent commits to check for unusual changes |
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
+| `--no-abstractions` | | skip the search for abstraction opportunities |
 | `--duplicates-in-tests` | `duplicatesInTests` in the config, else off | look for near-duplicates and clones in test code too; test definitions are marked `(test)`, and `"test": true` in JSON |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
 | `--config FILE` | `<dir>/.dotnet-metrics.json` | the config file |
@@ -168,6 +169,7 @@ the like are tests wherever they are.
 | `hotspot` | `{ "warning": 0.5, "critical": 0.8, "min-changes": 3, "changes-floor": 20, "complexity-floor": 100 }` |
 | `unusual` | `{ "z": 3.0 }` |
 | `duplicates` | `{ "max-distance": 0.35, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
+| `abstractions` | `{ "min-size": 8, "max-arity": 4 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
@@ -439,8 +441,9 @@ only as written.
 
 ## Not ported
 
-- Abstraction opportunities (jolt's e-graph pass) are not ported yet.
-  `--no-abstractions` is accepted and does nothing.
+- Abstraction opportunities (jolt's e-graph pass): the report has their
+  section, JSON keys and thresholds, and `--no-abstractions` skips them, but
+  the search is not in yet, so the section always says none.
 - EDN output is gone. The JSON report is the full machine-readable output and
   what `--baseline` reads.
 - Unused `using`/`open` detection: it needs a semantic model to be right.

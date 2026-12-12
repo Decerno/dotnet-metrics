@@ -196,6 +196,36 @@ let renderDuplicates (r: AnalysisResult) top =
            + if r.Duplicates.Length > top then $"\n{r.Duplicates.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
+let abstractionsIntro (limits: Limits) =
+    let a = Thresholds.get limits "abstractions"
+    let minSize, maxArity = a "min-size", a "max-arity"
+    "Code shapes that recur often enough for one method to replace them. "
+    + "Each pattern is the most specific code its uses share, with ?a, ?b and so on where they differ; "
+    + "a local the pattern declares stays a local of the new method, not a parameter. "
+    + "Saves is roughly how many syntax nodes extracting it removes: every use becomes a call, less the new method. "
+    + $"Tests aside; patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters."
+
+let sitesShown = 3
+
+/// The first definitions an abstraction is used in, then how many more.
+let sitesText (sites: Place list) =
+    let shown = sites |> List.truncate sitesShown |> List.map (fun p -> $"{p.Name} ({p.Path}:{p.Line})")
+    String.concat ", " shown + if sites.Length > sitesShown then $" and {sites.Length - sitesShown} more" else ""
+
+let renderAbstractions (r: AnalysisResult) top =
+    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds + "\n\n"
+    + (match r.Abstractions with
+       | None -> "Not looked for (`--no-abstractions`).\n"
+       | Some [] -> "_none_\n"
+       | Some found ->
+           "| Saves | Uses | Params | Pattern | Where |\n|---|---|---|---|---|\n"
+           + (found
+              |> List.truncate top
+              |> List.map (fun a -> $"| {a.Saving} | {a.Uses} | {a.Arity} | {cell (code a.Pattern)} | {cell (sitesText a.Sites)} |\n")
+              |> lines)
+           + if found.Length > top then $"\n{found.Length - top} more in the JSON output.\n" else "")
+    + "\n"
+
 let private windows n = plural n "window"
 
 let clonesIntro (limits: Limits) inTests =
@@ -378,6 +408,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Average entropy per file", fmtOpt s.AvgEntropy
       "Average redundancy per file", fmtOpt s.AvgRedundancy
       "Near-duplicate pairs", string s.Duplicates
+      "Abstraction opportunities", s.Abstractions |> Option.map string |> Option.defaultValue "skipped"
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
       "Tests", string s.Tests
@@ -451,6 +482,7 @@ let render (r: AnalysisResult) top =
     + renderUnusualFiles r
     + renderDuplicates r top
     + renderClones r top
+    + renderAbstractions r top
     + renderTests r top
     + renderCleanup r.Cleanup
     + renderLints r.Lints
