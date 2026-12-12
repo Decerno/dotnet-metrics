@@ -1,19 +1,30 @@
 /// Abstraction opportunities: code shapes that recur across definitions with
-/// different arguments, often enough that one method could replace them. After
-/// jolt's metrics.abstraction, itself after babble (Cao et al., POPL 2023) and
-/// Stitch (Bowers et al., POPL 2023), without the e-graph: no rewrites are
-/// needed once the front end has seen through parentheses and this., so
-/// every body goes into one hash-consed tree and equal subtrees are one class.
+/// different arguments, often enough that one method could replace them.
+/// Ported from jolt-metrics' metrics.abstraction, itself after babble (Cao,
+/// Kunkel, Nandi, Willsey, Tatlock and Polikarpova, POPL 2023) and Stitch
+/// (Bowers, Olausson, Wong, Grand, Tenenbaum, Ellis and Solar-Lezama, POPL
+/// 2023), without the e-graph: no rewrites are needed once the front end has
+/// seen through parentheses and this., so every body goes into one
+/// hash-consed tree and equal subtrees are one class.
 ///
-/// Pairs of classes are anti-unified (Plotkin 1970): the most specific pattern
-/// both fit, the same pair of differing subtrees always the same variable. A
-/// variable may stand only where a parameter could; a local is never kept
-/// concrete, and a local the pattern declares stays a local of the new method.
-/// Pairs are only made inside a bucket of classes of one kind and head, sorted
-/// by a sketch of their shape, each with its next few neighbours (Hernandez
-/// and Stolfo's sorted neighbourhood). Patterns are matched back over the
+/// Pairs of classes are anti-unified (Plotkin, A Note on Inductive
+/// Generalisation, 1970): the most specific pattern both fit, the same pair of
+/// differing subtrees always the same variable. A variable may stand only
+/// where a parameter could; a local is never kept concrete, and a local the
+/// pattern declares stays a local of the new method. Pairs are only made
+/// inside a bucket of classes of one kind and head, sorted by a sketch of
+/// their shape, each with its next few neighbours (Hernández and Stolfo's
+/// sorted neighbourhood, SIGMOD 1995). Patterns are matched back over the
 /// classes, scored as Stitch does, and taken greedily, each spending the code
 /// it covers.
+///
+/// What a pattern saves is measured in bits, after Allamanis and Sutton's
+/// idiom mining (FSE 2014) and Allamanis, Barr, Bird, Devanbu, Marron and
+/// Sutton's loop idioms (TSE 2018): a node counts by how unlikely the code's
+/// own grammar finds it where it stands, so syntax the grammar dictates, and
+/// shapes any C# code is full of, are worth little.
+///
+/// Full references: docs/references.md, entries 39 to 44.
 module DotnetMetrics.Abstractions
 
 open System
@@ -35,9 +46,13 @@ let depth = 16
 /// How many opportunities the result keeps.
 let kept = 50
 
-/// About how many syntax nodes extracting a pattern removes: every use becomes
-/// a call, less the new definition.
-let saving uses size arity = uses * (size - 2) - (size + arity + 3)
+/// What extracting a pattern of so many bits and parameters, used uses times,
+/// saves in bits: each use is then the choice of the new method among the
+/// nodes of its kind, its arguments staying; the definition costs the pattern
+/// and, as in Stitch, a node per parameter and three more, at perNode bits a node.
+let saving (bits: float) (nodesOfKind: int64) (perNode: float) arity uses =
+    let choice = Math.Log2 (float nodesOfKind / float uses)
+    float uses * (bits - choice) - (bits + float (arity + 3) * perNode)
 
 // --- the graph ------------------------------------------------------------
 
@@ -419,6 +434,79 @@ let private matched (g: Graph) parents (s: Shaped) =
         flagged TermFlags.Root g.Flags[c]
         && matches g (Array.create vars -1) s.Pattern c)
 
+// --- information ----------------------------------------------------------
+
+/// The code's own grammar, as Allamanis et al.'s idiom mining starts from: how
+/// likely each label is where it stands, given its parent's kind and which
+/// child it is. A node the grammar all but dictates, such as the argument list
+/// of a call, carries next to no information.
+type private Grammar =
+    { Kind: Dictionary<int, int>
+      /// Bits of label l as child i of a node of kind k.
+      Child: Dictionary<struct (int * int * int), float>
+      /// Bits of a label, given only its kind.
+      Own: Dictionary<int, float>
+      /// Bits of each class's nodes below its root.
+      Inner: float array
+      /// How many nodes of each kind the code holds.
+      Nodes: Dictionary<int, int64>
+      /// Bits a node carries on average.
+      PerNode: float }
+
+let private grammarOf (g: Graph) =
+    let kinds = Dictionary<int, int> ()
+    let kind l =
+        match kinds.TryGetValue l with
+        | true, k -> k
+        | _ ->
+            let text = Terms.labelText l
+            let k = Terms.label (match text.IndexOf ' ' with -1 -> text | i -> text.Substring (0, i))
+            kinds[l] <- k
+            k
+    let add (d: Dictionary<'k, int64>) key (n: int64) =
+        d[key] <- (match d.TryGetValue key with | true, x -> x | _ -> 0L) + n
+    let places = Dictionary<struct (int * int), int64> ()
+    let filled = Dictionary<struct (int * int * int), int64> ()
+    let nodes = Dictionary<int, int64> ()
+    let labels = Dictionary<int, int64> ()
+    for c in 0 .. g.Label.Length - 1 do
+        let n = int64 g.Occurrences[c]
+        let k = kind g.Label[c]
+        add nodes k n
+        add labels g.Label[c] n
+        g.Kids[c] |> Array.iteri (fun i kid ->
+            add places (struct (k, i)) n
+            add filled (struct (k, i, g.Label[kid])) n)
+    let child = Dictionary<struct (int * int * int), float> ()
+    let mutable total, count = 0.0, 0L
+    for KeyValue (struct (k, i, _) as key, n) in filled do
+        let bits = Math.Log2 (float places[struct (k, i)] / float n)
+        child[key] <- bits
+        total <- total + bits * float n
+        count <- count + n
+    let own = Dictionary<int, float> ()
+    for KeyValue (l, n) in labels do own[l] <- Math.Log2 (float nodes[kind l] / float n)
+    let inner = Array.zeroCreate g.Label.Length
+    for c in 0 .. g.Label.Length - 1 do
+        let k = kind g.Label[c]
+        inner[c] <- g.Kids[c] |> Array.mapi (fun i kid -> child[struct (k, i, g.Label[kid])] + inner[kid]) |> Array.sum
+    { Kind = kinds; Child = child; Own = own; Inner = inner; Nodes = nodes; PerNode = (if count = 0L then 0.0 else total / float count) }
+
+/// The bits of a pattern's concrete nodes: its root by its own kind, the rest
+/// where they stand.
+let private bitsOf (g: Graph) (gr: Grammar) (p: Pattern) =
+    let at k i l = match gr.Child.TryGetValue (struct (k, i, l)) with | true, b -> b | _ -> 0.0
+    let rec under k i p =
+        match p with
+        | PWhole c -> at k i g.Label[c] + gr.Inner[c]
+        | PVar _ -> 0.0
+        | PNode (l, kids) -> at k i l + below l kids
+    and below l kids = kids |> Array.mapi (under gr.Kind[l]) |> Array.sum
+    match p with
+    | PNode (l, kids) -> gr.Own[l] + below l kids
+    | PWhole c -> gr.Own[g.Label[c]] + gr.Inner[c]
+    | PVar _ -> 0.0
+
 // --- choosing -------------------------------------------------------------
 
 type private Scored =
@@ -448,14 +536,14 @@ let private uses (g: Graph) (spent: Dictionary<int, int>) c =
 /// This stands in for Stitch's rewriting of the code after each abstraction:
 /// a use is left only where none of the code it takes up was taken already,
 /// so a pattern that holds, or sits inside, a chosen one drops out.
-let private choose (g: Graph) (pool: Scored array) top =
+let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) top =
     let spent = Dictionary<int, int> ()
     let left (s: Scored) i = s.Consumed[i] |> Array.fold (fun n k -> min n (uses g spent k)) (uses g spent s.Matched[i])
     let score (s: Scored) =
         let lefts = Array.init s.Matched.Length (left s)
         let n = Array.sum lefts
-        let save = saving n s.Shaped.Size s.Shaped.Arity
-        if n >= 2 && save > 0 then Some (s, lefts, n, save) else None
+        let save = value n s.Shaped
+        if n >= 2 && save > 0.0 then Some (s, lefts, n, save) else None
     let rec go chosen (pool: Scored list) =
         if List.length chosen >= top then List.rev chosen
         else
@@ -484,11 +572,20 @@ let private ends (t: Term) =
 
 let private varName i = if i < 26 then "?" + string (char (int 'a' + i)) else $"?v{i}"
 
-/// Code on one line: a line break and its indentation go where code
-/// continues across it, as before .Append or after (, else become one space.
+/// Comments and preprocessor lines, and the strings a comment marker can sit in.
+let private commentary = Regex (@"""(?:\\.|[^""\\\n])*""|//[^\n]*|/\*.*?\*/|^[ \t]*#[^\n]*", RegexOptions.Compiled ||| RegexOptions.Singleline ||| RegexOptions.Multiline)
+
+/// Spaces a dropped comment can leave: before a closer, or more than one.
+let private loose = Regex (@"""(?:\\.|[^""\\])*""|(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", RegexOptions.Compiled)
+
+/// Code on one line, its comments and preprocessor lines dropped: a line break
+/// and its indentation go where code continues across it, as before .Append,
+/// ?. or after (, else become one space.
 let private oneLine (text: string) =
-    let marked = Regex.Replace (text, @"[ \t]*\r?\n\s*", "\n")
-    Regex.Replace(marked, @"(?<=[(\[])\n|\n(?=[.,)\]?])", "").Replace('\n', ' ').Trim ()
+    let bare = commentary.Replace (text, fun m -> if m.Value.StartsWith "\"" then m.Value else "")
+    let marked = Regex.Replace (bare, @"[ \t]*\r?\n\s*", "\n")
+    let joined = Regex.Replace(marked, @"(?<=[(\[])\n|\n(?=[.,)\]]|\?\.)", "").Replace('\n', ' ').Trim ()
+    loose.Replace (joined, fun m -> if m.Groups["before"].Success then "" elif m.Groups["run"].Success then " " else m.Value)
 
 /// The pattern as the code of one of its uses reads, its variables ?a, ?b
 /// and so on.
@@ -525,16 +622,25 @@ let opportunities minSize maxArity (units: (Place * Term) array) (read: string -
         [| for c in 0 .. g.Label.Length - 1 do
                if g.Size[c] >= minSize && flagged TermFlags.Root g.Flags[c] then c |]
     let shapes = patternsOf g minSize maxArity (candidatePairs g ids window)
+    let value: int -> Shaped -> float =
+        let gr = grammarOf g
+        let measured = Dictionary<Pattern, struct (float * int)> (HashIdentity.Structural)
+        for s in shapes do
+            let root = match s.Pattern with PNode (l, _) -> gr.Kind[l] | _ -> -1
+            measured[s.Pattern] <- struct (bitsOf g gr s.Pattern, root)
+        fun n s ->
+            let struct (bits, root) = measured[s.Pattern]
+            if root < 0 then 0.0 else saving bits gr.Nodes[root] gr.PerNode s.Arity n
     let parents = parentsOf g
     let pool =
         shapes
         |> Array.Parallel.choose (fun s ->
             let m = matched g parents s
             let n = m |> Array.sumBy (fun c -> g.Occurrences[c])
-            if n >= 2 && saving n s.Size s.Arity > 0 then
+            if n >= 2 && value n s > 0.0 then
                 Some { Shaped = s; Matched = m; Consumed = m |> Array.map (consumed g s.Pattern) }
             else None)
-    choose g pool kept
+    choose g value pool kept
     |> List.map (fun (s, live, n, save) ->
         let struct (u, at) = g.First[live[0]]
         let place, term = units[u]
@@ -542,5 +648,5 @@ let opportunities minSize maxArity (units: (Place * Term) array) (read: string -
           Size = s.Shaped.Size
           Arity = s.Shaped.Arity
           Uses = n
-          Saving = save
+          Saving = int (Math.Round save)
           Sites = live |> Seq.collect (fun c -> g.Units[c]) |> Seq.distinct |> Seq.map (fun u -> fst units[u]) |> List.ofSeq })

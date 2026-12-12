@@ -293,7 +293,7 @@ type Abstraction =
       Size: int
       Arity: int
       Uses: int
-      /// About how many syntax nodes extracting it removes.
+      /// About how many bits of the code extracting it removes.
       Saving: int
       /// The definitions it is used in.
       Sites: Place list }

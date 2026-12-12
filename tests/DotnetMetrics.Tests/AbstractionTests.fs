@@ -16,7 +16,7 @@ let private found =
       Size = 9
       Arity = 1
       Uses = 3
-      Saving = Abstractions.saving 3 9 1
+      Saving = 8
       Sites = [ site "A.M" 1; site "A.N" 5; site "A.O" 9; site "A.P" 13 ] }
 
 let private withFound list = { analyzed true with Abstractions = Some list }
@@ -36,9 +36,9 @@ let private patterns limits files = search limits files |> List.map _.Pattern
 [<Tests>]
 let tests =
     testList "abstractions" [
-        test "saving is what the uses save less the new method" {
-            Check.equal (Abstractions.saving 3 9 1) 8 "3 × 7 − 13"
-            Check.equal (Abstractions.saving 2 8 4) -3 "two small uses don't pay"
+        test "saving is what the uses save, less choosing the new method and its definition" {
+            Check.equal (Abstractions.saving 40.0 1024L 2.0 1 4) 80.0 "4 × (40 − log2 (1024 / 4)) − (40 + 4 × 2)"
+            Check.isLessThan (Abstractions.saving 10.0 1024L 2.0 4 2) 0.0 "two small uses don't pay"
         }
         test "the thresholds default and check their values" {
             Check.equal (Map.find "abstractions" Thresholds.defaults) (Map [ "max-arity", 4.0; "min-size", 8.0 ]) ""
@@ -56,7 +56,7 @@ let tests =
                 Check.equal a.Pattern "?a.Status = Compute(?a.Lines[?b], Ready.Now) + Format(\"system\", ?b);" "the same pair of locals is one variable"
                 Check.equal (a.Uses, a.Arity) (3, 2) "the copy in tests is left out"
                 Check.equal (a.Sites |> List.map (fun p -> p.Path, p.Name)) [ "src/A.cs", "A.One"; "src/A.cs", "A.Two"; "src/B.cs", "B.Three" ] ""
-                Check.equal a.Saving (Abstractions.saving a.Uses a.Size a.Arity) ""
+                Check.isGreaterThan a.Saving 0 ""
             | found -> failtestf "expected one, found %A" found
         }
         test "they go by the project's limits" {
@@ -121,7 +121,7 @@ let tests =
         test "a pattern reads on one line, as continued code does" {
             let files =
                 [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"b\n            .Append(Header.Text)\n            .Append(\n                Footer.Text)\n            .Append({i});" ] ]
+                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"b\n            .Append(Header.Text) // the \"title\"\n            .Append(\n                Footer.Text /* end */)\n            .Append(\n                {i});" ] ]
             Check.contains (patterns Map.empty files) "?a.Append(Header.Text).Append(Footer.Text).Append(?b);" ""
         }
         test "they are looked for by default, and skipped on request" {
