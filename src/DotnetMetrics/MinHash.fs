@@ -103,6 +103,8 @@ let similarPairs (sortKey: Candidate<'T> -> 'K) maxGap minShared (candidates: Ca
             if similar i j then found.Add j
             j <- j + 1
         found.ToArray ()
+    // marks[j] = i once row i has taken j, so no row takes a neighbour twice
+    use marks = new Threading.ThreadLocal<int array> (fun () -> Array.create cs.Length -1)
     let byBucket () =
         let holders =
             [| for i in 0 .. cs.Length - 1 do
@@ -113,6 +115,7 @@ let similarPairs (sortKey: Candidate<'T> -> 'K) maxGap minShared (candidates: Ca
         let place = Array.create (cs.Length * signatureSize) -1
         holders |> Array.iteri (fun p h -> place[h.Index * signatureSize + h.Bucket] <- p)
         fun i ->
+            let marked = marks.Value
             let near = ResizeArray ()
             for k in 0 .. signatureSize - 1 do
                 let start = place[i * signatureSize + k]
@@ -122,13 +125,13 @@ let similarPairs (sortKey: Candidate<'T> -> 'K) maxGap minShared (candidates: Ca
                           && holders[p].Bucket = k
                           && holders[p].Value = holders[start].Value
                           && inBand i holders[p].Index do
-                        near.Add holders[p].Index
+                        let j = holders[p].Index
+                        if marked[j] <> i then
+                            marked[j] <- i
+                            if similar i j then near.Add j
                         p <- p + 1
             near.Sort ()
-            let found = ResizeArray ()
-            for q in 0 .. near.Count - 1 do
-                if (q = 0 || near[q] <> near[q - 1]) && similar i near[q] then found.Add near[q]
-            found.ToArray ()
+            near.ToArray ()
     let following = if minShared > 0.0 then byBucket () else sweep
     Array.Parallel.init cs.Length following
     |> Seq.mapi (fun i js -> js |> Seq.map (fun j -> cs[i], cs[j]))
