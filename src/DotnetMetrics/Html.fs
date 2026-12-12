@@ -168,6 +168,18 @@ let private duplicatesSection (r: AnalysisResult) top =
                           [ for d in List.truncate top r.Duplicates -> [ El ("td", [ "data-value", string d.Distance ], [ t (Report.fixed2 d.Distance) ]); placeCell d.A; placeCell d.B ] ]
                       moreLine top r.Duplicates.Length ]) ]
 
+let private abstractionsSection (r: AnalysisResult) top =
+    section "abstractions" "Abstraction opportunities"
+        [ el "p" [ t (Report.abstractionsIntro r.Thresholds) ]
+          (match r.Abstractions with
+           | None -> el "p" [ t "Not looked for ("; codeOf "--no-abstractions"; t ")." ]
+           | Some [] -> em "none"
+           | Some found ->
+               Many [ table sortable [ "Saves"; "Uses"; "Params"; "Pattern"; "Where" ]
+                          [ for a in List.truncate top found ->
+                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; el "td" [ t (Report.sitesText a.Sites) ] ] ]
+                      moreLine top found.Length ]) ]
+
 let private clonesSection (r: AnalysisResult) top =
     let isTest = Report.isTestPlace r
     let members (f: CloneFamily) =
@@ -291,6 +303,7 @@ let render (r: AnalysisResult) top =
                     unusualFilesSection r
                     duplicatesSection r top
                     clonesSection r top
+                    abstractionsSection r top
                     testsSection r top
                     cleanupSection r.Cleanup
                     lintsSection r.Lints

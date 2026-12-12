@@ -105,7 +105,7 @@ let analyzeSourceWith (marks: Set<string>) (path: string) (source: string) : Fil
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes path source
 
-let summarize (files: FileMetrics list) unreadable duplicates clones families (tests: TestInventory) lints : Summary =
+let summarize (files: FileMetrics list) unreadable duplicates abstractions clones families (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Test)
     { Files = files.Length
@@ -122,6 +122,7 @@ let summarize (files: FileMetrics list) unreadable duplicates clones families (t
       AvgEntropy = code |> List.map _.Entropy |> average
       AvgRedundancy = code |> List.choose _.Redundancy |> average
       Duplicates = duplicates
+      Abstractions = abstractions
       Clones = clones
       CloneFamilies = families
       Tests = tests.Cases.Length
@@ -164,6 +165,8 @@ type Options =
       ApiPaths: string list
       /// Take test code into near-duplicate and clone detection.
       DuplicatesInTests: bool
+      /// Look for abstraction opportunities.
+      Abstractions: bool
       Thresholds: Limits
       Linters: Map<string, string>
       Changes: Map<string, int> option
@@ -185,6 +188,7 @@ let defaultOptions =
       ApiNamespaces = []
       ApiPaths = []
       DuplicatesInTests = false
+      Abstractions = true
       Thresholds = Map.empty
       Linters = Map.empty
       Changes = None
@@ -367,6 +371,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let candidates = copyCandidates opts.DuplicatesInTests files
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
+    let abstractions = if opts.Abstractions then Some [] else None
     let similar = Thresholds.get limits "similar-tests"
     let tests =
         { Cases = cases
@@ -376,7 +381,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length clones.Length families.Length tests lints.Length
+      Summary = summarize files errors.Length duplicates.Length (abstractions |> Option.map List.length) clones.Length families.Length tests lints.Length
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
@@ -384,6 +389,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       UnusualFiles =
         Entropy.unusualFiles (files |> List.filter (fun f -> not f.Test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
       Duplicates = duplicates
+      Abstractions = abstractions
       Clones = clones
       CloneFamilies = families
       DuplicatesInTests = opts.DuplicatesInTests

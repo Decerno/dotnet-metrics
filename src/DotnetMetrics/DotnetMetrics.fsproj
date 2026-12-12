@@ -31,6 +31,7 @@
     <Compile Include="Fnv.fs" />
     <Compile Include="MinHash.fs" />
     <Compile Include="Compression.fs" />
+    <Compile Include="Abstractions.fs" />
     <Compile Include="Clones.fs" />
     <Compile Include="TestSimilarity.fs" />
     <Compile Include="Paths.fs" />

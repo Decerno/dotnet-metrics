@@ -20,6 +20,7 @@ let defaults: Limits =
           Map [ "max-distance", Compression.maxDistance
                 "min-tokens", float Compression.minTokens
                 "min-tokens-fsharp", float Compression.minTokensFSharp ]
+          "abstractions", Map [ "min-size", float Abstractions.minSize; "max-arity", float Abstractions.maxArity ]
           "clones",
           Map [ "window-tokens", float Clones.window
                 "min-density", Clones.minDensity
@@ -56,6 +57,7 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
         Map [ "max-distance", (share, "between 0 and 1")
               "min-tokens", (whole, "a whole number")
               "min-tokens-fsharp", (whole, "a whole number") ]
+        "abstractions", Map [ "min-size", (whole, "a whole number"); "max-arity", (whole, "a whole number") ]
         "clones",
         Map [ "window-tokens", ((fun x -> whole x && x >= 2.0), "a whole number of at least 2")
               "min-density", (share, "between 0 and 1"); "min-shared-windows", (positiveWhole, "a whole number above 0")

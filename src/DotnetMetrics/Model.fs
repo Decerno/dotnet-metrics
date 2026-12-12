@@ -255,6 +255,19 @@ type Place =
 
 type Duplicate = { Distance: float; A: Place; B: Place }
 
+/// A code shape that recurs across definitions, with ?a, ?b and so on where its
+/// uses differ: one method with Arity parameters could replace every use.
+type Abstraction =
+    { Pattern: string
+      /// Syntax nodes in the pattern, holes included.
+      Size: int
+      Arity: int
+      Uses: int
+      /// About how many syntax nodes extracting it removes.
+      Saving: int
+      /// The definitions it is used in.
+      Sites: Place list }
+
 /// Source lines FromLine..ToLine, both included.
 type LineRange = { FromLine: int; ToLine: int }
 
@@ -368,6 +381,8 @@ type Summary =
       AvgEntropy: float option
       AvgRedundancy: float option
       Duplicates: int
+      /// None when they were not looked for.
+      Abstractions: int option
       Clones: int
       CloneFamilies: int
       Tests: int
@@ -394,6 +409,8 @@ type AnalysisResult =
       UnusualChanges: (int * Commit list) option
       UnusualFiles: UnusualFile list
       Duplicates: Duplicate list
+      /// Most saving first; None when they were not looked for.
+      Abstractions: Abstraction list option
       Clones: Clone list
       /// Most copied lines first.
       CloneFamilies: CloneFamily list
