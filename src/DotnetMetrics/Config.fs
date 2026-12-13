@@ -51,10 +51,7 @@ let private oldIncludeTests = "duplicatesInTests"
 
 let private knownKeys = set [ "exclude"; "testPaths"; "apiNamespaces"; "apiPaths"; "thresholds"; "linters"; "assertionPatterns"; "extraTestAttributes"; "trxFolder"; "includeTests"; oldIncludeTests ]
 
-let private property (root: JsonElement) key =
-    match root.TryGetProperty (key: string) with
-    | true, v -> Some v
-    | _ -> None
+let private property (root: JsonElement) (key: string) = Option.ofPair (root.TryGetProperty key)
 
 let private stringItem key (e: JsonElement) : Result<string, string list> =
     if e.ValueKind = JsonValueKind.String then Ok (e.GetString ()) else Error [ $"{key} takes a list of strings" ]

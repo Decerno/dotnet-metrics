@@ -10,6 +10,7 @@
 module DotnetMetrics.Entropy
 
 open System.Text.RegularExpressions
+open FSharpPlus
 
 /// How many changes come before one gets a score.
 let minHistory = 10
@@ -51,8 +52,7 @@ let private fileSurprisal (total: Map<string, int>) nAll v (c: Map<string, int>)
 
 /// Each file's surprisal against the other files; None under minWords.
 let surprisals (counts: Map<string, int> list) =
-    let total =
-        counts |> List.fold (fun acc c -> c |> Map.fold (fun m w k -> Map.change w (fun o -> Some (defaultArg o 0 + k)) m) acc) Map.empty
+    let total = counts |> List.fold (Map.unionWith (+)) Map.empty
     let nAll = total |> Map.values |> Seq.sum
     let v = Map.count total
     counts |> List.map (fileSurprisal total nAll v)
