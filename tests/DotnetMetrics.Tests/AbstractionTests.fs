@@ -285,7 +285,7 @@ let tests =
         test "test code is searched only when copies in it are looked for" {
             let methods = [ for i in 1 .. 3 -> $"M{i}", "Order m", $"m.Status = Compute(m.Lines[{i}], Ready.Now) + Format(\"system\", {i});" ]
             let files = [ "tests/A.cs", cs "A" methods ]
-            let run inTests = Core.analyzeFiles files { Core.defaultOptions with DuplicatesInTests = inTests }
+            let run inTests = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = inTests }
             Check.equal (run false).Abstractions (Some []) "off"
             let r = run true
             Check.isNonEmpty (r.Abstractions |> Option.defaultValue []) "on"
@@ -297,7 +297,7 @@ let tests =
         test "F#: Expecto tests are searched when test code is" {
             let case i = $"        test \"case {i}\" {{\n            match Search.run Map.empty {i} with\n            | [ a ] -> Check.equal a.Name \"n{i}\" \"\"\n            | found -> failtestf \"expected one, found %%A\" (found |> List.map _.Pattern)\n        }}\n"
             let source = "module T\n\nopen Expecto\n\n[<Tests>]\nlet tests =\n    testList \"t\" [\n" + String.concat "" [ for i in 1 .. 3 -> case i ] + "    ]\n"
-            let r = Core.analyzeFiles [ "tests/T.fs", source ] { Core.defaultOptions with DuplicatesInTests = true }
+            let r = Core.analyzeFiles [ "tests/T.fs", source ] { Core.defaultOptions with IncludeTests = true }
             let found = r.Abstractions |> Option.defaultValue [] |> List.map _.Pattern
             Check.isTrue (found |> List.exists (fun p -> p.Contains "failtestf")) $"%A{found}"
         }

@@ -149,11 +149,11 @@ let private unusualSection (r: AnalysisResult) =
 
 let private unusualFilesSection (r: AnalysisResult) =
     section "unusual-files" "Unusual files"
-        [ el "p" [ t (Report.unusualFilesIntro r.Thresholds) ]
+        [ el "p" [ t (Report.unusualFilesIntro r.Thresholds r.IncludeTests) ]
           (if r.UnusualFiles.IsEmpty then em "none"
            else
                table sortable [ "File"; "Surprisal (bits a word)"; "z"; "Words" ]
-                   [ for f in r.UnusualFiles -> [ textCell f.Path; numCell (Some f.Surprisal); numCell (Some f.Z); intCell f.Words ] ]) ]
+                   [ for f in r.UnusualFiles -> [ textCell (f.Path + if f.Test then Report.testMark else ""); numCell (Some f.Surprisal); numCell (Some f.Z); intCell f.Words ] ]) ]
 
 /// Where p is, marked when isTest says it is test code.
 let private placeText isTest (p: Place) = t ($" ({p.Path}:{p.Line}-{p.EndLine})" + if isTest p then Report.testMark else "")
@@ -163,7 +163,7 @@ let private placeCell isTest (p: Place) = el "td" [ codeOf p.Name; placeText isT
 let private duplicatesSection (r: AnalysisResult) top =
     let placeCell = placeCell (Report.isTestPlace r)
     section "duplicates" "Near-duplicates"
-        [ el "p" [ t (Report.duplicatesIntro r.Thresholds r.DuplicatesInTests) ]
+        [ el "p" [ t (Report.duplicatesIntro r.Thresholds r.IncludeTests) ]
           (if r.Duplicates.IsEmpty then em "none"
            else
                Many [ table sortable [ "Distance"; "Definition"; "Near-copy" ]
@@ -172,7 +172,7 @@ let private duplicatesSection (r: AnalysisResult) top =
 
 let private abstractionsSection (r: AnalysisResult) top =
     section "abstractions" "Abstraction opportunities"
-        [ el "p" [ t (Report.abstractionsIntro r.Thresholds r.DuplicatesInTests) ]
+        [ el "p" [ t (Report.abstractionsIntro r.Thresholds r.IncludeTests) ]
           (match r.Abstractions with
            | None -> el "p" [ t "Not looked for ("; codeOf Abstractions.SkipFlag; t ")." ]
            | Some [] -> em "none"
@@ -194,7 +194,7 @@ let private clonesSection (r: AnalysisResult) top =
                     if f.Members.Length > shown.Length then
                         yield el "li" [ t $"and {f.Members.Length - shown.Length} more" ] ] ]
     section "clones" "Cloned code"
-        [ el "p" [ t (Report.clonesIntro r.Thresholds r.DuplicatesInTests) ]
+        [ el "p" [ t (Report.clonesIntro r.Thresholds r.IncludeTests) ]
           (if r.CloneFamilies.IsEmpty then em "none"
            else
                Many [ table sortable [ "Copied lines"; "Definitions"; "Pairs"; "Definitions and the lines they share" ]

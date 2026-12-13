@@ -275,7 +275,9 @@ type UnusualFile =
     { Path: string
       Surprisal: float
       Words: int
-      Z: float }
+      Z: float
+      /// Test code, scored against the other test files.
+      Test: bool }
 
 type Place =
     { Path: string
@@ -445,7 +447,7 @@ type AnalysisResult =
       /// Most copied lines first.
       CloneFamilies: CloneFamily list
       /// Whether Duplicates and Clones take in test code.
-      DuplicatesInTests: bool
+      IncludeTests: bool
       Tests: TestInventory
       Cleanup: CleanupCandidates
       Lints: LintFinding list

@@ -68,11 +68,13 @@ let spreadZScores (xs: float option list) =
         let sd = sqrt (present |> List.averageBy (fun x -> (x - mean) ** 2.0))
         xs |> List.map (Option.bind (fun x -> if n >= minHistory && sd > 0.0 then Some ((x - mean) / sd) else None))
 
-let unusualFiles (files: (string * float option * int) list) limit : UnusualFile list =
+/// The files of one group, test code or not, more than limit deviations
+/// above the group's mean surprisal.
+let unusualFiles test (files: (string * float option * int) list) limit : UnusualFile list =
     List.zip files (spreadZScores (files |> List.map (fun (_, s, _) -> s)))
     |> List.choose (fun ((path, s, w), z) ->
         match s, z with
-        | Some s, Some z when z > limit -> Some { Path = path; Surprisal = s; Words = w; Z = z }
+        | Some s, Some z when z > limit -> Some { Path = path; Surprisal = s; Words = w; Z = z; Test = test }
         | _ -> None)
     |> List.sortBy (fun f -> -f.Z)
 

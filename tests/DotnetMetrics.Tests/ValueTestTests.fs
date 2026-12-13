@@ -169,9 +169,9 @@ let tests =
             Check.equal f.Cyclomatic (2 + 2 + 1) "one per test and its decisions, none left at the top"
             Check.equal branches.Locs.Sloc 3 "the test's lines, its helper's aside"
         }
-        test "copied value tests in different files are clones with DuplicatesInTests" {
+        test "copied value tests in different files are clones with IncludeTests" {
             let files = [ "tests/A.fs", copied "A"; "tests/B.fs", copied "B" ]
-            let r = Core.analyzeFiles files { Core.defaultOptions with DuplicatesInTests = true }
+            let r = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true }
             Check.equal (r.Clones |> List.map (fun c -> c.Place.Path, c.Place.Name) |> List.sort)
                 [ "tests/A.fs", "A.tests.totals add up"; "tests/B.fs", "B.tests.totals add up" ] "the tests, not the values"
             Check.isEmpty (Core.analyzeFiles files Core.defaultOptions).Clones "off by default"

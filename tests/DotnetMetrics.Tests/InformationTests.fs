@@ -26,6 +26,21 @@ let tests =
             test "surprisal needs words" {
                 Check.equal (Entropy.surprisals [ Map [ "a", 3 ]; Map [ "b", 3 ] ]) [ None; None ] ""
             }
+            test "test files are scored against test files when copies in them are looked for" {
+                let check = String.replicate 12 "Assert.Equal(order.Total, invoice.Total); "
+                let odd = String.concat " " [ for w in [ "quantum"; "flux"; "capacitor"; "nebula"; "orbit"; "plasma" ] -> String.replicate 10 (w + "Value(); ") ]
+                let files =
+                    [ for i in 1 .. 15 -> $"tests/T{i}.cs", $"class T {{ void Check() {{ {check} }} }}"
+                      yield "tests/Odd.cs", $"class T {{ void Check() {{ {odd} }} }}" ]
+                let run inTests = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = inTests }
+                let off = run false
+                Check.isTrue (off.Files |> List.forall (fun f -> f.Surprisal.IsNone)) "tests aside"
+                Check.isEmpty off.UnusualFiles ""
+                let on = run true
+                Check.isTrue (on.Files |> List.forall (fun f -> f.Surprisal.IsSome)) "each test file scored"
+                Check.equal (on.UnusualFiles |> List.map (fun f -> f.Path, f.Test)) [ "tests/Odd.cs", true ] ""
+                Check.stringContains (Report.render on 10) "| tests/Odd.cs (test) |" "marked"
+            }
         ]
         testList "compression" [
             test "identical code is distance zero or near it" {

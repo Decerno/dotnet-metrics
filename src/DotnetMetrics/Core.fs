@@ -164,8 +164,9 @@ type Options =
       UnreadTestRuns: FileError list
       ApiNamespaces: string list
       ApiPaths: string list
-      /// Take test code into near-duplicate, clone and abstraction search.
-      DuplicatesInTests: bool
+      /// Take test code into near-duplicate, clone and abstraction search, and
+      /// score test files' surprisal against each other.
+      IncludeTests: bool
       /// Look for abstraction opportunities.
       Abstractions: bool
       Thresholds: Limits
@@ -188,7 +189,7 @@ let defaultOptions =
       UnreadTestRuns = []
       ApiNamespaces = []
       ApiPaths = []
-      DuplicatesInTests = false
+      IncludeTests = false
       Abstractions = true
       Thresholds = Map.empty
       Linters = Map.empty
@@ -254,9 +255,14 @@ let private withCoupling edges (files: FileMetrics list) =
             Instability = i
             InstabilityBand = i |> Option.map Coupling.band |> Option.defaultValue "isolated" })
 
-let private withSurprisal (files: FileMetrics list) =
-    let code = files |> List.filter (fun f -> not f.Test)
-    let scores = List.zip (code |> List.map _.Path) (Entropy.surprisals (code |> List.map _.WordCounts)) |> Map.ofList
+/// Each file's surprisal against the other files of its group: production
+/// code against production code and, when inTests, test code against test
+/// code. Test vocabulary would skew production's, and the other way round.
+let private withSurprisal inTests (files: FileMetrics list) =
+    let scored (group: FileMetrics list) =
+        List.zip (group |> List.map _.Path) (Entropy.surprisals (group |> List.map _.WordCounts))
+    let code, tests = files |> List.partition (fun f -> not f.Test)
+    let scores = scored code @ (if inTests then scored tests else []) |> Map.ofList
     files |> List.map (fun f -> { f with Surprisal = Map.tryFind f.Path scores |> Option.flatten })
 
 /// The definitions near-duplicate, clone and abstraction search compare: test code only
@@ -352,11 +358,11 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
             files
             |> List.map (markTest opts)
             // test code is searched for abstractions only when copies in it are looked for
-            |> List.map (if opts.DuplicatesInTests then id else withoutTestTerms)
+            |> List.map (if opts.IncludeTests then id else withoutTestTerms)
             |> withCoupling edges
             |> List.map (fun f -> { f with Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0) })
             |> CallGraph.annotate
-            |> withSurprisal)
+            |> withSurprisal opts.IncludeTests)
     let links = timed "test-links" (fun () -> CallGraph.testLinks files)
     let runs, runErrors =
         opts.TestRuns
@@ -385,7 +391,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
         { UnusedPrivate = Cleanup.unusedPrivate files
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
-    let candidates = copyCandidates opts.DuplicatesInTests files
+    let candidates = copyCandidates opts.IncludeTests files
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
     let abstractions =
@@ -421,12 +427,13 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       Hotspots = Queue.hotspots limits files riskOf
       UnusualChanges = opts.History |> Option.map (fun h -> h.Length, Entropy.unusualChanges h z)
       UnusualFiles =
-        Entropy.unusualFiles (files |> List.filter (fun f -> not f.Test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
+        let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Test = test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
+        unusual false @ (if opts.IncludeTests then unusual true else []) |> List.sortBy (fun f -> -f.Z)
       Duplicates = duplicates
       Abstractions = abstractions
       Clones = clones
       CloneFamilies = families
-      DuplicatesInTests = opts.DuplicatesInTests
+      IncludeTests = opts.IncludeTests
       Tests = tests
       Cleanup = cleanup
       Lints = lints

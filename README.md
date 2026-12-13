@@ -22,7 +22,7 @@ first, and why.
 | Fan-in / fan-out / reach | `Calls`, `CallGraph` | per method: how many refer to it, how many it refers to, how many depend on it at any distance |
 | Hotspot risk | `Hotspot` | how complex a file is and how often it changes |
 | Unusual changes | `Entropy`, `Git` | commits that changed the code's information content far more than usual |
-| Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project |
+| Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
 | Abstraction opportunities | `Abstractions`, the C# and F# adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
@@ -69,7 +69,7 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
 | `--no-abstractions` | | skip the search for abstraction opportunities |
-| `--duplicates-in-tests` | `duplicatesInTests` in the config, else off | look for near-duplicates and clones in test code too; test definitions are marked `(test)`, and `"test": true` in JSON |
+| `--include-tests` | `includeTests` in the config, else off | take test code into near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
 | `--config FILE` | `<dir>/.dotnet-metrics.json` | the config file |
 | `--baseline FILE` | | an earlier `--format json` report; the report then opens with what the queue gained and lost since |
@@ -118,15 +118,15 @@ Comments and trailing commas are allowed:
   "assertionPatterns": ["*Assert.*", "*.Should*", "Check.*"],
   "extraTestAttributes": ["SkippableFact"],
   "trxFolder": "TestResults",
-  "duplicatesInTests": false
+  "includeTests": false
 }
 ```
 
 Every problem in a config is reported at once, and a bad config stops the run.
 The globs and the threshold keys work as in jolt-metrics; `[A-Z]` and `[!A-Z]`
 match one character. Test code is measured but never queued, never called
-unused, and left out of near-duplicate and clone detection unless
-`duplicatesInTests` or `--duplicates-in-tests` takes it in. Test code is every
+unused, and left out of near-duplicates, clones, abstractions and unusual
+files unless `includeTests` or `--include-tests` takes it in. Test code is every
 file under a test project or a test path. A test project is a folder holding a
 `.csproj`, `.fsproj` or `.vbproj` that sets `<IsTestProject>true</IsTestProject>`,
 builds on `MSTest.Sdk`, or references `Microsoft.NET.Test.Sdk`, `xunit`,
@@ -143,10 +143,11 @@ A `testPaths` list replaces these defaults; test projects are found either way.
 The defaults go by folder name only, so they also catch production code in a
 folder that happens to be named like a test: `LoadTest`, `AbTest`, `SpeedTest`
 or `TestHarness` all match. Everything in such a folder counts as test code,
-so it's never queued, never called unused, and left out of near-duplicate and
-clone detection. If a report seems to be missing a folder, check whether its
-name matches. To fix it, list your own test paths, which replace the defaults
-(test projects are still found from their project files):
+so it's never queued, never called unused, and left out of near-duplicates,
+clones, abstractions and unusual files. If a report seems to be missing a
+folder, check whether its name matches. To fix it, list your own test paths,
+which replace the defaults (test projects are still found from their project
+files):
 
 ```json
 { "testPaths": ["test", "tests", "**/*.Tests", "**/*.IntegrationTests"] }

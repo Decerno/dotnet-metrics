@@ -65,16 +65,21 @@ let tests =
             for part in [ "unknown keys: colour"; "exclude takes a list of strings"; "thresholds.cyclomatic.warning should be a number"; "unknown linter nope" ] do
                 Check.stringContains o.Err.Value part ""
         }
-        test "--duplicates-in-tests and duplicatesInTests take test code into copy detection" {
+        test "--include-tests and includeTests take test code in, under their old names too" {
             let json args config =
                 use tree = new TempTree ((".dotnet-metrics.json", config) :: project)
                 use doc = JsonDocument.Parse (run ([ tree.Root; "--no-git"; "--format"; "json" ] @ args)).Out.Value
                 doc.RootElement.GetProperty("duplicates_in_tests").GetBoolean ()
+            let error config =
+                use tree = new TempTree ((".dotnet-metrics.json", config) :: project)
+                (run [ tree.Root; "--no-git" ]).Err.Value
             Check.isFalse (json [] "{}") "off by default"
-            Check.isTrue (json [ "--duplicates-in-tests" ] "{}") "the flag"
-            Check.isTrue (json [] """{ "duplicatesInTests": true }""") "the config"
-            use tree = new TempTree ((".dotnet-metrics.json", """{ "duplicatesInTests": "yes" }""") :: project)
-            Check.stringContains (run [ tree.Root; "--no-git" ]).Err.Value "duplicatesInTests takes true or false" ""
+            Check.isTrue (json [ "--include-tests" ] "{}") "the flag"
+            Check.isTrue (json [ "--duplicates-in-tests" ] "{}") "the old flag"
+            Check.isTrue (json [] """{ "includeTests": true }""") "the config"
+            Check.isTrue (json [] """{ "duplicatesInTests": true }""") "the old config key"
+            Check.stringContains (error """{ "includeTests": "yes" }""") "includeTests takes true or false" ""
+            Check.stringContains (error """{ "includeTests": true, "duplicatesInTests": false }""") "includeTests and duplicatesInTests, its old name, are both set" ""
         }
         test "the config's thresholds and excludes apply" {
             let config = """{ "exclude": ["src/B.fs"], "thresholds": { "cyclomatic": { "warning": 1 } } }"""

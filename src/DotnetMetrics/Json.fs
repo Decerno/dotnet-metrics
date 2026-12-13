@@ -219,8 +219,8 @@ let private report (r: AnalysisResult) =
                      "changes",
                      arr (cs |> Seq.map (fun c ->
                          obj [ "commit", str c.Sha; "date", str c.Date; "subject", str c.Subject; "delta", num c.Delta; "z", optNum c.Z; "files", arr (c.Files |> Seq.map str) ])) ])
-          "unusual_files", arr (r.UnusualFiles |> Seq.map (fun f -> obj [ "path", str f.Path; "surprisal", num f.Surprisal; "z", num f.Z; "words", int' f.Words ]))
-          "duplicates_in_tests", bool' r.DuplicatesInTests
+          "unusual_files", arr (r.UnusualFiles |> Seq.map (fun f -> obj [ "path", str f.Path; "surprisal", num f.Surprisal; "z", num f.Z; "words", int' f.Words; "test", bool' f.Test ]))
+          "duplicates_in_tests", bool' r.IncludeTests
           "duplicates",
           (let span = copySpan (Report.isTestPlace r)
            arr (r.Duplicates |> Seq.map (fun d -> obj [ "distance", num d.Distance; "a", span d.A; "b", span d.B ])))

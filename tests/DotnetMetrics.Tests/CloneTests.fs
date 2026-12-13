@@ -411,9 +411,9 @@ let f x =
                 let r = Core.analyzeFiles [ "tests/A.cs", csClass "A" "Customers"; "tests/B.cs", csClass "B" "Orders" ] Core.defaultOptions
                 Check.isEmpty r.Clones ""
             }
-            test "DuplicatesInTests compares test code and marks it" {
+            test "IncludeTests compares test code and marks it" {
                 let files = [ "tests/A.cs", csClass "A" "Customers"; "tests/B.cs", csClass "B" "Orders"; "C.cs", csClass "C" "Invoices" ]
-                let r = Core.analyzeFiles files { Core.defaultOptions with DuplicatesInTests = true }
+                let r = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true }
                 Check.equal (r.Clones |> List.map _.Place.Path |> List.sort) [ "C.cs"; "tests/A.cs"; "tests/B.cs" ] "test code is compared"
                 Check.isNonEmpty r.Duplicates "and near-duplicates"
                 let md = Report.render r 10

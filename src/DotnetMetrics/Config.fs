@@ -9,7 +9,7 @@
 ///     "assertionPatterns": ["*Assert.*", "*.Should*", "Check.*"],
 ///     "extraTestAttributes": ["SkippableFact"],
 ///     "trxFolder": "TestResults",
-///     "duplicatesInTests": true }
+///     "includeTests": true }
 ///
 /// Every problem is reported at once, not just the first.
 module DotnetMetrics.Config
@@ -29,8 +29,8 @@ type Config =
       ExtraTestAttributes: string list
       /// Where test run results (.trx) are, relative to the analyzed directory.
       TrxFolder: string option
-      /// Take test code into near-duplicate and clone detection.
-      DuplicatesInTests: bool }
+      /// Take test code into near-duplicates, clones, abstractions and unusual files.
+      IncludeTests: bool }
 
 let fileName = ".dotnet-metrics.json"
 
@@ -44,9 +44,12 @@ let empty =
       AssertionPatterns = None
       ExtraTestAttributes = []
       TrxFolder = None
-      DuplicatesInTests = false }
+      IncludeTests = false }
 
-let private knownKeys = set [ "exclude"; "testPaths"; "apiNamespaces"; "apiPaths"; "thresholds"; "linters"; "assertionPatterns"; "extraTestAttributes"; "trxFolder"; "duplicatesInTests" ]
+/// includeTests' old name, still read.
+let private oldIncludeTests = "duplicatesInTests"
+
+let private knownKeys = set [ "exclude"; "testPaths"; "apiNamespaces"; "apiPaths"; "thresholds"; "linters"; "assertionPatterns"; "extraTestAttributes"; "trxFolder"; "includeTests"; oldIncludeTests ]
 
 let private property (root: JsonElement) key =
     match root.TryGetProperty (key: string) with
@@ -75,6 +78,14 @@ let private flag root key : Result<bool option, string list> =
     | None -> Ok None
     | Some v when v.ValueKind = JsonValueKind.True || v.ValueKind = JsonValueKind.False -> Ok (Some (v.GetBoolean ()))
     | Some _ -> Error [ $"{key} takes true or false" ]
+
+/// includeTests, under its name or its old one, not both.
+let private includeTests root : Result<bool option, string list> =
+    match flag root "includeTests", flag root oldIncludeTests with
+    | Ok (Some _), Ok (Some _) -> Error [ $"includeTests and {oldIncludeTests}, its old name, are both set" ]
+    | Ok n, Ok o -> Ok (Option.orElse o n)
+    | Error e, Ok _ | Ok _, Error e -> Error e
+    | Error e1, Error e2 -> Error (e1 @ e2)
 
 let private objectEntries (v: JsonElement) = v.EnumerateObject () |> Seq.map (fun p -> p.Name, p.Value) |> List.ofSeq
 
@@ -134,7 +145,7 @@ let validate (root: JsonElement) : Result<Config, string list> =
             and! assertionPatterns = strings root "assertionPatterns"
             and! extraTestAttributes = strings root "extraTestAttributes"
             and! trxFolder = text root "trxFolder"
-            and! duplicatesInTests = flag root "duplicatesInTests"
+            and! includeTests = includeTests root
             return
                 { Exclude = defaultArg exclude []
                   TestPaths = testPaths
@@ -145,7 +156,7 @@ let validate (root: JsonElement) : Result<Config, string list> =
                   AssertionPatterns = assertionPatterns
                   ExtraTestAttributes = defaultArg extraTestAttributes []
                   TrxFolder = trxFolder
-                  DuplicatesInTests = defaultArg duplicatesInTests false }
+                  IncludeTests = defaultArg includeTests false }
         }
 
 let parse (path: string) : Result<Config, string> =

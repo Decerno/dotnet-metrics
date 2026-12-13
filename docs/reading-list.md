@@ -39,7 +39,7 @@ One section per idea the tool uses, in the order the report presents them. Each 
 
 ## Unusual changes and unusual files
 
-**What the tool does.** `Entropy` treats source as a stream of words and measures the Shannon entropy of their frequencies. A commit whose entropy change is more than 3 standard deviations from the commits before it is unusual. A file whose words are unusually surprising, given the other files, is unusual too.
+**What the tool does.** `Entropy` treats source as a stream of words and measures the Shannon entropy of their frequencies. A commit whose entropy change is more than 3 standard deviations from the commits before it is unusual. A file whose words are unusually surprising, given the other files, is unusual too. Test files are left out, since their vocabulary of assertions and sample data would skew the production code's; with `--include-tests` they are scored against each other, and picked out among themselves.
 
 **Read.** Torres, Baltes, Treude and Wagner [13], Sections 3 and 4. Note how the paper uses the 3-standard-deviation cut: to label a detected change a false positive when its z-score is at most 3, as part of its evaluation. dotnet-metrics uses the same cut as its detector.
 

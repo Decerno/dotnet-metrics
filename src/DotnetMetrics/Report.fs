@@ -146,17 +146,26 @@ let renderUnusual (r: AnalysisResult) =
                   |> lines))
         + "\n"
 
-let unusualFilesIntro (limits: Limits) =
+/// What marks test code among findings.
+let testMark = " (test)"
+
+let unusualFilesIntro (limits: Limits) inTests =
     "Files whose words are unusually surprising for this project: the bits each word takes, on average, given the words of the other files, more than "
     + fmt (Thresholds.get limits "unusual" "z")
-    + $" standard deviations above the files' mean. Often vendored, generated or example code, or a concern that belongs elsewhere. Tests aside, and files under {Entropy.minWords} words."
+    + " standard deviations above the files' mean. Often vendored, generated or example code, or a concern that belongs elsewhere. "
+    + (if inTests then "Test files are scored against test files, marked (test); " else "Tests aside, and ")
+    + $"files under {Entropy.minWords} words aside."
 
 let renderUnusualFiles (r: AnalysisResult) =
-    "## Unusual files\n\n" + unusualFilesIntro r.Thresholds + "\n\n"
+    "## Unusual files\n\n" + unusualFilesIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if r.UnusualFiles.IsEmpty then "_none_\n"
        else
            "| File | Surprisal (bits a word) | z | Words |\n|---|---|---|---|\n"
-           + (r.UnusualFiles |> List.map (fun f -> $"| {cell f.Path} | {fmt f.Surprisal} | {fmt f.Z} | {f.Words} |\n") |> lines))
+           + (r.UnusualFiles
+              |> List.map (fun f ->
+                  let path = f.Path + if f.Test then testMark else ""
+                  $"| {cell path} | {fmt f.Surprisal} | {fmt f.Z} | {f.Words} |\n")
+              |> lines))
     + "\n"
 
 /// What copy detection leaves out: test code unless inTests, and definitions under the given size.
@@ -182,12 +191,10 @@ let isTestPlace (r: AnalysisResult) =
                       if fn.Kind = "test" then yield f.Path, fn.Line, fn.Name ]
     fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Name)
 
-let testMark = " (test)"
-
 let private markedPlace isTest (p: Place) = place p + (if isTest p then testMark else "")
 
 let renderDuplicates (r: AnalysisResult) top =
-    "## Near-duplicates\n\n" + duplicatesIntro r.Thresholds r.DuplicatesInTests + "\n\n"
+    "## Near-duplicates\n\n" + duplicatesIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if r.Duplicates.IsEmpty then "_none_\n"
        else
            "| Distance | Definition | Near-copy |\n|---|---|---|\n"
@@ -214,7 +221,7 @@ let sitesText isTest (sites: Place list) =
     String.concat ", " shown + if sites.Length > sitesShown then $" and {sites.Length - sitesShown} more" else ""
 
 let renderAbstractions (r: AnalysisResult) top =
-    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.DuplicatesInTests + "\n\n"
+    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n"
     + (match r.Abstractions with
        | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
        | Some [] -> "_none_\n"
@@ -261,7 +268,7 @@ let renderClones (r: AnalysisResult) top =
         let more = f.Members.Length - shown.Length
         String.concat "<br>" (shown @ (if more > 0 then [ $"and {more} more" ] else []))
     let families = r.CloneFamilies
-    "## Cloned code\n\n" + clonesIntro r.Thresholds r.DuplicatesInTests + "\n\n"
+    "## Cloned code\n\n" + clonesIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if families.IsEmpty then "_none_\n"
        else
            let count = if families.Length = 1 then "1 family" else $"{families.Length} families"

@@ -24,10 +24,10 @@ Prints the report, or writes it to out.
                     (default 500)
   --no-git          Skip git history: no churn, hotspots or unusual changes
   --no-gitignore    Analyze files git ignores too (they're left out by default)
-  --duplicates-in-tests
-                    Look for near-duplicates, clones and abstractions in
-                    test code too
-                    (default duplicatesInTests in the config, else off)
+  --include-tests   Take test code into near-duplicates, clones, abstractions
+                    and unusual files, test files scored against each other
+                    (default includeTests in the config, else off;
+                    --duplicates-in-tests is its old name)
   --no-abstractions Skip the search for abstraction opportunities
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated
   --config FILE     The config file (default <dir>/.dotnet-metrics.json)
@@ -50,7 +50,7 @@ type Options =
       Commits: int
       Git: bool
       Gitignore: bool
-      DuplicatesInTests: bool
+      IncludeTests: bool
       Abstractions: bool
       Exclude: string list
       ConfigFile: string option
@@ -66,7 +66,7 @@ let private defaults =
       Commits = 500
       Git = true
       Gitignore = true
-      DuplicatesInTests = false
+      IncludeTests = false
       Abstractions = true
       Exclude = []
       ConfigFile = None
@@ -97,7 +97,7 @@ let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> 
     | ("-h" | "--help") :: _ -> Ok { opts with Help = true }
     | "--no-git" :: rest -> parseArgs { opts with Git = false } rest
     | "--no-gitignore" :: rest -> parseArgs { opts with Gitignore = false } rest
-    | "--duplicates-in-tests" :: rest -> parseArgs { opts with DuplicatesInTests = true } rest
+    | ("--include-tests" | "--duplicates-in-tests") :: rest -> parseArgs { opts with IncludeTests = true } rest
     | Abstractions.SkipFlag :: rest -> parseArgs { opts with Abstractions = false } rest
     | "--format" :: rest ->
         value (fun v -> if v = "htm" then None else formatOf v) "--format takes md, json, html or sarif" (fun f -> { opts with Format = Some f }) rest
@@ -150,7 +150,7 @@ let private analyze (dir: string) (config: Config.Config) opts testRuns unread =
             UnreadTestRuns = unread
             ApiNamespaces = config.ApiNamespaces
             ApiPaths = config.ApiPaths
-            DuplicatesInTests = opts.DuplicatesInTests || config.DuplicatesInTests
+            IncludeTests = opts.IncludeTests || config.IncludeTests
             Abstractions = opts.Abstractions
             Thresholds = config.Thresholds
             Linters = config.Linters
