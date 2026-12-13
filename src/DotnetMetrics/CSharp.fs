@@ -512,10 +512,10 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
         | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
         | :? MemberAccessExpressionSyntax as m when m.Expression.IsKind SyntaxKind.ThisExpression && (m.Name :? IdentifierNameSyntax) ->
             let node = b.Add (at.SpanStart, at.Span.Length)
-            b.Finish (node, Terms.label ("IdentifierName " + m.Name.Identifier.ValueText), 0, hole)
+            b.Finish (node, Terms.label (Terms.labelOf (string SyntaxKind.IdentifierName) m.Name.Identifier.ValueText), 0, hole)
             false, false
         | :? IdentifierNameSyntax as i when locals.Contains i.Identifier.ValueText && not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) ->
-            leaf ("local " + i.Identifier.ValueText) i.Identifier (TermFlags.Local ||| hole)
+            leaf (Terms.localText i.Identifier.ValueText) i.Identifier (TermFlags.Local ||| hole)
             false, false
         | _ ->
             let declared = binderToken n
@@ -537,7 +537,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                     let t = c.AsToken ()
                     match declared with
                     | Some d when t = d ->
-                        leaf ("local " + t.ValueText) t (TermFlags.Local ||| TermFlags.Binder)
+                        leaf (Terms.localText t.ValueText) t (TermFlags.Local ||| TermFlags.Binder)
                         count <- count + 1
                     | _ ->
                         if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
@@ -556,7 +556,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             jump, leaks
     let top = b.Add (0, 0)
     for body in bodies do build body body |> ignore
-    b.Finish (top, Terms.label "body", bodies.Length, TermFlags.None)
+    b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
     b.Term
 
 

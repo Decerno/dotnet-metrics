@@ -701,30 +701,57 @@ let private caseOf (o: obj) =
 /// Syntax that says nothing about what code does: where it is, its doc
 /// comments, its debug points and what the compiler infers about arguments.
 let private unsaid =
-    set [ "SynValData"; "SynValInfo"; "SynArgInfo"; "PreXmlDoc"; "SynAttributeList"; "SynAttribute"; "SynAccess" ]
+    [ typeof<SynValData>; typeof<SynValInfo>; typeof<SynArgInfo>; typeof<FSharp.Compiler.Xml.PreXmlDoc>; typeof<SynAttributeList>; typeof<SynAttribute>; typeof<SynAccess> ]
+    |> List.map _.Name
+    |> set
+
+let private triviaNamespace = typeof<FSharp.Compiler.SyntaxTrivia.SynExprLambdaTrivia>.Namespace
+
+/// What the names of debug point types, such as DebugPointAtBinding, start with.
+let private debugPoint = "DebugPoint"
 
 let private silent (t: Type) =
-    t = typeof<range> || t.Namespace = "FSharp.Compiler.SyntaxTrivia" || unsaid.Contains t.Name
+    t = typeof<range> || t.Namespace = triviaNamespace || unsaid.Contains t.Name
     || (not (isNull t.DeclaringType) && unsaid.Contains t.DeclaringType.Name)
-    || t.Name.StartsWith "DebugPoint" || (not (isNull t.DeclaringType) && t.DeclaringType.Name.StartsWith "DebugPoint")
+    || t.Name.StartsWith debugPoint || (not (isNull t.DeclaringType) && t.DeclaringType.Name.StartsWith debugPoint)
 
 let private isSyntax (t: Type) = t.Namespace = syntaxNamespace && not (silent t)
 
 /// Fields where a parameter can't stand in for the expression: what is
 /// called, and what is assigned to.
 let private nameOnly =
-    set [ "App", "funcExpr"; "TypeApp", "expr"; "Set", "targetExpr"; "DotIndexedSet", "objectExpr"; "NamedIndexedPropertySet", "longDotId" ]
+    set [ nameof SynExpr.App, "funcExpr"
+          nameof SynExpr.TypeApp, "expr"
+          nameof SynExpr.Set, "targetExpr"
+          nameof SynExpr.DotIndexedSet, "objectExpr"
+          nameof SynExpr.NamedIndexedPropertySet, "longDotId" ]
+
+/// What the constructs below belong to: a computation expression, or a list or array comprehension.
+let private ceScopes = set [ nameof SynExpr.ComputationExpr; nameof SynExpr.ArrayOrListComputed ]
 
 /// Constructs that only make sense inside their computation expression.
-/// What those constructs belong to: a computation expression, or a list or array comprehension.
-let private ceScopes = set [ "ComputationExpr"; "ArrayOrListComputed" ]
+let private ceOnly =
+    set [ nameof SynExpr.YieldOrReturn
+          nameof SynExpr.YieldOrReturnFrom
+          nameof SynExpr.MatchBang
+          nameof SynExpr.DoBang
+          nameof SynExpr.WhileBang ]
 
-let private ceOnly = set [ "YieldOrReturn"; "YieldOrReturnFrom"; "LetOrUseBang"; "MatchBang"; "DoBang"; "WhileBang"; "AndBang" ]
+/// Is o a let! or use!, its and!s with it? The syntax tree has them as a LetOrUse.
+let private isBang (o: obj) =
+    match o with
+    | :? SynExpr as e ->
+        match e with
+        | SynExpr.LetOrUse (isBang = true) -> true
+        | _ -> false
+    | _ -> false
+
+let private pipeRight = PrettyNaming.CompileOpName "|>"
 
 let private isPipe (op: SynExpr) =
     match op with
     | SynExpr.Ident i
-    | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ i ])) -> i.idText = "op_PipeRight"
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ i ])) -> i.idText = pipeRight
     | _ -> false
 
 let private operatorName (op: SynExpr) =
@@ -778,28 +805,28 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
             match e with
             | SynExpr.Paren (expr = inner) -> buildAt hole e.Range inner
             | SynExpr.Ident ident when locals.Contains ident.idText ->
-                leaf ("local " + ident.idText) e.Range (TermFlags.Local ||| holeFlag)
+                leaf (Terms.localText ident.idText) e.Range (TermFlags.Local ||| holeFlag)
                 false
             | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = [ target ]); expr = value) when locals.Contains target.idText ->
                 // the local written to is no hole: a method pulled out can't assign the caller's
                 let start, length = spanOf e.Range
                 let node = b.Add (start, length)
-                leaf ("local " + target.idText) target.idRange TermFlags.Local
+                leaf (Terms.localText target.idText) target.idRange TermFlags.Local
                 let inCe = build true value
-                b.Finish (node, Terms.label "LocalSet", 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                b.Finish (node, Terms.label (string Terms.MadeUp.LocalSet), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = first :: rest); expr = value) when locals.Contains first.idText && not rest.IsEmpty ->
                 let start, length = spanOf e.Range
                 let node = b.Add (start, length)
-                leaf ("local " + first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
+                leaf (Terms.localText first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
                 let inCe = build true value
-                b.Finish (node, Terms.label ("DotSet " + (rest |> List.map _.idText |> String.concat ".")), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.DotSet (rest |> List.map _.idText |> String.concat ".")), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: rest)) when locals.Contains first.idText && not rest.IsEmpty ->
                 let start, length = spanOf e.Range
                 let node = b.Add (start, length)
-                leaf ("local " + first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
-                b.Finish (node, Terms.label ("DotGet " + (rest |> List.map _.idText |> String.concat ".")), 1, holeFlag ||| (if hole then TermFlags.Root else TermFlags.None))
+                leaf (Terms.localText first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
+                b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.DotGet (rest |> List.map _.idText |> String.concat ".")), 1, holeFlag ||| (if hole then TermFlags.Root else TermFlags.None))
                 false
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = f) when isPipe op ->
                 let start, length = spanOf e.Range
@@ -807,7 +834,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                 let j1 = build false f
                 let j2 = build true x
                 let inCe = j1 || j2
-                b.Finish (node, Terms.label "App", 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                b.Finish (node, Terms.label (nameof SynExpr.App), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = y) ->
                 // an operator and its operands as one node, as C# has them
@@ -816,16 +843,16 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                 let left = build true x
                 let right = build true y
                 let inCe = left || right
-                b.Finish (node, Terms.label ("Infix " + operatorName op), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.Infix (operatorName op)), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | _ -> structural hole (Some e.Range) o
         | :? SynPat as p ->
             match p with
             | SynPat.Named (ident = SynIdent (ident, _)) ->
-                leaf ("local " + ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
+                leaf (Terms.localText ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
                 false
             | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when Char.IsLower ident.idText[0] ->
-                leaf ("local " + ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
+                leaf (Terms.localText ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
                 false
             | SynPat.Paren (pat = inner) -> build false inner
             | _ -> structural false (Some p.Range) o
@@ -840,13 +867,13 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         let info = caseOf o
         let words = Text.StringBuilder (info.Case)
         let mutable count = 0
-        let mutable inCe = ceOnly.Contains info.Case
+        let mutable inCe = ceOnly.Contains info.Case || isBang o
         let rec field (name: string) (v: obj) =
             match v with
             | null -> ()
             | :? Ident as i ->
-                if info.Case = "For" && name = "ident" then
-                    leaf ("local " + i.idText) i.idRange (TermFlags.Local ||| TermFlags.Binder)
+                if info.Case = nameof SynExpr.For && name = "ident" then
+                    leaf (Terms.localText i.idText) i.idRange (TermFlags.Local ||| TermFlags.Binder)
                     count <- count + 1
                 else words.Append(' ').Append (i.idText) |> ignore
             | :? SynLongIdent as l -> words.Append(' ').Append (l.LongIdent |> List.map _.idText |> String.concat ".") |> ignore
@@ -874,7 +901,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                         count <- count + 1
                         if not (ceScopes.Contains info.Case) then inCe <- inCe || c
         match o, info.Case with
-        | (:? SynExpr as e), "Lambda" ->
+        | (:? SynExpr as e), nameof SynExpr.Lambda ->
             match e with
             | SynExpr.Lambda (parsedData = Some (pats, lambdaBody)) ->
                 for p in pats do field "pat" p
@@ -904,7 +931,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     try
         let top = b.Add (0, 0)
         build true body |> ignore
-        b.Finish (top, Terms.label "body", 1, TermFlags.None)
+        b.Finish (top, Terms.label Terms.bodyText, 1, TermFlags.None)
         Some b.Term
     // a term is only for abstraction search: a tree it can't read costs that
     // definition its term, not the file its metrics

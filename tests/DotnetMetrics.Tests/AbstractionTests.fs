@@ -272,6 +272,17 @@ let tests =
                                            $"let {f} (xs: Order list) =\n    [ for x in xs -> x.Name.Trim () ] |> List.filter (fun n -> n.Length > 0) |> String.concat \", \" |> printfn \"%%s\"\n\n" ] ]
             Check.isNonEmpty (search Map.empty files) ""
         }
+        test "F#: a let! stays inside its computation expression" {
+            let files =
+                [ "src/A.fs",
+                  "module A\n\n"
+                  + String.concat "" [ for f, builder in [ "one", "async"; "two", "task"; "three", "backgroundTask" ] ->
+                                           $"let {f} () =\n    {builder} {{\n        let! x = Store.load \"{f}\"\n        Log.write (\"system\", x.Trim (), Ready.Now, Level.High)\n    }}\n\n" ] ]
+            let found = patterns Map.empty files
+            Check.isNonEmpty found ""
+            for p in found do
+                Check.isFalse (p.StartsWith "let!") p
+        }
         test "terms are dropped once searched, and not kept when the search is off" {
             for on in [ true; false ] do
                 let r = Core.analyzeFiles [ "src/A.cs", cs "A" [ "M", "", "Use(1);" ] ] { Core.defaultOptions with Abstractions = on }
