@@ -8,6 +8,8 @@
 /// them off the list.
 module DotnetMetrics.Cleanup
 
+open FSharpPlus
+
 let private candidateKinds = set [ "method"; "function" ]
 
 /// How often f names itself: once where it is declared, plus each time its
@@ -21,8 +23,7 @@ let private mentionsOf (counts: Map<string, int>) name = Map.tryFind name counts
 let private keyed language (counts: Map<string, int>) =
     counts |> Map.fold (fun acc k v -> let key = Syntax.nameKey language k in Map.add key (v + mentionsOf acc key) acc) Map.empty
 
-let private sum (maps: Map<string, int> seq) =
-    maps |> Seq.fold (fun acc m -> m |> Map.fold (fun a k v -> Map.add k (v + mentionsOf a k) a) acc) Map.empty
+let private sum (maps: Map<string, int> seq) = maps |> Seq.fold (Map.unionWith (+)) Map.empty
 
 let private candidates (file: FileMetrics) isPrivate =
     if file.Test then []
