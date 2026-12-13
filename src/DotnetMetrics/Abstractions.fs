@@ -12,9 +12,10 @@
 /// differing subtrees always the same variable. A variable may stand only
 /// where a parameter could; a local is never kept concrete, and a local the
 /// pattern declares stays a local of the new method. Pairs are only made
-/// inside a bucket of classes of one kind and head, sorted by a sketch of
-/// their shape, each with its next few neighbours (Hernández and Stolfo's
-/// sorted neighbourhood, SIGMOD 1995). Patterns are matched back over the
+/// inside a bucket of classes that agree wherever no variable may stand, the
+/// only ones that can anti-unify, sorted by a sketch of their shape, each
+/// with its next few neighbours (Hernández and Stolfo's sorted neighbourhood,
+/// SIGMOD 1995). Patterns are matched back over the
 /// classes, scored as Stitch does, and taken greedily, each spending the code
 /// it covers.
 ///
@@ -30,7 +31,6 @@ module DotnetMetrics.Abstractions
 open System
 open System.Collections.Generic
 open System.Text.RegularExpressions
-open Microsoft.CodeAnalysis.CSharp
 
 /// The fewest syntax nodes a pattern can have.
 let minSize = 8
@@ -341,68 +341,58 @@ let private shaped (g: Graph) minSize (struct (p: Pat, needs: Needs)) =
 
 // --- candidates -----------------------------------------------------------
 
+/// Labels by a hash of their text: their ids depend on the order files were
+/// read in, and what is built from them must not.
+let private labelHashes () =
+    let stable = Dictionary<int, int64> ()
+    fun l ->
+        match stable.TryGetValue l with
+        | true, h -> h
+        | _ ->
+            let h = Fnv.text Fnv.offset (Terms.labelText l)
+            stable[l] <- h
+            h
+
 /// A class's shape to depth d, locals blanked and what lies deeper cut off,
 /// for sorting copies together.
-/// Labels go in by a hash of their text: their ids depend on the order files
-/// were read in, and the sort must not.
-let rec private sketch (g: Graph) (stable: Dictionary<int, int64>) (out: Text.StringBuilder) c d =
+let rec private sketch (g: Graph) (labelHash: int -> int64) (out: Text.StringBuilder) c d =
     if isLocal g c then out.Append '_' |> ignore
     elif d = 0 then out.Append '.' |> ignore
     else
-        let l = g.Label[c]
-        let h =
-            match stable.TryGetValue l with
-            | true, h -> h
-            | _ ->
-                let h = Fnv.text Fnv.offset (Terms.labelText l)
-                stable[l] <- h
-                h
-        out.Append(h).Append '(' |> ignore
-        for k in g.Kids[c] do sketch g stable out k (d - 1)
+        out.Append(labelHash g.Label[c]).Append '(' |> ignore
+        for k in g.Kids[c] do sketch g labelHash out k (d - 1)
         out.Append ')' |> ignore
 
-/// Each class's C# syntax kind, read once a label; None for another language's.
-let private syntaxKinds (g: Graph) =
-    let byLabel = Dictionary<int, SyntaxKind> ()
-    fun c ->
-        let l = g.Label[c]
-        match byLabel.TryGetValue l with
-        | true, k -> k
-        | _ ->
-            let k =
-                match Enum.TryParse<SyntaxKind> (Terms.kindOf (Terms.labelText l)) with
-                | true, k -> k
-                | _ -> SyntaxKind.None
-            byLabel[l] <- k
-            k
+/// What stands in a rigid key for a child a variable may take, and for a local.
+type private Unfixed =
+    | Hole = 1L
+    | Local = 2L
 
-/// The label of the name a C# call goes by: the name itself, or a member access's member.
-let private nameLabel (g: Graph) syntaxKind c =
-    match syntaxKind c with
-    | SyntaxKind.IdentifierName
-    | SyntaxKind.GenericName -> Some g.Label[c]
-    | SyntaxKind.SimpleMemberAccessExpression when g.Kids[c].Length = 2 -> Some g.Label[g.Kids[c][1]]
-    | _ -> None
-
-/// A bucket key's head where a class calls or creates nothing.
-let private noHead = -1
-
-/// What a class is bucketed by: its label, how many children, and what it calls or creates.
-let private bucketKey (g: Graph) syntaxKind c =
-    let head =
-        if g.Kids[c].Length = 0 then noHead
-        else
-            match syntaxKind c with
-            | SyntaxKind.InvocationExpression -> nameLabel g syntaxKind (g.Kids[c][0]) |> Option.defaultValue noHead
-            | SyntaxKind.ObjectCreationExpression -> g.Kids[c][0]
-            | _ -> noHead
-    struct (g.Label[c], g.Kids[c].Length, head)
+/// Each class's rigid key: what two classes must share for anti-unification
+/// to pair them. Where no variable may stand, as at what a call calls, a
+/// member's name or a type, it fails unless both are locals or the same
+/// node over children that match again. So the key is the label, the number
+/// of children, and down every child not a hole the same, any local alike.
+/// Classes come after their children, so one pass makes every key.
+let private rigidKeys (g: Graph) labelHash =
+    let keys = Array.zeroCreate g.Label.Length
+    for c in 0 .. g.Label.Length - 1 do
+        let mutable h = Fnv.step (labelHash g.Label[c]) (int64 g.Kids[c].Length)
+        g.Kids[c] |> Array.iteri (fun i k ->
+            let part =
+                if has TermFlags.Hole (g.Slots[c][i]) then int64 Unfixed.Hole
+                elif isLocal g k then int64 Unfixed.Local
+                else keys[k]
+            h <- Fnv.step h part)
+        keys[c] <- h
+    keys
 
 let private candidatePairs (g: Graph) (ids: int array) window =
-    let buckets = Dictionary<struct (int * int * int), List<int>> ()
-    let syntaxKind = syntaxKinds g
+    let labelHash = labelHashes ()
+    let rigid = rigidKeys g labelHash
+    let buckets = Dictionary<int64, List<int>> ()
     for c in ids do
-        let k = bucketKey g syntaxKind c
+        let k = rigid[c]
         match buckets.TryGetValue k with
         | true, l -> l.Add c
         | _ -> buckets[k] <- List<int> [ c ]
@@ -410,14 +400,13 @@ let private candidatePairs (g: Graph) (ids: int array) window =
     for c in ids do
         if g.Roots[c] >= minUses then pairs.Add (struct (c, c))
     let out = Text.StringBuilder ()
-    let stable = Dictionary<int, int64> ()
     for bucket in buckets.Values do
         if bucket.Count > 1 then
             let sorted =
                 bucket.ToArray ()
                 |> Array.map (fun c ->
                     out.Clear () |> ignore
-                    sketch g stable out c sketchDepth
+                    sketch g labelHash out c sketchDepth
                     struct (out.ToString (), c))
                 |> Array.sortWith (fun (struct (s1, c1)) (struct (s2, c2)) -> match String.CompareOrdinal (s1, s2) with 0 -> compare c1 c2 | n -> n)
             for i in 0 .. sorted.Length - 1 do
