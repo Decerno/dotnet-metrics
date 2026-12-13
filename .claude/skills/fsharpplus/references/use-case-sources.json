@@ -4,7 +4,7 @@
   "adaptationVerification": {
     "package": "FSharpPlus 1.9.1",
     "sdk": ".NET SDK 8.0.425",
-    "command": "python3 scripts/verify_fsharpplus_examples.py",
+    "command": "dotnet fsi scripts/verify-skill.fsx fsharpplus",
     "result": "pass"
   },
   "retrieved": "2026-09-12",

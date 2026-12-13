@@ -27,15 +27,18 @@ All examples assume `#r "nuget: FSharpPlus, 1.9.1"` followed by `open FSharpPlus
 | `(>>=)` / `(=<<)` | monadic bind / flipped bind | `(>>=)` | `let _ = (Some 1 >>= (fun x -> Some (x + 1)), (fun x -> Some (x + 1)) =<< Some 1)` |
 | `(<!>)` | functor map | `(<!>)` or `Map` | `let _: int option = ((+) 1) <!> Some 2` |
 | `(<*>)` | applicative apply | `(<*>)` | `let _: int option = Some ((+) 1) <*> Some 2` |
-| `(<.>)` | non-sequential/zip applicative apply | `(<.>)` | `let _: Result<int * int, string list> = tuple2 <!> (Error ["left"] : Result<int, string list>) <.> (Error ["right"] : Result<int, string list>)` |
+| `(<.>)` | zip (non-sequential) applicative apply; on lists it pairs elements, where `<*>` forms the cartesian product | `(<.>)` | `let _: Result<int * int, string list> = tuple2 <!> (Error ["left"] : Result<int, string list>) <.> (Error ["right"] : Result<int, string list>)` |
 | `(>=>)` / `(<=<)` | left-to-right / right-to-left Kleisli composition | `(>=>)` (bind fallback) | `let _ = (((fun x -> Some (x + 1)) >=> (fun x -> Some (x * 2))) 2, ((fun x -> Some (x * 2)) <=< (fun x -> Some (x + 1))) 2)` |
 | `(++)` | generic append | `(+)` / append dispatcher | `let _: string = "a" ++ "b"` |
 | `(\|>>)` | functor map with the source first | `(<!>)` or `Map` | `let _: int list = [1; 2] \|>> ((+) 1)` |
-| `(<*)` / `(*>)` | sequence two applicatives, keep the left / right value | `(<*>)` and `Map` | `let _ = (Some 1 <* Some "ignored", Some 1 *> Some "kept")` |
+| `(<*)` / `(*>)` | sequence two applicatives, keep the left / right value; the angle bracket points at the side kept | `(<*>)` and `Map` | `let _ = (Some 1 <* Some "ignored", Some 1 *> Some "kept")` |
+| `(<.)` / `(.>)` | zip versions of `<*` / `*>`, keep the left / right value | `(<.>)` and `Map` | `let _ = (Some 1 <. Some "ignored", Some 1 .> Some "kept")` |
 | `curryN` / `uncurryN` | `('T1 * ... * 'Tn -> 'R) -> 'T1 -> ... -> 'Tn -> 'R`; the inverse | none | `let _: int * int = (curryN (fun (a, b, c) -> a + b + c) 1 2 3, uncurryN (fun a b c -> a + b + c) (1, 2, 3))` |
 | `tryParse` / `parse` | `string -> 'T option`; `string -> 'T` (throws on bad input) | `TryParse` / `Parse` on the target type; built in for numeric types, `string`, `DateTime`, `DateTimeOffset`; `parse` also for enums | `let _: int option * float = (tryParse "42", parse "1.5")` |
 
-For `Result`, generic `map2` and `(<.>)` accumulate appendable errors. Ordinary `lift2`, `(<*>)`, `applicative`, and qualified `Result.map2` keep the first error. See the [compiled comparison and pinned sources](idioms-and-antipatterns.md#independent-result-validation). Non-sequential behavior is type-dependent: on lists these operations zip rather than form a cartesian product; it does not imply parallel execution.
+Lens operators (`^.`, `^?`, `^..`, `.->`, `%->`) need `open FSharpPlus.Lens`; see [lens composition and operators](state-and-optics.md#composition-and-operators).
+
+On `Result`, the zip operations accumulate errors and the ordinary ones keep the first; see [operations that accumulate](validation-and-custom-types.md#operations-that-accumulate). Zip behaviour is type-dependent and does not imply parallel execution.
 
 `tryParse` and `parse` pick the target type from the annotation and use `InvariantCulture`. Other types work through their own .NET `TryParse` or `Parse`, such as `Guid`; `tryParse` on an enum also returns `Some` in 1.9.1. For numbers they differ: `tryParse` uses `NumberStyles.Any`, so it accepts `"1,000"`, `"12.0"` and `"1e3"` as an `int`, while `parse` uses the type's default style and throws on `"1,000"`. Use `System.Int32.TryParse` when such input must be rejected. Name a concrete parser once (`let tryParseInt: string -> int option = tryParse`) and compose it: `tryParse >> Option.toResultWith "bad number"` gives a `Result`.
 
@@ -49,6 +52,24 @@ let strict: int option =
     try Some (parse "1,000") with :? System.ArgumentException | :? System.FormatException -> None
 printfn "tryParse=%A;parse=%A" parsed strict
 // expect: tryParse=[Some 42; Some 1000; Some 12; Some 1000; None];parse=None
+```
+
+## Memoization
+
+`memoizeN` caches a let-bound function of any number of curried arguments. Annotate the parameters and the memoized binding.
+
+```fsharp
+#r "nuget: FSharpPlus, 1.9.1"
+open FSharpPlus
+
+let mutable calls = 0
+let area (width: int) (height: int) : int =
+    calls <- calls + 1
+    width * height
+let cachedArea: int -> int -> int = memoizeN area
+let results: int list = [cachedArea 2 3; cachedArea 2 3; cachedArea 4 5]
+printfn "results=%A;calls=%d" results calls
+// expect: results=[6; 6; 20];calls=2
 ```
 
 ## Collections and conversions
@@ -109,7 +130,7 @@ Inside a `ReaderT` or `StateT` `monad` block, a bare `let! x = ask` or `let! x =
 
 ## Names that do not exist
 
-These public generic names are absent from the 1.9.1 `FSharpPlus.Operators` API:
+These names are absent from the 1.9.1 API, or mean something else in F#:
 
 | Invented name | Use instead |
 |---|---|
@@ -117,6 +138,13 @@ These public generic names are absent from the 1.9.1 `FSharpPlus.Operators` API:
 | `pure` | `result` for monads and sequential applicatives; `pur` for zip applicatives (`zapp`, `(<.>)`). Both are public and they differ: on `list`, `result 1` is `[1]`, while `pur 1` is a cyclic infinite list, so `List.length`, `List.toArray`, or any full traversal of it never terminates. Only zip it against a finite list. |
 | `forM` | `traverse` with arguments in F#+ order |
 | `mapM` | `traverse`; the only `mapM` in 1.9.1 is the module function `SeqT.mapM` |
+| `liftA` | `map`; `lift2` or `lift3` for more arguments |
+| `sequence_`, `traverse_` | `sequence` or `traverse`, then `map ignore`, which keeps the outer effect |
+| `memoize` | `memoizeN`, the only memoize function |
+| `asyncResult`, `taskResult` builders | `ResultT` from `FSharpPlus.Data`, or explicit `Result` handling inside the underlying effect |
+| `sequenceResult`, `traverseResult`, `bindResult` | generic `sequence`, `traverse`, `>>=` |
+| `<>` as the monoid operator | `++` or `plus`; `<>` is F#'s inequality operator |
+| `\|!>`, `<!\|` | `map (fun _ -> value) source`; these operators are not in 1.9.1 |
 
 ## Obsolete names
 
