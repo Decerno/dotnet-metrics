@@ -282,6 +282,28 @@ let tests =
             let found = patterns Map.empty [ "src/A.cs", cs "A" methods ]
             Check.isTrue (found |> List.exists (fun p -> p.StartsWith "if (Level == ?a) { Log.Write(")) (String.concat "\n" found)
         }
+        test "locals are alike wherever no variable may stand" {
+            // each loop names its variable differently, and loops over other calls sort among them
+            let loop i name call = $"foreach (var {name} in Store.Default.Orders{i}) {{ {call}({name}.Id, Format(\"system\", Ready.Now), Kind.Info); }}"
+            let methods =
+                [ for i, name in List.indexed [ "first"; "second"; "third" ] -> $"M{i}", "", loop i name "Log.Write"
+                  for i in 0 .. 29 -> $"N{i}", "", loop (i % 3) "x" $"Other{i}" ]
+            let found = patterns Map.empty [ "src/A.cs", cs "A" methods ]
+            Check.isTrue (found |> List.exists (fun p -> p.StartsWith "foreach (var ?a in ?b) { Log.Write(")) (String.concat "\n" found)
+        }
+        test "a use whose code can't stand where a variable does is no use" {
+            // a block body is no value: a pattern whose lambda body is a variable can't take one
+            let call i body = $"E{i}", "", $"Run(Store.Default.Orders.Where(x => {body}), Format(\"system\", Ready.Now), Kind.Info);"
+            let methods =
+                [ call 0 "Ready.Now"; call 1 "Ready.Later"; call 2 "Ready.Never"
+                  call 3 "{ return Ready.Soon; }"; call 4 "{ return Ready.Late; }" ]
+            let found = search Map.empty [ "src/A.cs", cs "A" methods ] |> List.filter (fun a -> a.Pattern.StartsWith "Run(")
+            let expressions, blocks = [ "A.E0"; "A.E1"; "A.E2" ], [ "A.E3"; "A.E4" ]
+            Check.isTrue (found |> List.exists (fun a -> a.Sites |> List.map _.Name = expressions)) $"%A{found}"
+            for a in found do
+                let sites = a.Sites |> List.map _.Name
+                Check.isTrue (sites |> List.forall (fun s -> List.contains s expressions) || sites |> List.forall (fun s -> List.contains s blocks)) a.Pattern
+        }
         test "F#: a let! stays inside its computation expression" {
             let files =
                 [ "src/A.fs",
