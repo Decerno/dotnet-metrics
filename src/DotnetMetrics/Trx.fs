@@ -5,6 +5,7 @@ module DotnetMetrics.Trx
 open System
 open System.Globalization
 open System.Xml.Linq
+open FSharpPlus
 
 type Result =
     { /// Class name and method name as the run file writes them: NUnit's with
@@ -120,4 +121,4 @@ let history (tests: Set<string>) (runs: Result list list) =
     let byName, byMethod = histories id runs, histories withoutArguments rows
     fun language name ->
         let byEnd = language = "vb"
-        lookup byEnd byName name |> Option.orElse (lookup byEnd byMethod name)
+        lookup byEnd byName name <|> lookup byEnd byMethod name

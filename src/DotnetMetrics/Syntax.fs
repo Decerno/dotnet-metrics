@@ -3,6 +3,7 @@
 module DotnetMetrics.Syntax
 
 open System.Text.RegularExpressions
+open FSharpPlus
 
 type TokenKind =
     | Identifier
@@ -235,10 +236,9 @@ let skipOf language (marks: Set<string>) (own: AttributeUse list) (outer: Attrib
 /// The time limit in milliseconds a test's attributes give as a literal:
 /// Timeout on a test attribute, Timeout(ms) or MaxTime(ms).
 let timeoutOf language (marks: Set<string>) (own: AttributeUse list) =
+    // NumberStyles.None: digits alone, where tryParse would take "1,000" or "1e3"
     let ms (text: string) =
-        match System.Int32.TryParse (text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture) with
-        | true, n -> Some n
-        | _ -> None
+        Option.ofPair (System.Int32.TryParse (text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture))
     own
     |> List.tryPick (fun (name, args) ->
         if isTestAttribute marks language name then setting language "Timeout" args |> Option.bind (fun a -> ms a.Text)
