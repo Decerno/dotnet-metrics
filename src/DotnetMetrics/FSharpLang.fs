@@ -17,6 +17,7 @@ module DotnetMetrics.FSharpLang
 
 open System
 open System.Collections.Concurrent
+open FSharpPlus
 open Microsoft.FSharp.Reflection
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Syntax
@@ -176,7 +177,7 @@ let private isPrivateBinding (SynBinding (accessibility = access; headPat = head
         | SynPat.LongIdent (accessibility = a)
         | SynPat.Named (accessibility = a) -> a
         | _ -> None
-    match Option.orElse patternAccess access with
+    match access <|> patternAccess with
     | Some (SynAccess.Private _) -> true
     | _ -> false
 
@@ -1239,7 +1240,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Lloc = g.Lloc + s.Lloc - 1
                           Tokens = g.Tokens @ s.Tokens
                           BodyTokens = Array.append g.BodyTokens s.BodyTokens
-                          Term = Option.map2 Terms.merge g.Term s.Term |> Option.orElse g.Term |> Option.orElse s.Term
+                          Term = Terms.merge <!> g.Term <*> s.Term <|> g.Term <|> s.Term
                           References = g.References @ s.References } ]
                 | units -> units
                 |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine })
