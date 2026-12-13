@@ -117,8 +117,7 @@ let private badUsage message = { Exit = 2; Out = None; Err = Some (message + "\n
 
 /// The format asked for, else the one out's extension names, else Markdown.
 let outputFormat (format: Format option) (out: string option) =
-    format
-    |> Option.orElse (out |> Option.bind (fun o -> formatOf (Path.GetExtension(o).TrimStart('.').ToLowerInvariant ())))
+    format <|> (out >>= fun o -> formatOf (Path.GetExtension(o).TrimStart('.').ToLowerInvariant ()))
     |> Option.defaultValue Markdown
 
 let private render result opts out =
