@@ -27,8 +27,42 @@ module Check =
 let unitNamed name (file: FileMetrics) =
     file.Functions |> List.find (fun f -> f.SimpleName = name)
 
+/// The rules a file's lints break, in the order found.
+let ruleNames (file: FileMetrics) = file.Lints |> List.map _.Rule
+
+/// Limits with one threshold of one rule set.
+let limit rule key (value: float) : Limits = Map [ rule, Map [ key, value ] ]
+
+/// The files analyzed with the given test run files, path and text.
+let withRuns files runs = Core.analyzeFiles files { Core.defaultOptions with TestRuns = runs }
+
 let csharp (source: string) = Core.analyzeSource "Sample.cs" source
 let fsharp (source: string) = Core.analyzeSource "Sample.fs" source
+
+/// One test's result as `dotnet test --logger trx` writes it.
+type TrxResult =
+    { Class: string
+      /// TestMethod/@name.
+      Method: string
+      /// UnitTest/@name, written only where given.
+      Name: string option
+      Outcome: string
+      Duration: string
+      Start: string }
+
+/// A run file of results.
+let runFile (results: TrxResult list) =
+    let tests =
+        results
+        |> List.mapi (fun i r ->
+            let name = r.Name |> Option.map (fun n -> $"name=\"{n}\" ") |> Option.defaultValue ""
+            $"<UnitTest {name}id=\"{i}\"><TestMethod className=\"{r.Class}\" name=\"{r.Method}\" /></UnitTest>")
+        |> String.concat ""
+    let rows =
+        results
+        |> List.mapi (fun i r -> $"<UnitTestResult testId=\"{i}\" outcome=\"{r.Outcome}\" duration=\"{r.Duration}\" startTime=\"{r.Start}\" />")
+        |> String.concat ""
+    $"<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><TestDefinitions>{tests}</TestDefinitions><Results>{rows}</Results></TestRun>"
 
 /// A temporary directory with the given files, removed when disposed.
 /// AllowNullLiteral because Fuchu's test builder null-checks what `use` binds.

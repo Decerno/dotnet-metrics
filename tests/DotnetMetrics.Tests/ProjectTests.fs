@@ -97,7 +97,7 @@ let tests =
             Check.contains (r.Lints |> List.map _.Rule) "redundant-ignore" "a marker that covers nothing"
         }
         test "thresholds come from the options" {
-            let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = Map [ "params", Map [ "warning", 0.0 ] ] }
+            let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "params" "warning" 0.0 }
             Check.isNonEmpty r.Queue ""
             Check.equal (Thresholds.get r.Thresholds "params" "warning") 0.0 ""
         }

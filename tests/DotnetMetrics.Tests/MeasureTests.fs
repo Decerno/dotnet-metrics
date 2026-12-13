@@ -143,7 +143,7 @@ let tests =
         ]
         testList "thresholds" [
             test "a project names only what it changes" {
-                let t = Thresholds.withDefaults (Map [ "cyclomatic", Map [ "warning", 8.0 ] ])
+                let t = Thresholds.withDefaults (limit "cyclomatic" "warning" 8.0)
                 Check.equal (Thresholds.get t "cyclomatic" "warning", Thresholds.get t "cyclomatic" "critical") (8.0, 20.0) ""
             }
             test "F#'s near-duplicate minimum follows min-tokens unless set" {
@@ -151,15 +151,15 @@ let tests =
                     let t = Thresholds.withDefaults own
                     Thresholds.get t "duplicates" "min-tokens", Thresholds.get t "duplicates" "min-tokens-fsharp"
                 Check.equal (tokens Map.empty) (40.0, 30.0) "the defaults"
-                Check.equal (tokens (Map [ "duplicates", Map [ "min-tokens", 60.0 ] ])) (60.0, 45.0) "three quarters"
+                Check.equal (tokens (limit "duplicates" "min-tokens" 60.0)) (60.0, 45.0) "three quarters"
                 Check.equal (tokens (Map [ "duplicates", Map [ "min-tokens", 60.0; "min-tokens-fsharp", 50.0 ] ])) (60.0, 50.0) "both set"
-                Check.equal (tokens (Map [ "duplicates", Map [ "min-tokens-fsharp", 20.0 ] ])) (40.0, 20.0) "F# alone"
-                Check.equal (Thresholds.problems (Map [ "duplicates", Map [ "min-tokens-fsharp", -1.0 ] ])) [ "duplicates.min-tokens-fsharp should be a whole number" ] ""
+                Check.equal (tokens (limit "duplicates" "min-tokens-fsharp" 20.0)) (40.0, 20.0) "F# alone"
+                Check.equal (Thresholds.problems (limit "duplicates" "min-tokens-fsharp" -1.0)) [ "duplicates.min-tokens-fsharp should be a whole number" ] ""
             }
             test "problems" {
                 Check.equal (Thresholds.problems (Map [ "cyclomatc", Map [] ])) [ "unknown threshold cyclomatc" ] ""
-                Check.equal (Thresholds.problems (Map [ "cyclomatic", Map [ "warning", 30.0 ] ])) [ "cyclomatic.warning should be at most its critical" ] ""
-                Check.equal (Thresholds.problems (Map [ "hotspot", Map [ "warning", 1.5 ] ])) [ "hotspot.warning should be between 0 and 1" ] ""
+                Check.equal (Thresholds.problems (limit "cyclomatic" "warning" 30.0)) [ "cyclomatic.warning should be at most its critical" ] ""
+                Check.equal (Thresholds.problems (limit "hotspot" "warning" 1.5)) [ "hotspot.warning should be between 0 and 1" ] ""
             }
         ]
     ]

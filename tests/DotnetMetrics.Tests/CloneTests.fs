@@ -29,6 +29,9 @@ let private unitOf language path line (texts: string list) : Clones.Unit =
       Language = language
       Tokens = texts |> List.mapi (fun i text -> token (line + 1 + i) text) |> Array.ofList }
 
+/// A C# unit at line 1 of path.
+let private csUnit path texts = unitOf "cs" path 1 texts
+
 let private detectAt minEntropy minDensity minShared units =
     Clones.detectWith { Window = 4; MinDensity = minDensity; MinSharedWindows = (fun _ -> minShared); MinEntropy = minEntropy } units
 
@@ -289,44 +292,44 @@ let f x =
                     Check.equal (analyze files).Clones.Length 2 (fst files.Head)
             }
             test "languages are indexed apart" {
-                let units = [ unitOf "cs" "a.cs" 1 shared; unitOf "vb" "b.vb" 1 shared ]
+                let units = [ csUnit "a.cs" shared; unitOf "vb" "b.vb" 1 shared ]
                 Check.isEmpty (detect 0.0 1 units) ""
             }
             test "a unit alone, or with too few windows, is no clone" {
-                Check.isEmpty (detect 0.0 1 [ unitOf "cs" "a.cs" 1 shared ]) "alone"
+                Check.isEmpty (detect 0.0 1 [ csUnit "a.cs" shared ]) "alone"
                 let short = List.truncate 5 shared
-                Check.isEmpty (detect 0.0 1 [ unitOf "cs" "a.cs" 1 short; unitOf "cs" "b.cs" 1 short ]) "two windows each"
+                Check.isEmpty (detect 0.0 1 [ csUnit "a.cs" short; csUnit "b.cs" short ]) "two windows each"
             }
             test "a short unit is still a partner of a longer one" {
-                let found = detectAt 0.0 0.0 1 [ unitOf "cs" "a.cs" 1 shared; unitOf "cs" "b.cs" 1 (List.truncate 5 shared) ]
+                let found = detectAt 0.0 0.0 1 [ csUnit "a.cs" shared; csUnit "b.cs" (List.truncate 5 shared) ]
                 Check.equal (found |> List.map (fun c -> c.Place.Path, c.ClonedWindows)) [ "a.cs", 2 ] ""
             }
             test "density is the share of cloned windows, and min-density filters on it" {
-                let units = [ unitOf "cs" "a.cs" 1 (shared @ uniqueTail); unitOf "cs" "b.cs" 1 shared ]
+                let units = [ csUnit "a.cs" (shared @ uniqueTail); csUnit "b.cs" shared ]
                 let found = detect 0.0 1 units
                 Check.equal (found |> List.map (fun c -> c.Place.Path, c.ClonedWindows, c.TotalWindows)) [ "b.cs", 3, 3; "a.cs", 3, 9 ] ""
                 Check.equal (detect 0.5 1 units |> List.map _.Place.Path) [ "b.cs" ] ""
             }
             test "a partner lists the shared lines on both sides" {
-                let units = [ unitOf "cs" "a.cs" 1 (uniqueTail @ shared); unitOf "cs" "b.cs" 20 (shared @ [ for i in 1 .. 6 -> $"other {i}" ]) ]
+                let units = [ csUnit "a.cs" (uniqueTail @ shared); unitOf "cs" "b.cs" 20 (shared @ [ for i in 1 .. 6 -> $"other {i}" ]) ]
                 let a = detect 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs")
                 let p = a.Partners.Head
                 Check.equal (p.OwnLines, p.PartnerLines) ([ range 8 13 ], [ range 21 26 ]) ""
             }
             test "a unit is no partner of one it contains or lies within" {
-                let outer = unitOf "cs" "a.cs" 1 (shared @ uniqueTail)
+                let outer = csUnit "a.cs" (shared @ uniqueTail)
                 let inner = { unitOf "cs" "a.cs" 2 shared with Place = place "a.cs" 2 10 }
                 Check.isEmpty (detect 0.0 1 [ outer; inner ]) ""
             }
             test "min-shared-windows drops partners that share fewer" {
-                let units = [ unitOf "cs" "a.cs" 1 shared; unitOf "cs" "b.cs" 1 shared ]
+                let units = [ csUnit "a.cs" shared; csUnit "b.cs" shared ]
                 Check.equal (detect 0.0 3 units).Length 2 "at 3"
                 Check.isEmpty (detect 0.0 4 units) "at 4"
             }
             test "a window repeated on one side matches only as often as it occurs on the other" {
                 let ticks n = List.replicate n "tick ( ) ;"
-                let a = unitOf "cs" "a.cs" 1 (ticks 9)
-                let b = unitOf "cs" "b.cs" 1 (ticks 5 @ [ "flush ( ) ;"; "stop ( ) ;"; "done ( ) ;" ])
+                let a = csUnit "a.cs" (ticks 9)
+                let b = csUnit "b.cs" (ticks 5 @ [ "flush ( ) ;"; "stop ( ) ;"; "done ( ) ;" ])
                 Check.isEmpty (detectAt 0.0 0.0 3 [ a; b ]) "two shared occurrences are below 3"
                 let found = detectAt 0.0 0.0 2 [ a; b ] |> List.find (fun c -> c.Place.Path = "a.cs")
                 Check.equal (found.Partners |> List.map _.SharedWindows) [ 2 ] "shared"
@@ -337,10 +340,10 @@ let f x =
             test "pairs sharing the same windows form one family; a definition with two copied blocks is in two" {
                 let moved = [ for i in 1 .. 6 -> $"moved{i} ( arg{i} ) ;" ]
                 let units =
-                    [ unitOf "cs" "hub.cs" 1 (shared @ moved)
-                      unitOf "cs" "a.cs" 1 (shared @ uniqueTail)
-                      unitOf "cs" "b.cs" 1 (shared @ [ for i in 1 .. 6 -> $"else {i}" ])
-                      unitOf "cs" "c.cs" 1 (moved @ [ for i in 1 .. 6 -> $"last {i}" ]) ]
+                    [ csUnit "hub.cs" (shared @ moved)
+                      csUnit "a.cs" (shared @ uniqueTail)
+                      csUnit "b.cs" (shared @ [ for i in 1 .. 6 -> $"else {i}" ])
+                      csUnit "c.cs" (moved @ [ for i in 1 .. 6 -> $"last {i}" ]) ]
                 let settings = { Clones.defaults with Window = 4; MinDensity = 0.0; MinSharedWindows = fun _ -> 3 }
                 let clones, families = Clones.analyzeWith settings units
                 Check.equal clones.Length 4 ""
@@ -351,7 +354,7 @@ let f x =
             }
             test "a whole copy stays out of the family of a block it has in common with others" {
                 let body = shared @ [ for i in 1 .. 12 -> $"step{i} ( arg{i} ) ;" ]
-                let units = [ unitOf "cs" "a.cs" 1 body; unitOf "cs" "b.cs" 1 body; unitOf "cs" "x.cs" 1 (shared @ uniqueTail) ]
+                let units = [ csUnit "a.cs" body; csUnit "b.cs" body; csUnit "x.cs" (shared @ uniqueTail) ]
                 let settings = { Clones.defaults with Window = 4; MinDensity = 0.0; MinSharedWindows = fun _ -> 3 }
                 let summary =
                     Clones.analyzeWith settings units
@@ -362,7 +365,7 @@ let f x =
             test "pairs meet at a partner below min-density too" {
                 let body = shared @ [ for i in 1 .. 12 -> $"step{i} ( arg{i} ) ;" ]
                 let long = shared @ [ for i in 1 .. 40 -> $"own{i} ( arg{i} ) ;" ]
-                let units = [ unitOf "cs" "a.cs" 1 body; unitOf "cs" "b.cs" 1 body; unitOf "cs" "x.cs" 1 long ]
+                let units = [ csUnit "a.cs" body; csUnit "b.cs" body; csUnit "x.cs" long ]
                 let settings = { Clones.defaults with Window = 4; MinDensity = 0.2; MinSharedWindows = fun _ -> 3 }
                 let clones, families = Clones.analyzeWith settings units
                 Check.equal (clones |> List.map _.Place.Path |> List.sort) [ "a.cs"; "b.cs" ] "x.cs is below min-density"
@@ -370,7 +373,7 @@ let f x =
                 Check.equal summary [ 36, 1, [ "a.cs"; "b.cs" ]; 18, 2, [ "a.cs"; "b.cs"; "x.cs" ] ] "a.cs ~ x.cs and b.cs ~ x.cs share the same block"
             }
             test "partners come most shared first, and density counts only kept partners" {
-                let units = [ unitOf "cs" "a.cs" 1 (shared @ uniqueTail); unitOf "cs" "b.cs" 1 shared; unitOf "cs" "c.cs" 1 (shared @ uniqueTail) ]
+                let units = [ csUnit "a.cs" (shared @ uniqueTail); csUnit "b.cs" shared; csUnit "c.cs" (shared @ uniqueTail) ]
                 let a = detect 0.0 4 units |> List.find (fun c -> c.Place.Path = "a.cs")
                 Check.equal (a.Partners |> List.map (fun p -> p.Place.Path, p.SharedWindows)) [ "c.cs", 9 ] "b shares only 3"
                 Check.equal a.ClonedWindows 9 ""
@@ -381,12 +384,12 @@ let f x =
                 Check.isTrue (Clones.tokenEntropy (closers |> List.map (token 1)) < Clones.minEntropy) "closers"
             }
             test "min-entropy drops partners that share only repetitive lines" {
-                let units = [ unitOf "cs" "a.cs" 1 closers; unitOf "cs" "b.cs" 1 closers ]
+                let units = [ csUnit "a.cs" closers; csUnit "b.cs" closers ]
                 Check.isEmpty (detect 0.0 1 units) "at the default"
                 Check.equal (detectAt 0.0 0.0 1 units |> List.map _.Place.Path) [ "a.cs"; "b.cs" ] "at 0"
             }
             test "a partner carries the entropy its shared windows were filtered on" {
-                let units = [ unitOf "cs" "a.cs" 1 (shared @ closers); unitOf "cs" "b.cs" 1 shared; unitOf "cs" "c.cs" 1 closers ]
+                let units = [ csUnit "a.cs" (shared @ closers); csUnit "b.cs" shared; csUnit "c.cs" closers ]
                 let partnersAt floor = detectAt floor 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs") |> _.Partners
                 let bits path = partnersAt 0.0 |> List.find (fun p -> p.Place.Path = path) |> _.Entropy
                 let tokensOf lines = lines |> List.map (token 1)
@@ -397,8 +400,8 @@ let f x =
                 Check.equal (partnersAt (bits "c.cs" + 0.001) |> List.map _.Place.Path) [ "b.cs" ] "closers drop just above theirs"
             }
             test "density counts only partners above min-entropy" {
-                let a = unitOf "cs" "a.cs" 1 (shared @ closers)
-                let units = [ a; unitOf "cs" "b.cs" 1 shared; unitOf "cs" "c.cs" 1 closers ]
+                let a = csUnit "a.cs" (shared @ closers)
+                let units = [ a; csUnit "b.cs" shared; csUnit "c.cs" closers ]
                 let found = detect 0.0 1 units
                 Check.equal (found |> List.map (fun c -> c.Place.Path, c.ClonedWindows, c.TotalWindows)) [ "b.cs", 3, 3; "a.cs", 3, 11 ] "c shares only closers"
                 let a = detectAt 0.0 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs")
@@ -490,10 +493,10 @@ let f x =
             Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-density", 1.5; "min-shared-windows", 0.0 ] ]))
                 [ "clones.min-density should be between 0 and 1"; "clones.min-shared-windows should be a whole number above 0" ] ""
             Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "min-density") 0.2 ""
-            Check.equal (Thresholds.problems (Map [ "clones", Map [ "window-tokens", 1.0 ] ])) [ "clones.window-tokens should be a whole number of at least 2" ] ""
-            Check.equal (Thresholds.problems (Map [ "clones", Map [ "window", 4.0 ] ])) [ "unknown threshold clones.window" ] "lines no longer make windows"
-            Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-entropy", -0.5 ] ])) [ "clones.min-entropy should be a number of at least 0" ] ""
-            Check.isEmpty (Thresholds.problems (Map [ "clones", Map [ "min-entropy", 0.0 ] ])) "0 turns it off"
+            Check.equal (Thresholds.problems (limit "clones" "window-tokens" 1.0)) [ "clones.window-tokens should be a whole number of at least 2" ] ""
+            Check.equal (Thresholds.problems (limit "clones" "window" 4.0)) [ "unknown threshold clones.window" ] "lines no longer make windows"
+            Check.equal (Thresholds.problems (limit "clones" "min-entropy" -0.5)) [ "clones.min-entropy should be a number of at least 0" ] ""
+            Check.isEmpty (Thresholds.problems (limit "clones" "min-entropy" 0.0)) "0 turns it off"
             Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "min-entropy") 2.5 ""
             Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "window-tokens") (float Clones.window) ""
         }
@@ -502,10 +505,10 @@ let f x =
                 let t = Thresholds.withDefaults own
                 [ "min-shared-windows"; "min-shared-windows-vb"; "min-shared-windows-fsharp" ] |> List.map (Thresholds.get t "clones")
             Check.equal (floors Map.empty) [ 6.0; 5.0; 3.0 ] "defaults"
-            Check.equal (floors (Map [ "clones", Map [ "min-shared-windows", 12.0 ] ])) [ 12.0; 10.0; 6.0 ] "in the defaults' proportion"
-            Check.equal (floors (Map [ "clones", Map [ "min-shared-windows", 1.0 ] ])) [ 1.0; 1.0; 1.0 ] "never under 1"
+            Check.equal (floors (limit "clones" "min-shared-windows" 12.0)) [ 12.0; 10.0; 6.0 ] "in the defaults' proportion"
+            Check.equal (floors (limit "clones" "min-shared-windows" 1.0)) [ 1.0; 1.0; 1.0 ] "never under 1"
             Check.equal (floors (Map [ "clones", Map [ "min-shared-windows", 12.0; "min-shared-windows-fsharp", 2.0 ] ])) [ 12.0; 10.0; 2.0 ] "F# set"
-            Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-shared-windows-vb", 0.0 ] ])) [ "clones.min-shared-windows-vb should be a whole number above 0" ] ""
+            Check.equal (Thresholds.problems (limit "clones" "min-shared-windows-vb" 0.0)) [ "clones.min-shared-windows-vb should be a whole number above 0" ] ""
             Check.stringContains (Report.clonesIntro (Thresholds.withDefaults Map.empty) false) "sharing at least 6 windows (5 in VB, 3 in F#)" ""
         }
         test "each language's shared-window floor applies to its own definitions" {
@@ -517,14 +520,14 @@ let f x =
         }
         test "the intro names the entropy floor" {
             Check.stringContains (Report.clonesIntro (Thresholds.withDefaults Map.empty) false) "under 2.5 bits a token" ""
-            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults (Map [ "clones", Map [ "min-entropy", 3.0 ] ])) false) "under 3 bits a token" ""
+            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults (limit "clones" "min-entropy" 3.0)) false) "under 3 bits a token" ""
         }
         test "the window comes from the thresholds" {
             let source cls = $"class {cls} {{\n  void M() {{\n    a();\n    b();\n    c();\n    d();\n    e();\n  }}\n}}\n"
             let files = [ "A.cs", source "A"; "B.cs", source "B" ]
-            let at window = { Core.defaultOptions with Thresholds = Map [ "clones", Map [ "window-tokens", window ] ] }
+            let at window = { Core.defaultOptions with Thresholds = limit "clones" "window-tokens" window }
             Check.equal ((Core.analyzeFiles files (at 19.0)).Clones |> List.map _.TotalWindows) [] "20 tokens are too few for windows of 19"
             Check.equal ((Core.analyzeFiles files (at 8.0)).Clones |> List.map _.TotalWindows) [ 13; 13 ] "windows of 8"
-            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults (Map [ "clones", Map [ "window-tokens", 8.0 ] ])) false) "Each run of 8 body tokens" ""
+            Check.stringContains (Report.clonesIntro (Thresholds.withDefaults (limit "clones" "window-tokens" 8.0)) false) "Each run of 8 body tokens" ""
         }
     ]

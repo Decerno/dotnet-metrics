@@ -98,7 +98,7 @@ let tests =
             Check.isFalse (unitNamed "Classify" file).Private "members are Public by default"
         }
         test "lint findings" {
-            let rules = (vb lintSample).Lints |> List.map _.Rule |> List.sort
+            let rules = ruleNames (vb lintSample) |> List.sort
             Check.equal rules [ "async-void"; "count-for-any"; "empty-catch"; "gc-collect"; "rethrow-caught"; "string-concat-in-loop" ] ""
         }
         test "tests and event handlers" {
@@ -111,7 +111,7 @@ let tests =
             Check.equal (file.Ignores |> List.map (fun m -> m.From, m.To, m.Rules)) [ 3, 4, Some (set [ "cyclomatic" ]) ] ""
         }
         test "+= in a loop is string concatenation only when it adds a string" {
-            let rules body = (vb ("Class A\n    Sub F(xs As Integer())\n        Dim n = 0\n        Dim s = \"\"\n        For Each x In xs\n            " + body + "\n        Next\n    End Sub\nEnd Class\n")).Lints |> List.map _.Rule
+            let rules body = ruleNames (vb ("Class A\n    Sub F(xs As Integer())\n        Dim n = 0\n        Dim s = \"\"\n        For Each x In xs\n            " + body + "\n        Next\n    End Sub\nEnd Class\n"))
             Check.isEmpty (rules "n += \"abc\".Length") "an Integer added to"
             Check.isEmpty (rules "n += F(\"abc\")") "a call that takes a string"
             Check.equal (rules "s += \"x\"") [ "string-concat-in-loop" ] ""
@@ -119,12 +119,12 @@ let tests =
             Check.equal (rules "s &= \"x\"") [ "string-concat-in-loop" ] ""
         }
         test "public Functions are checked for doc comments" {
-            let rules = (vb "Class A\n    Public Function F() As Integer\n        Return 1\n    End Function\n    ''' <summary>Documented.</summary>\n    Public Function G() As Integer\n        Return 1\n    End Function\nEnd Class\n").Lints |> List.map _.Rule
+            let rules = ruleNames (vb "Class A\n    Public Function F() As Integer\n        Return 1\n    End Function\n    ''' <summary>Documented.</summary>\n    Public Function G() As Integer\n        Return 1\n    End Function\nEnd Class\n")
             Check.equal rules [ "missing-docstring" ] ""
         }
         test "count-for-any in every spelling of more than none" {
             for cond in [ "xs.Count() > 0"; "0 < xs.Count()"; "xs.Count() >= 1"; "1 <= xs.Count()"; "xs.Count() <> 0"; "0 <> xs.Count()"; "xs.Count() = 0" ] do
-                let rules = (vb ("Class A\n    Function F(xs As Integer()) As Boolean\n        Return " + cond + "\n    End Function\nEnd Class\n")).Lints |> List.map _.Rule
+                let rules = ruleNames (vb ("Class A\n    Function F(xs As Integer()) As Boolean\n        Return " + cond + "\n    End Function\nEnd Class\n"))
                 Check.equal rules [ "count-for-any" ] cond
             for cond in [ "xs.Count() > 1"; "xs.Count() >= 0"; "xs.Count() < 0" ] do
                 Check.isEmpty (vb ("Class A\n    Function F(xs As Integer()) As Boolean\n        Return " + cond + "\n    End Function\nEnd Class\n")).Lints cond
@@ -134,7 +134,7 @@ let tests =
             Check.isTrue (unitNamed "main" file).Pinned "main is Main"
             Check.equal (unitNamed "T" file).Kind "test" "<fact> is <Fact>"
             Check.equal (unitNamed "U" file).Kind "test" "<xunit.factattribute> is <Fact>"
-            Check.equal (file.Lints |> List.map _.Rule |> List.sort) [ "blocking-wait"; "blocking-wait"; "count-for-any" ] ""
+            Check.equal (ruleNames file |> List.sort) [ "blocking-wait"; "blocking-wait"; "count-for-any" ] ""
         }
         test "same shape as other names compresses alike" {
             let a = vb "Class A\n    Function F(x As Integer) As Integer\n        Dim y = x + 1\n        Return y * 2\n    End Function\nEnd Class\n" |> unitNamed "F"
@@ -195,7 +195,7 @@ let tests =
             Check.equal apply.FanIn (Some 1) ""
         }
         test "a new exception thrown in a Catch passes on the caught one" {
-            let rules handler = (vb ("Imports System\nClass A\n    Sub F()\n        Try\n            F()\n        " + handler + "\n        End Try\n    End Sub\nEnd Class\n")).Lints |> List.map _.Rule
+            let rules handler = ruleNames (vb ("Imports System\nClass A\n    Sub F()\n        Try\n            F()\n        " + handler + "\n        End Try\n    End Sub\nEnd Class\n"))
             for handler in
                 [ "Catch ex As Exception\n            Throw New InvalidOperationException(\"x\")"
                   "Catch\n            Throw New InvalidOperationException(\"x\")"

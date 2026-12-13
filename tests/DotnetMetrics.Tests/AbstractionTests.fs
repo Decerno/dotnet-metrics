@@ -33,6 +33,21 @@ let private search (limits: Limits) files =
 
 let private patterns limits files = search limits files |> List.map _.Pattern
 
+/// The one opportunity found; any other count fails the test.
+let private one (found: Abstraction list) =
+    match found with
+    | [ a ] -> a
+    | _ -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+
+/// A C# file of class A's methods.
+let private inCs methods = [ "src/A.cs", cs "A" methods ]
+
+/// An F# file of module A's definitions.
+let private inFs definitions = [ "src/A.fs", "module A\n\n" + String.concat "" definitions ]
+
+let private hasPatternStarting (prefix: string) (found: string list) =
+    Check.isTrue (found |> List.exists (fun p -> p.StartsWith prefix)) (String.concat "\n" found)
+
 [<Tests>]
 let tests =
     testList "abstractions" [
@@ -43,7 +58,7 @@ let tests =
         test "the thresholds default and check their values" {
             Check.equal (Map.find "abstractions" Thresholds.defaults) (Map [ "max-arity", 4.0; "min-size", 8.0 ]) ""
             Check.isEmpty (Thresholds.problems (Map [ "abstractions", Map [ "min-size", 12.0; "max-arity", 3.0 ] ])) ""
-            Check.equal (Thresholds.problems (Map [ "abstractions", Map [ "min-size", 2.5 ] ])) [ "abstractions.min-size should be a whole number" ] ""
+            Check.equal (Thresholds.problems (limit "abstractions" "min-size" 2.5)) [ "abstractions.min-size should be a whole number" ] ""
         }
         test "a shape shared across files is found, tests aside" {
             let files =
@@ -51,25 +66,22 @@ let tests =
                                        "Two", "Customer c, int j", "c.Status = Compute(c.Lines[j], Ready.Now) + Format(\"system\", j);" ]
                   "src/B.cs", cs "B" [ "Three", "Invoice inv, int q", "inv.Status = Compute(inv.Lines[q], Ready.Now) + Format(\"system\", q);" ]
                   "tests/C.cs", cs "C" [ "Four", "Invoice inv, int q", "inv.Status = Compute(inv.Lines[q], Ready.Now) + Format(\"system\", q);" ] ]
-            match search Map.empty files with
-            | [ a ] ->
-                Check.equal a.Pattern "?a.Status = Compute(?a.Lines[?b], Ready.Now) + Format(\"system\", ?b);" "the same pair of locals is one variable"
-                Check.equal (a.Uses, a.Arity) (3, 2) "the copy in tests is left out"
-                Check.equal (a.Sites |> List.map (fun p -> p.Path, p.Name)) [ "src/A.cs", "A.One"; "src/A.cs", "A.Two"; "src/B.cs", "B.Three" ] ""
-                Check.isGreaterThan a.Saving 0 ""
-            | found -> failtestf "expected one, found %A" found
+            let a = one (search Map.empty files)
+            Check.equal a.Pattern "?a.Status = Compute(?a.Lines[?b], Ready.Now) + Format(\"system\", ?b);" "the same pair of locals is one variable"
+            Check.equal (a.Uses, a.Arity) (3, 2) "the copy in tests is left out"
+            Check.equal (a.Sites |> List.map (fun p -> p.Path, p.Name)) [ "src/A.cs", "A.One"; "src/A.cs", "A.Two"; "src/B.cs", "B.Three" ] ""
+            Check.isGreaterThan a.Saving 0 ""
         }
         test "they go by the project's limits" {
             let files =
-                [ "src/A.cs", cs "A" [ for i in 1 .. 3 -> $"M{i}", "Order m", $"m.Status = Compute(m.Lines[{i}], Ready.Now) + Format(\"system\", {i});" ] ]
+                inCs [ for i in 1 .. 3 -> $"M{i}", "Order m", $"m.Status = Compute(m.Lines[{i}], Ready.Now) + Format(\"system\", {i});" ]
             Check.isNonEmpty (search Map.empty files) "by default"
-            Check.isEmpty (search (Map [ "abstractions", Map [ "min-size", 40.0 ] ]) files) "too small"
-            Check.isEmpty (search (Map [ "abstractions", Map [ "max-arity", 1.0 ] ]) files) "too many parameters"
+            Check.isEmpty (search (limit "abstractions" "min-size" 40.0) files) "too small"
+            Check.isEmpty (search (limit "abstractions" "max-arity" 1.0) files) "too many parameters"
         }
         test "a local the pattern declares is not a parameter" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for v, n in [ "x", 1; "y", 2; "z", 3 ] -> $"M{n}", "", $"foreach (var {v} in Store.Default.Orders) {{ {v}.Save(Store.Default, {v}.Id + {n}); }}" ] ]
+                inCs [ for v, n in [ "x", 1; "y", 2; "z", 3 ] -> $"M{n}", "", $"foreach (var {v} in Store.Default.Orders) {{ {v}.Save(Store.Default, {v}.Id + {n}); }}" ]
             match search Map.empty files with
             | top :: _ ->
                 Check.equal top.Pattern "foreach (var ?a in Store.Default.Orders) { ?a.Save(Store.Default, ?a.Id + ?b); }" ""
@@ -78,13 +90,12 @@ let tests =
         }
         test "a parameter never stands for a name, a type or something written to" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ "M1", "Order o", "o.Total = Compute(o.Lines, Rates.Current, Rounding.Bankers).Apply(o);"
-                           "M2", "Order o", "o.Count = Compute(o.Lines, Rates.Current, Rounding.Bankers).Apply(o);"
-                           "M3", "Order o", "o.Weight = Compute(o.Lines, Rates.Current, Rounding.Bankers).Apply(o);"
-                           "M4", "Order o", "Total(o).Change(Compute(o.Lines, Rates.Current, Rounding.Bankers));"
-                           "M5", "Order o", "Count(o).Change(Compute(o.Lines, Rates.Current, Rounding.Bankers));"
-                           "M6", "Order o", "Weight(o).Change(Compute(o.Lines, Rates.Current, Rounding.Bankers));" ] ]
+                inCs [ "M1", "Order o", "o.Total = Compute(o.Lines, Rates.Current, Rounding.Bankers).Apply(o);"
+                       "M2", "Order o", "o.Count = Compute(o.Lines, Rates.Current, Rounding.Bankers).Apply(o);"
+                       "M3", "Order o", "o.Weight = Compute(o.Lines, Rates.Current, Rounding.Bankers).Apply(o);"
+                       "M4", "Order o", "Total(o).Change(Compute(o.Lines, Rates.Current, Rounding.Bankers));"
+                       "M5", "Order o", "Count(o).Change(Compute(o.Lines, Rates.Current, Rounding.Bankers));"
+                       "M6", "Order o", "Weight(o).Change(Compute(o.Lines, Rates.Current, Rounding.Bankers));" ]
             for p in patterns Map.empty files do
                 Check.isFalse (p.Contains "?a.?" || p.Contains ".?" || p.StartsWith "?a =" || p.Contains "?a(") p
         }
@@ -101,10 +112,9 @@ let tests =
         }
         test "a parameter never uses a local the pattern declares" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ "M1", "Order o", "Save(o.Lines.Where(x => x.Total > Limits.Default).Select(x => x.Price).ToList());"
-                           "M2", "Order o", "Save(o.Lines.Where(y => y.Total > Limits.Default).Select(y => y.Weight * 2).ToList());"
-                           "M3", "Order o", "Save(o.Lines.Where(z => z.Total > Limits.Default).Select(z => Tax(z)).ToList());" ] ]
+                inCs [ "M1", "Order o", "Save(o.Lines.Where(x => x.Total > Limits.Default).Select(x => x.Price).ToList());"
+                       "M2", "Order o", "Save(o.Lines.Where(y => y.Total > Limits.Default).Select(y => y.Weight * 2).ToList());"
+                       "M3", "Order o", "Save(o.Lines.Where(z => z.Total > Limits.Default).Select(z => Tax(z)).ToList());" ]
             let found = patterns Map.empty files
             Check.isNonEmpty found ""
             for p in found do
@@ -112,143 +122,115 @@ let tests =
         }
         test "a pattern holding a chosen one, or inside it, drops out" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Format(Kind.Info, Clock.Now, {i}), Level.High, Target.Console);" ] ]
-            match search Map.empty files with
-            | [ a ] -> Check.equal a.Uses 3 a.Pattern
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inCs [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Format(Kind.Info, Clock.Now, {i}), Level.High, Target.Console);" ]
+            let a = one (search Map.empty files)
+            Check.equal a.Uses 3 a.Pattern
         }
         test "a pattern reads on one line, as continued code does" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"b\n            .Append(Header.Text) // the \"title\"\n            .Append(\n                Footer.Text /* end */)\n            .Append(\n                {i});" ] ]
+                inCs [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"b\n            .Append(Header.Text) // the \"title\"\n            .Append(\n                Footer.Text /* end */)\n            .Append(\n                {i});" ]
             Check.contains (patterns Map.empty files) "?a.Append(Header.Text).Append(Footer.Text).Append(?b);" ""
         }
         test "F#: a shape shared across functions is found, its locals as parameters" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n"
-                  + "let one (m: Order) k =\n    m.Status <- compute (m.Lines.[k]) Ready.Now + format \"system\" k\n\n"
-                  + "let two (c: Customer) j =\n    c.Status <- compute (c.Lines.[j]) Ready.Now + format \"system\" j\n\n"
-                  + "let three (inv: Invoice) q =\n    inv.Status <- compute (inv.Lines.[q]) Ready.Now + format \"system\" q\n" ]
-            match search Map.empty files with
-            | [ a ] ->
-                Check.isTrue (a.Pattern.EndsWith "compute (?a.Lines.[?b]) Ready.Now + format \"system\" ?b") a.Pattern
-                Check.equal (a.Uses, a.Arity) (3, 2) ""
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inFs [ "let one (m: Order) k =\n    m.Status <- compute (m.Lines.[k]) Ready.Now + format \"system\" k\n\n"
+                       "let two (c: Customer) j =\n    c.Status <- compute (c.Lines.[j]) Ready.Now + format \"system\" j\n\n"
+                       "let three (inv: Invoice) q =\n    inv.Status <- compute (inv.Lines.[q]) Ready.Now + format \"system\" q\n" ]
+            let a = one (search Map.empty files)
+            Check.isTrue (a.Pattern.EndsWith "compute (?a.Lines.[?b]) Ready.Now + format \"system\" ?b") a.Pattern
+            Check.equal (a.Uses, a.Arity) (3, 2) ""
         }
         test "F#: a pipe reads as the call it makes, and a lambda's parameter is declared" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n"
-                  + "let a1 xs = xs |> List.map (fun x -> x.Name.Trim ()) |> String.concat \", \" |> printfn \"%s\"\n"
-                  + "let a2 ys = ys |> List.map (fun y -> y.Name.Trim ()) |> String.concat \", \" |> printfn \"%s\"\n"
-                  + "let a3 zs = printfn \"%s\" (String.concat \", \" (List.map (fun z -> z.Name.Trim ()) zs))\n" ]
-            match search Map.empty files with
-            | [ a ] ->
-                Check.equal (a.Uses, a.Arity) (3, 1) a.Pattern
-                Check.stringContains a.Pattern "(fun ?b -> ?b.Name.Trim ())" ""
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inFs [ "let a1 xs = xs |> List.map (fun x -> x.Name.Trim ()) |> String.concat \", \" |> printfn \"%s\"\n"
+                       "let a2 ys = ys |> List.map (fun y -> y.Name.Trim ()) |> String.concat \", \" |> printfn \"%s\"\n"
+                       "let a3 zs = printfn \"%s\" (String.concat \", \" (List.map (fun z -> z.Name.Trim ()) zs))\n" ]
+            let a = one (search Map.empty files)
+            Check.equal (a.Uses, a.Arity) (3, 1) a.Pattern
+            Check.stringContains a.Pattern "(fun ?b -> ?b.Name.Trim ())" ""
         }
         test "F#: an operator and its operands are one node, so a chain of them is no pattern" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n" + String.concat "" [ for i in 1 .. 6 -> $"let f{i} a b c d = a + b + c + d + {i}\n" ] ]
+                inFs [ for i in 1 .. 6 -> $"let f{i} a b c d = a + b + c + d + {i}\n" ]
             Check.isEmpty (search Map.empty files) ""
         }
         test "a parameter as deep as a generated chain is checked without running out of stack" {
             let chain = String.concat " + " (List.replicate 30000 "k")
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for n in 1 .. 3 -> $"M{n}", "int k", $"foreach (var x in Store.Default.Orders) {{ x.Save(Store.Default, ({chain}) * {n}); }}" ] ]
+                inCs [ for n in 1 .. 3 -> $"M{n}", "int k", $"foreach (var x in Store.Default.Orders) {{ x.Save(Store.Default, ({chain}) * {n}); }}" ]
             Check.isNonEmpty (search Map.empty files) ""
         }
         test "code declaring a local the rest of the method uses is not pulled out" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for n in 1 .. 3 -> $"M{n}", "", $"if (!int.TryParse(Settings.Default.Read(Section.Main, Kind.Port, {n}), out var value)) {{ Fail(); }} Use(value);" ] ]
+                inCs [ for n in 1 .. 3 -> $"M{n}", "", $"if (!int.TryParse(Settings.Default.Read(Section.Main, Kind.Port, {n}), out var value)) {{ Fail(); }} Use(value);" ]
             for p in patterns Map.empty files do
                 Check.isFalse (p.Contains "out var") p
         }
         test "only the uses that can be pulled out are counted" {
             let target = "Store.Default.Orders[Index.First].Lines[Index.Last]"
             let files =
-                [ "src/A.cs", cs "A" [ "M1", "", $"Use({target});"; "M2", "", $"{target} = Make();"; "M3", "", $"Bump(ref {target});" ] ]
+                inCs [ "M1", "", $"Use({target});"; "M2", "", $"{target} = Make();"; "M3", "", $"Bump(ref {target});" ]
             for a in search Map.empty files do
                 Check.isFalse (a.Pattern = target) "one read, two writes"
         }
         test "a pattern of locals and operators alone is found" {
             let formula = "(a * b + c * d) * (a - b) / (c + d) - a * c"
             let files =
-                [ "src/A.cs", cs "A" [ for m in [ "Use"; "Save"; "Print"; "Show" ] -> m + "It", "int a, int b, int c, int d", $"{m}({formula});" ] ]
-            match search Map.empty files with
-            | [ a ] -> Check.equal (a.Pattern, a.Uses) ("(?a * ?b + ?c * ?d) * (?a - ?b) / (?c + ?d) - ?a * ?c", 4) ""
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inCs [ for m in [ "Use"; "Save"; "Print"; "Show" ] -> m + "It", "int a, int b, int c, int d", $"{m}({formula});" ]
+            let a = one (search Map.empty files)
+            Check.equal (a.Pattern, a.Uses) ("(?a * ?b + ?c * ?d) * (?a - ?b) / (?c + ?d) - ?a * ?c", 4) ""
         }
         test "code a chosen pattern holds whole is taken up with it" {
             let inner n = $"Format(Kind.Info, Clock.Now, Level.{n}, Target.Console, Mode.Plain)"
             let high = inner "High"
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Wrap(Header.Default, {high}), Channel.Main, Retry.Never, {i});"
-                           for i, l in [ 4, "Low"; 5, "Mid" ] -> $"M{i}", "", $"Show({inner l}, Clock.Now);" ] ]
+                inCs [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Wrap(Header.Default, {high}), Channel.Main, Retry.Never, {i});"
+                       for i, l in [ 4, "Low"; 5, "Mid" ] -> $"M{i}", "", $"Show({inner l}, Clock.Now);" ]
             for a in search Map.empty files do
                 Check.isLessThan a.Uses 4 a.Pattern
         }
         test "a pattern reads its literals as written" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "", $"Emit(Format('\"', \"http://host\", Kind.Info, {i}), Level.High, Target.Console);" ] ]
+                inCs [ for i in 1 .. 3 -> $"M{i}", "", $"Emit(Format('\"', \"http://host\", Kind.Info, {i}), Level.High, Target.Console);" ]
             Check.contains (patterns Map.empty files) "Emit(Format('\"', \"http://host\", Kind.Info, ?a), Level.High, Target.Console);" ""
         }
         test "F#: decimal literals differ by their value" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n" + String.concat "" [ for i in 1 .. 3 -> $"let f{i} (m: Order) = m.Status <- compute (m.Lines.[0]) Ready.Now + charge \"system\" {i}.5m\n" ] ]
-            match search Map.empty files with
-            | [ a ] -> Check.equal a.Arity 2 a.Pattern
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inFs [ for i in 1 .. 3 -> $"let f{i} (m: Order) = m.Status <- compute (m.Lines.[0]) Ready.Now + charge \"system\" {i}.5m\n" ]
+            let a = one (search Map.empty files)
+            Check.equal a.Arity 2 a.Pattern
         }
         test "F#: a property's setter is searched as well as its getter" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n"
-                  + String.concat "" [ for t in [ "A"; "B"; "C" ] ->
-                                           $"type {t} () =\n    member this.Status\n        with get () = 0\n        and set (v: int) = Store.Default.Write (Kind.Info, Clock.Now, compute (v + 1) Ready.Now, Target.Console, format \"system\" v)\n\n" ] ]
-            match search Map.empty files with
-            | [ a ] -> Check.equal a.Uses 3 a.Pattern
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inFs [ for t in [ "A"; "B"; "C" ] ->
+                           $"type {t} () =\n    member this.Status\n        with get () = 0\n        and set (v: int) = Store.Default.Write (Kind.Info, Clock.Now, compute (v + 1) Ready.Now, Target.Console, format \"system\" v)\n\n" ]
+            let a = one (search Map.empty files)
+            Check.equal a.Uses 3 a.Pattern
         }
         test "F#: an assignment to a local is not pulled out" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n"
-                  + String.concat "" [ for f, rest in [ "one", "total"; "two", "total + 1"; "three", "string total" ] ->
-                                           $"let {f} (m: Order) k =\n    let mutable total = 0\n    total <- total + compute (m.Lines.[k]) Ready.Now + format \"system\" k\n    {rest}\n\n" ] ]
+                inFs [ for f, rest in [ "one", "total"; "two", "total + 1"; "three", "string total" ] ->
+                           $"let {f} (m: Order) k =\n    let mutable total = 0\n    total <- total + compute (m.Lines.[k]) Ready.Now + format \"system\" k\n    {rest}\n\n" ]
             for p in patterns Map.empty files do
                 Check.isFalse (p.Contains "total <-" && not (p.Contains "let mutable")) p
         }
         test "C#: the targets of a deconstruction are not parameters" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for n in 1 .. 3 -> $"M{n}", "int k", "int lo = 0, hi = 0; (lo, hi) = Split(Store.Default.Range(Section.Main, k), Mode.Plain, Kind.Info); Use(lo, hi);" ] ]
+                inCs [ for n in 1 .. 3 -> $"M{n}", "int k", "int lo = 0, hi = 0; (lo, hi) = Split(Store.Default.Range(Section.Main, k), Mode.Plain, Kind.Info); Use(lo, hi);" ]
             for p in patterns Map.empty files do
                 Check.isFalse (p.Contains "(?a, ?b) =" || p.Contains "(?b, ?c) =") p
         }
         test "a use whose parameter needs a local the pattern declares is not counted" {
             let body arg = $"foreach (var x in Store.Default.Orders.Open.Today) {{ x.Save({arg}); }}"
             let files =
-                [ "src/A.cs", cs "A" [ for i, arg in [ 1, "Level.High"; 2, "Level.Low"; 3, "Level.Mid"; 4, "x.Id"; 5, "Level.Top" ] -> $"M{i}", "", body arg ] ]
-            match search Map.empty files |> List.filter (fun a -> a.Pattern.StartsWith "foreach") with
-            | [ a ] ->
-                Check.equal a.Uses 4 a.Pattern
-                Check.isFalse (a.Sites |> List.exists (fun s -> s.Name = "A.M4")) "M4 passes x.Id"
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inCs [ for i, arg in [ 1, "Level.High"; 2, "Level.Low"; 3, "Level.Mid"; 4, "x.Id"; 5, "Level.Top" ] -> $"M{i}", "", body arg ]
+            let a = one (search Map.empty files |> List.filter (fun a -> a.Pattern.StartsWith "foreach"))
+            Check.equal a.Uses 4 a.Pattern
+            Check.isFalse (a.Sites |> List.exists (fun s -> s.Name = "A.M4")) "M4 passes x.Id"
         }
         test "matches of one pattern that overlap are counted once" {
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"Emit(b.Append(Header{i}.Text, Kind.Info).Append(Body{i}.Text, Kind.Info).Append(Footer{i}.Text, Kind.Info).Append(Line{i}.End, Kind.Info));" ] ]
+                inCs [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"Emit(b.Append(Header{i}.Text, Kind.Info).Append(Body{i}.Text, Kind.Info).Append(Footer{i}.Text, Kind.Info).Append(Line{i}.End, Kind.Info));" ]
             for a in search Map.empty files do
                 let appends = System.Text.RegularExpressions.Regex.Matches(a.Pattern, @"\.Append\(").Count
                 Check.isTrue (a.Uses <= 3 * (4 / appends)) $"{a.Pattern}: {a.Uses} uses"
@@ -257,19 +239,15 @@ let tests =
             let inner n = $"Format(Kind.Info, Clock.Now, Level.{n}, Target.Console, Mode.Plain)"
             let high = inner "High"
             let files =
-                [ "src/A.cs",
-                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Wrap(Header.Default, {high}), Channel.Main, Retry.Never, {i});"
-                           for i, l in [ 4, "High"; 5, "Low" ] -> $"M{i}", "", $"string s = {inner l}; Use(s);" ] ]
-            match search Map.empty files |> List.filter (fun a -> a.Pattern.StartsWith "Format") with
-            | [ a ] -> Check.equal (a.Uses, a.Sites |> List.map _.Name) (2, [ "A.M4"; "A.M5" ]) a.Pattern
-            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+                inCs [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Wrap(Header.Default, {high}), Channel.Main, Retry.Never, {i});"
+                       for i, l in [ 4, "High"; 5, "Low" ] -> $"M{i}", "", $"string s = {inner l}; Use(s);" ]
+            let a = one (search Map.empty files |> List.filter (fun a -> a.Pattern.StartsWith "Format"))
+            Check.equal (a.Uses, a.Sites |> List.map _.Name) (2, [ "A.M4"; "A.M5" ]) a.Pattern
         }
         test "F#: a list comprehension doesn't hide the code around it" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n"
-                  + String.concat "" [ for f in [ "one"; "two"; "three" ] ->
-                                           $"let {f} (xs: Order list) =\n    [ for x in xs -> x.Name.Trim () ] |> List.filter (fun n -> n.Length > 0) |> String.concat \", \" |> printfn \"%%s\"\n\n" ] ]
+                inFs [ for f in [ "one"; "two"; "three" ] ->
+                           $"let {f} (xs: Order list) =\n    [ for x in xs -> x.Name.Trim () ] |> List.filter (fun n -> n.Length > 0) |> String.concat \", \" |> printfn \"%%s\"\n\n" ]
             Check.isNonEmpty (search Map.empty files) ""
         }
         test "copies are paired however many unlike ones sort between them" {
@@ -279,8 +257,8 @@ let tests =
             let methods =
                 [ for c in 1 .. 3 -> $"M{c}", "", body c "Log.Write"
                   for i in 0 .. 29 -> $"N{i}", "", body (i % 3 + 1) $"Other{i}" ]
-            let found = patterns Map.empty [ "src/A.cs", cs "A" methods ]
-            Check.isTrue (found |> List.exists (fun p -> p.StartsWith "if (Level == ?a) { Log.Write(")) (String.concat "\n" found)
+            let found = patterns Map.empty (inCs methods)
+            hasPatternStarting "if (Level == ?a) { Log.Write(" found
         }
         test "locals are alike wherever no variable may stand" {
             // each loop names its variable differently, and loops over other calls sort among them
@@ -288,8 +266,8 @@ let tests =
             let methods =
                 [ for i, name in List.indexed [ "first"; "second"; "third" ] -> $"M{i}", "", loop i name "Log.Write"
                   for i in 0 .. 29 -> $"N{i}", "", loop (i % 3) "x" $"Other{i}" ]
-            let found = patterns Map.empty [ "src/A.cs", cs "A" methods ]
-            Check.isTrue (found |> List.exists (fun p -> p.StartsWith "foreach (var ?a in ?b) { Log.Write(")) (String.concat "\n" found)
+            let found = patterns Map.empty (inCs methods)
+            hasPatternStarting "foreach (var ?a in ?b) { Log.Write(" found
         }
         test "a use whose code can't stand where a variable does is no use" {
             // a block body is no value: a pattern whose lambda body is a variable can't take one
@@ -297,7 +275,7 @@ let tests =
             let methods =
                 [ call 0 "Ready.Now"; call 1 "Ready.Later"; call 2 "Ready.Never"
                   call 3 "{ return Ready.Soon; }"; call 4 "{ return Ready.Late; }" ]
-            let found = search Map.empty [ "src/A.cs", cs "A" methods ] |> List.filter (fun a -> a.Pattern.StartsWith "Run(")
+            let found = search Map.empty (inCs methods) |> List.filter (fun a -> a.Pattern.StartsWith "Run(")
             let expressions, blocks = [ "A.E0"; "A.E1"; "A.E2" ], [ "A.E3"; "A.E4" ]
             Check.isTrue (found |> List.exists (fun a -> a.Sites |> List.map _.Name = expressions)) $"%A{found}"
             for a in found do
@@ -325,10 +303,8 @@ let tests =
         }
         test "F#: a let! stays inside its computation expression" {
             let files =
-                [ "src/A.fs",
-                  "module A\n\n"
-                  + String.concat "" [ for f, builder in [ "one", "async"; "two", "task"; "three", "backgroundTask" ] ->
-                                           $"let {f} () =\n    {builder} {{\n        let! x = Store.load \"{f}\"\n        Log.write (\"system\", x.Trim (), Ready.Now, Level.High)\n    }}\n\n" ] ]
+                inFs [ for f, builder in [ "one", "async"; "two", "task"; "three", "backgroundTask" ] ->
+                           $"let {f} () =\n    {builder} {{\n        let! x = Store.load \"{f}\"\n        Log.write (\"system\", x.Trim (), Ready.Now, Level.High)\n    }}\n\n" ]
             let found = patterns Map.empty files
             Check.isNonEmpty found ""
             for p in found do
@@ -336,7 +312,7 @@ let tests =
         }
         test "terms are dropped once searched, and not kept when the search is off" {
             for on in [ true; false ] do
-                let r = Core.analyzeFiles [ "src/A.cs", cs "A" [ "M", "", "Use(1);" ] ] { Core.defaultOptions with Abstractions = on }
+                let r = Core.analyzeFiles (inCs [ "M", "", "Use(1);" ]) { Core.defaultOptions with Abstractions = on }
                 for f in r.Files do
                     for fn in f.Functions do
                         Check.isNone fn.Term $"abstractions {on}"

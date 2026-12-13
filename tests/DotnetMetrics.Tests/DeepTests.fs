@@ -34,7 +34,7 @@ let tests =
             Check.equal (unitNamed "run" file).Cyclomatic 1 "a pipeline decides nothing"
             Check.equal (unitNamed "ok" file).Cyclomatic (n + 1) "the if and each &&"
             Check.equal (unitNamed "ok" file).Cognitive 2 "the if and one run of &&"
-            Check.contains (file.Lints |> List.map _.Rule) "complex-condition" "the condition's operators counted"
+            Check.contains (ruleNames file) "complex-condition" "the condition's operators counted"
         }
         test "an Expecto list of thousands of tests is read to its end" {
             let count = n / 10
