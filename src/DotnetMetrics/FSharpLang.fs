@@ -730,14 +730,25 @@ let private operatorName (op: SynExpr) =
     | SynExpr.LongIdent (longDotId = l) -> l.LongIdent |> List.map _.idText |> String.concat "."
     | _ -> ""
 
-let private constText (c: SynConst) =
+/// A constant's label: its case and value, a decimal's, a numeric literal's
+/// and a unit of measure's included.
+let rec private constText (text: range -> string) (c: SynConst) =
     match c with
     | SynConst.String (text = s) -> "\"" + s + "\""
     | SynConst.Char c -> $"'{c}'"
     | SynConst.Unit -> "()"
+    | SynConst.Measure (constant = c; synMeasure = m) -> constText text c + "<" + text m.Range + ">"
     | c ->
+        let part (f: obj) =
+            match f with
+            | null -> None
+            | :? string as s -> Some s
+            | :? decimal as d -> Some (d.ToString Globalization.CultureInfo.InvariantCulture)
+            | :? (byte array) as bytes -> Some (Convert.ToHexString bytes)
+            | f when f.GetType().IsPrimitive -> Some (string f)
+            | _ -> None
         let info = caseOf c
-        info.Case + " " + (info.Read c |> Array.filter (fun f -> not (isNull f) && f.GetType().IsPrimitive) |> Array.map string |> String.concat " ")
+        info.Case + " " + (info.Read c |> Array.choose part |> String.concat " ")
 
 /// A definition's body as a term: parentheses and pipes seen through, locals
 /// as locals, a lambda as written rather than as the compiler desugars it.
@@ -828,7 +839,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                     count <- count + 1
                 else words.Append(' ').Append (i.idText) |> ignore
             | :? SynLongIdent as l -> words.Append(' ').Append (l.LongIdent |> List.map _.idText |> String.concat ".") |> ignore
-            | :? SynConst as c -> words.Append(' ').Append (constText c) |> ignore
+            | :? SynConst as c -> words.Append(' ').Append (constText (rangeText ctx.Lines) c) |> ignore
             | :? SynType as t -> words.Append(' ').Append (rangeText ctx.Lines t.Range) |> ignore
             | :? string as s -> words.Append(' ').Append (s) |> ignore
             | :? bool as x -> if x then words.Append(' ').Append (name) |> ignore
@@ -1187,6 +1198,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Lloc = g.Lloc + s.Lloc - 1
                           Tokens = g.Tokens @ s.Tokens
                           BodyTokens = Array.append g.BodyTokens s.BodyTokens
+                          Term = Option.map2 Terms.merge g.Term s.Term |> Option.orElse g.Term |> Option.orElse s.Term
                           References = g.References @ s.References } ]
                 | units -> units
                 |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine })

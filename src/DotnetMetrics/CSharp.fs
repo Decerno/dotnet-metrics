@@ -458,6 +458,26 @@ let private wordToken (t: SyntaxToken) =
 
 let private isLambda (n: SyntaxNode) = n :? AnonymousFunctionExpressionSyntax
 
+/// Nodes the locals declared inside them end with.
+let private scopes =
+    set [ SyntaxKind.Block
+          SyntaxKind.ForStatement
+          SyntaxKind.ForEachStatement
+          SyntaxKind.ForEachVariableStatement
+          SyntaxKind.WhileStatement
+          SyntaxKind.DoStatement
+          SyntaxKind.UsingStatement
+          SyntaxKind.LockStatement
+          SyntaxKind.FixedStatement
+          SyntaxKind.CatchClause
+          SyntaxKind.SwitchSection
+          SyntaxKind.SwitchExpressionArm
+          SyntaxKind.QueryExpression ]
+
+/// Is child a statement embedded in n, which C# scopes as if in a block?
+let private embedded (n: SyntaxNode) (child: SyntaxNode) =
+    child :? StatementSyntax && (n :? StatementSyntax || n :? ElseClauseSyntax)
+
 /// A definition's body as a term: parentheses and this. seen through, locals
 /// as locals, local functions left to their own units.
 let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
@@ -465,7 +485,8 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     let leaf text (t: SyntaxToken) flags =
         let node = b.Add (t.SpanStart, t.Span.Length)
         b.Finish (node, Terms.label text, 0, flags)
-    // returns whether the subtree holds a jump, and whether it declares a local, lambdas aside
+    // returns whether the subtree holds a jump, and whether it declares a local
+    // code after it can use, lambdas aside
     let rec build (at: SyntaxNode) (n: SyntaxNode) : bool * bool =
         LargeStack.guard ()
         let hole = if valuePosition at then TermFlags.Hole else TermFlags.None
@@ -484,7 +505,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             let node = b.Add (at.SpanStart, at.Span.Length)
             let mutable count = 0
             let mutable jump = jumps.Contains (n.Kind ())
-            let mutable declares = declared.IsSome && not (n :? ParameterSyntax)
+            let mutable leaks = n :? VariableDeclaratorSyntax || n :? SingleVariableDesignationSyntax
             for c in n.ChildNodesAndTokens () do
                 if c.IsNode then
                     let child = c.AsNode ()
@@ -493,7 +514,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                         count <- count + 1
                         if not (isLambda child) then
                             jump <- jump || j
-                            declares <- declares || d
+                            leaks <- leaks || (d && not (embedded n child))
                 else
                     let t = c.AsToken ()
                     match declared with
@@ -503,19 +524,18 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                     | _ ->
                         if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
             let kind = n.Kind ()
+            let leaks = leaks && not (scopes.Contains kind)
             let root =
                 match n with
-                | :? ExpressionSyntax -> hole <> TermFlags.None
-                | :? StatementSyntax ->
-                    not (unmovable.Contains kind) && not jump
-                    && not (kind = SyntaxKind.ExpressionStatement && declares)
+                | :? ExpressionSyntax -> hole <> TermFlags.None && not leaks
+                | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not leaks
                 | _ -> false
             let flags =
                 hole
                 ||| (if root then TermFlags.Root else TermFlags.None)
                 ||| (if wrappers.Contains kind then TermFlags.Wrapper else TermFlags.None)
             b.Finish (node, Terms.label (string words), count, flags)
-            jump, (declares && not (n :? BlockSyntax))
+            jump, leaks
     let top = b.Add (0, 0)
     for body in bodies do build body body |> ignore
     b.Finish (top, Terms.label "body", bodies.Length, TermFlags.None)

@@ -77,9 +77,11 @@ type private Graph =
       Flags: byte array
       Size: int array
       Occurrences: int array
-      /// The unit and node each class first occurs at.
+      /// How many of those could be pulled out: an expression written to, say, can't.
+      Roots: int array
+      /// The unit and node each class can first be pulled out at, else first occurs at.
       First: struct (int * int) array
-      /// The units each class of at least minSize occurs in, once per occurrence.
+      /// The units each class of at least minSize can be pulled out in, once per occurrence.
       Units: List<int> array }
 
 let private flagged (f: TermFlags) (x: byte) = (x &&& byte f) <> 0uy
@@ -88,7 +90,7 @@ let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
 
 let private graphOf minSize (terms: Term array) =
     let ids = Dictionary<struct (int * int array), int> (KidsComparer ())
-    let label, kids, slots, flags, size, occurrences, first = List<int> (), List<int array> (), List<TermFlags array> (), List<byte> (), List<int> (), List<int> (), List<struct (int * int)> ()
+    let label, kids, slots, flags, size, occurrences, roots, first = List<int> (), List<int array> (), List<TermFlags array> (), List<byte> (), List<int> (), List<int> (), List<int> (), List<struct (int * int)> ()
     let units = List<List<int>> ()
     let stack = Stack<struct (int * int)> ()
     for u in 0 .. terms.Length - 1 do
@@ -116,14 +118,18 @@ let private graphOf minSize (terms: Term array) =
                     flags.Add (byte (own &&& (TermFlags.Local ||| TermFlags.Wrapper)) ||| (if local then HasLocal else 0uy))
                     size.Add ((if has TermFlags.Wrapper own then 0 else 1) + (ks |> Array.sumBy (fun k -> size[k])))
                     occurrences.Add 0
+                    roots.Add 0
                     first.Add (struct (u, i))
                     units.Add null
                     id
             occurrences[id] <- occurrences[id] + 1
-            if has TermFlags.Root own then flags[id] <- flags[id] ||| byte TermFlags.Root
-            if size[id] >= minSize then
-                if isNull units[id] then units[id] <- List<int> ()
-                units[id].Add u
+            if has TermFlags.Root own then
+                if roots[id] = 0 then first[id] <- struct (u, i)
+                roots[id] <- roots[id] + 1
+                flags[id] <- flags[id] ||| byte TermFlags.Root
+                if size[id] >= minSize then
+                    if isNull units[id] then units[id] <- List<int> ()
+                    units[id].Add u
             stack.Push (struct (id, i))
         stack.Clear ()
     { Label = label.ToArray ()
@@ -132,6 +138,7 @@ let private graphOf minSize (terms: Term array) =
       Flags = flags.ToArray ()
       Size = size.ToArray ()
       Occurrences = occurrences.ToArray ()
+      Roots = roots.ToArray ()
       First = first.ToArray ()
       Units = units.ToArray () }
 
@@ -249,10 +256,13 @@ let private numbered (p: Pat) =
 /// The labels of the locals c uses.
 let private localsIn (g: Graph) c =
     let found = HashSet<int> ()
-    let rec walk c =
-        if isLocal g c then found.Add g.Label[c] |> ignore
-        elif hasLocal g c then for k in g.Kids[c] do walk k
-    walk c
+    let seen = HashSet<int> ()
+    let todo = Stack<int> [ c ]
+    while todo.Count > 0 do
+        let c = todo.Pop ()
+        if seen.Add c then
+            if isLocal g c then found.Add g.Label[c] |> ignore
+            elif hasLocal g c then for k in g.Kids[c] do todo.Push k
     found
 
 /// Does a parameter of the pattern use a local the pattern declares? Then it
@@ -322,7 +332,7 @@ let private candidatePairs (g: Graph) (ids: int array) window =
         | _ -> buckets[k] <- List<int> [ c ]
     let pairs = List<struct (int * int)> ()
     for c in ids do
-        if g.Occurrences[c] >= 2 then pairs.Add (struct (c, c))
+        if g.Roots[c] >= 2 then pairs.Add (struct (c, c))
     let out = Text.StringBuilder ()
     let stable = Dictionary<int, int64> ()
     for bucket in buckets.Values do
@@ -396,9 +406,15 @@ let private anchor (parents: List<struct (int * int)> array) (p: Pattern) =
 
 /// The classes p can match: up from its rarest whole class through the
 /// parents its path allows.
-let private candidates (g: Graph) (parents: List<struct (int * int)> array) (p: Pattern) =
+let private candidates (g: Graph) (parents: List<struct (int * int)> array) (byLabel: Dictionary<int, int array>) (p: Pattern) =
     match anchor parents p with
-    | None -> [||]
+    | None ->
+        match p with
+        | PNode (l, kids) ->
+            match byLabel.TryGetValue l with
+            | true, cs -> cs |> Array.filter (fun c -> g.Kids[c].Length = kids.Length)
+            | _ -> [||]
+        | _ -> [||]
     | Some (_, k, path) ->
         // path is root-first, the child index at each step; labels pairs each with its node's label
         let labels =
@@ -427,9 +443,9 @@ let rec private lastVar =
     | PNode (_, kids) -> kids |> Array.fold (fun m k -> max m (lastVar k)) -1
 
 /// The classes a pattern matches, extractable ones only.
-let private matched (g: Graph) parents (s: Shaped) =
+let private matched (g: Graph) parents byLabel (s: Shaped) =
     let vars = lastVar s.Pattern + 1
-    candidates g parents s.Pattern
+    candidates g parents byLabel s.Pattern
     |> Array.filter (fun c ->
         flagged TermFlags.Root g.Flags[c]
         && matches g (Array.create vars -1) s.Pattern c)
@@ -512,15 +528,22 @@ let private bitsOf (g: Graph) (gr: Grammar) (p: Pattern) =
 type private Scored =
     { Shaped: Shaped
       Matched: int array
-      /// Per matched class, the classes a use there takes up: those the
-      /// pattern's nodes and whole subtrees match, not those its variables bind.
+      /// Per matched class, the classes a use there takes up, once per
+      /// occurrence: those the pattern's nodes match and every class in its
+      /// whole subtrees, not those its variables bind.
       Consumed: int array array }
 
 let private consumed (g: Graph) (p: Pattern) c =
     let out = List<int> ()
+    let whole c =
+        let todo = Stack<int> [ c ]
+        while todo.Count > 0 do
+            let c = todo.Pop ()
+            out.Add c
+            for k in g.Kids[c] do todo.Push k
     let rec walk p c =
         match p with
-        | PWhole _ -> out.Add c
+        | PWhole _ -> whole c
         | PVar _ -> ()
         | PNode (_, kids) ->
             out.Add c
@@ -531,6 +554,9 @@ let private consumed (g: Graph) (p: Pattern) c =
 let private uses (g: Graph) (spent: Dictionary<int, int>) c =
     max 0 (g.Occurrences[c] - (match spent.TryGetValue c with | true, n -> n | _ -> 0))
 
+/// The uses of a matched class left to pull out.
+let private rootUses (g: Graph) spent c = min g.Roots[c] (uses g spent c)
+
 /// Up to top opportunities, greedily: the one saving most is taken, the code
 /// its uses take up is spent, and the rest are scored again on what is left.
 /// This stands in for Stitch's rewriting of the code after each abstraction:
@@ -538,7 +564,7 @@ let private uses (g: Graph) (spent: Dictionary<int, int>) c =
 /// so a pattern that holds, or sits inside, a chosen one drops out.
 let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) top =
     let spent = Dictionary<int, int> ()
-    let left (s: Scored) i = s.Consumed[i] |> Array.fold (fun n k -> min n (uses g spent k)) (uses g spent s.Matched[i])
+    let left (s: Scored) i = s.Consumed[i] |> Array.fold (fun n k -> min n (uses g spent k)) (rootUses g spent s.Matched[i])
     let score (s: Scored) =
         let lefts = Array.init s.Matched.Length (left s)
         let n = Array.sum lefts
@@ -572,20 +598,34 @@ let private ends (t: Term) =
 
 let private varName i = if i < 26 then "?" + string (char (int 'a' + i)) else $"?v{i}"
 
-/// Comments and preprocessor lines, and the strings a comment marker can sit in.
-let private commentary = Regex (@"""(?:\\.|[^""\\\n])*""|//[^\n]*|/\*.*?\*/|^[ \t]*#[^\n]*", RegexOptions.Compiled ||| RegexOptions.Singleline ||| RegexOptions.Multiline)
+/// Literals, kept as written, then comments and preprocessor lines: raw and
+/// triple-quoted strings, verbatim strings, strings and characters.
+let private commentary =
+    Regex (
+        @"(?<lit>(?<q>""{3,})[\s\S]*?\k<q>|(?:@\$*|\$+@)""(?:[^""]|"""")*""|""(?:\\.|[^""\\\n])*""|'(?:\\(?:u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|x[0-9A-Fa-f]{1,4}|[0-9]{3}|[^\n])|[^'\\\n])')"
+        + @"|//[^\n]*|/\*.*?\*/|^[ \t]*#[^\n]*",
+        RegexOptions.Compiled ||| RegexOptions.Singleline ||| RegexOptions.Multiline
+    )
 
 /// Spaces a dropped comment can leave: before a closer, or more than one.
-let private loose = Regex (@"""(?:\\.|[^""\\])*""|(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", RegexOptions.Compiled)
+let private loose = Regex (@"(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", RegexOptions.Compiled)
 
 /// Code on one line, its comments and preprocessor lines dropped: a line break
 /// and its indentation go where code continues across it, as before .Append,
-/// ?. or after (, else become one space.
+/// ?. or after (, else become one space. Literals keep their text, a line
+/// break inside one written \n.
 let private oneLine (text: string) =
-    let bare = commentary.Replace (text, fun m -> if m.Value.StartsWith "\"" then m.Value else "")
+    let literals = List<string> ()
+    let bare =
+        commentary.Replace (text, fun m ->
+            if m.Groups["lit"].Success then
+                literals.Add (Regex.Replace (m.Value, @"\r?\n", @"\n"))
+                $"\u0001{literals.Count - 1}\u0001"
+            else "")
     let marked = Regex.Replace (bare, @"[ \t]*\r?\n\s*", "\n")
     let joined = Regex.Replace(marked, @"(?<=[(\[])\n|\n(?=[.,)\]]|\?\.)", "").Replace('\n', ' ').Trim ()
-    loose.Replace (joined, fun m -> if m.Groups["before"].Success then "" elif m.Groups["run"].Success then " " else m.Value)
+    let tight = loose.Replace (joined, fun m -> if m.Groups["before"].Success then "" else " ")
+    Regex.Replace (tight, "\u0001([0-9]+)\u0001", fun m -> literals[int m.Groups[1].Value])
 
 /// The pattern as the code of one of its uses reads, its variables ?a, ?b
 /// and so on.
@@ -639,11 +679,20 @@ let opportunities minSize maxArity (units: (Place * Term) array) (read: string -
             let struct (bits, root) = measured[s.Pattern]
             if root < 0 then 0.0 else saving bits gr.Nodes[root] gr.PerNode s.Arity n
     let parents = parentsOf g
+    let byLabel =
+        let d = Dictionary<int, List<int>> ()
+        for c in ids do
+            match d.TryGetValue g.Label[c] with
+            | true, l -> l.Add c
+            | _ -> d[g.Label[c]] <- List<int> [ c ]
+        let out = Dictionary<int, int array> ()
+        for KeyValue (l, cs) in d do out[l] <- cs.ToArray ()
+        out
     let pool =
         shapes
         |> Array.Parallel.choose (fun s ->
-            let m = matched g parents s
-            let n = m |> Array.sumBy (fun c -> g.Occurrences[c])
+            let m = matched g parents byLabel s
+            let n = m |> Array.sumBy (fun c -> g.Roots[c])
             if n >= 2 && value n s > 0.0 then
                 Some { Shaped = s; Matched = m; Consumed = m |> Array.map (consumed g s.Pattern) }
             else None)
