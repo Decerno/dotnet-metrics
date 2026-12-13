@@ -716,6 +716,9 @@ let private nameOnly =
     set [ "App", "funcExpr"; "TypeApp", "expr"; "Set", "targetExpr"; "DotIndexedSet", "objectExpr"; "NamedIndexedPropertySet", "longDotId" ]
 
 /// Constructs that only make sense inside their computation expression.
+/// What those constructs belong to: a computation expression, or a list or array comprehension.
+let private ceScopes = set [ "ComputationExpr"; "ArrayOrListComputed" ]
+
 let private ceOnly = set [ "YieldOrReturn"; "YieldOrReturnFrom"; "LetOrUseBang"; "MatchBang"; "DoBang"; "WhileBang"; "AndBang" ]
 
 let private isPipe (op: SynExpr) =
@@ -777,6 +780,14 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
             | SynExpr.Ident ident when locals.Contains ident.idText ->
                 leaf ("local " + ident.idText) e.Range (TermFlags.Local ||| holeFlag)
                 false
+            | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = [ target ]); expr = value) when locals.Contains target.idText ->
+                // the local written to is no hole: a method pulled out can't assign the caller's
+                let start, length = spanOf e.Range
+                let node = b.Add (start, length)
+                leaf ("local " + target.idText) target.idRange TermFlags.Local
+                let inCe = build true value
+                b.Finish (node, Terms.label "LocalSet", 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
+                inCe
             | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = first :: rest); expr = value) when locals.Contains first.idText && not rest.IsEmpty ->
                 let start, length = spanOf e.Range
                 let node = b.Add (start, length)
@@ -861,7 +872,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                         let childHole = (v :? SynExpr) && not (nameOnly.Contains (info.Case, name))
                         let c = build childHole v
                         count <- count + 1
-                        if info.Case <> "ComputationExpr" then inCe <- inCe || c
+                        if not (ceScopes.Contains info.Case) then inCe <- inCe || c
         match o, info.Case with
         | (:? SynExpr as e), "Lambda" ->
             match e with
@@ -872,7 +883,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         | _ -> Array.iter2 field info.Names (info.Read o)
         let root = (o :? SynExpr) && hole && not inCe
         b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None))
-        inCe && info.Case <> "ComputationExpr"
+        inCe && not (ceScopes.Contains info.Case)
     /// Does a syntax value hold only words: no expression or pattern, at any depth?
     and wordOnly (v: obj) =
         let rec said (f: obj) =
