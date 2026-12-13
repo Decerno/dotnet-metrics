@@ -426,6 +426,17 @@ let private isNameof (a: ArgumentSyntax) =
         | _ -> false
     | _ -> false
 
+/// Is a a target of a deconstruction, as lo is in (lo, hi) = Split ()?
+let rec private deconstructed (a: ArgumentSyntax) =
+    match a.Parent with
+    | :? TupleExpressionSyntax as t ->
+        match t.Parent with
+        | :? AssignmentExpressionSyntax as s -> obj.ReferenceEquals (s.Left, t)
+        | :? ForEachVariableStatementSyntax as f -> obj.ReferenceEquals (f.Variable, t)
+        | :? ArgumentSyntax as outer -> deconstructed outer
+        | _ -> false
+    | _ -> false
+
 /// Could a parameter stand where e stands: is it a value, not a name, a type,
 /// a constant, something written to or a statement?
 let private valuePosition (e: SyntaxNode) =
@@ -435,7 +446,7 @@ let private valuePosition (e: SyntaxNode) =
         | :? MemberAccessExpressionSyntax as m -> not (obj.ReferenceEquals (m.Name, e))
         | :? InvocationExpressionSyntax as i -> not (obj.ReferenceEquals (i.Expression, e))
         | :? AssignmentExpressionSyntax as a -> not (obj.ReferenceEquals (a.Left, e))
-        | :? ArgumentSyntax as a -> a.RefKindKeyword.IsKind SyntaxKind.None && not (isNameof a)
+        | :? ArgumentSyntax as a -> a.RefKindKeyword.IsKind SyntaxKind.None && not (isNameof a) && not (deconstructed a)
         | :? MemberBindingExpressionSyntax
         | :? ExpressionStatementSyntax
         | :? CaseSwitchLabelSyntax

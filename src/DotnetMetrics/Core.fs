@@ -285,9 +285,13 @@ let private nearDuplicates limits candidates =
         (limit "max-distance")
         (fun language -> int (limit (if language = "fsharp" then "min-tokens-fsharp" else "min-tokens")))
 
+let private withoutTerms (f: FileMetrics) =
+    { f with Functions = f.Functions |> List.map (fun fn -> { fn with Term = None }) }
+
 /// The files, the files that couldn't be read, and how many files each
-/// generated-code rule left out.
-let private load root (marks: Set<string>) (loaders: (string * (unit -> string)) list) =
+/// generated-code rule left out. With terms, each file's source hash goes in
+/// hashes; without, its terms are dropped as soon as it is measured.
+let private load root (marks: Set<string>) (hashes: System.Collections.Concurrent.ConcurrentDictionary<string, int64> option) (loaders: (string * (unit -> string)) list) =
     let outcome (path, read: unit -> string) =
         match Generated.byPath (Paths.relative root path) with
         | Some rule -> Choice3Of3 rule
@@ -296,7 +300,13 @@ let private load root (marks: Set<string>) (loaders: (string * (unit -> string))
                 let source = read ()
                 match Generated.bySource path source with
                 | Some rule -> Choice3Of3 rule
-                | None -> Choice1Of3 (analyzeSourceWith marks path source)
+                | None ->
+                    let measured = analyzeSourceWith marks path source
+                    match hashes with
+                    | Some h ->
+                        h[path] <- Fnv.text Fnv.offset source
+                        Choice1Of3 measured
+                    | None -> Choice1Of3 (withoutTerms measured)
             with e -> Choice2Of3 { Path = path; Error = e.Message }
     // files are measured one per core, and kept in the order given
     let loaders = Array.ofList loaders
@@ -330,7 +340,8 @@ let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
 
 let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes
-    let files, errors, generated = timed "load" (fun () -> load opts.Root marks loaders)
+    let hashes = if opts.Abstractions then Some (System.Collections.Concurrent.ConcurrentDictionary<string, int64> ()) else None
+    let files, errors, generated = timed "load" (fun () -> load opts.Root marks hashes loaders)
     let edges, files =
         timed "annotate" (fun () ->
             let edges = dependencyEdges files
@@ -384,7 +395,14 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                                match fn.Term with
                                | Some term when fn.Kind <> "test" -> { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine }, term
                                | _ -> () |]
-            Some (timed "abstractions" (fun () -> Abstractions.opportunities (int (limit "min-size")) (int (limit "max-arity")) units (fun path -> read[path] ())))
+            // a file changed since it was measured would show the wrong text
+            let unchanged path =
+                let source = read[path] ()
+                if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
+                source
+            Some (timed "abstractions" (fun () -> Abstractions.opportunities (int (limit "min-size")) (int (limit "max-arity")) units unchanged))
+    // the terms are only for the search: the rest of the run needn't hold them
+    let files = if opts.Abstractions then List.map withoutTerms files else files
     let similar = Thresholds.get limits "similar-tests"
     let tests =
         { Cases = cases

@@ -59,13 +59,18 @@ let saving (bits: float) (nodesOfKind: int64) (perNode: float) arity uses =
 [<Literal>]
 let private HasLocal = 32uy
 
+/// A class's key: its label, children, and which of them stand in a hole or
+/// declare a local. Equal children in different slots, a hole in one and
+/// written to in another, are different classes.
 type private KidsComparer () =
-    interface IEqualityComparer<struct (int * int array)> with
-        member _.Equals (struct (l1, k1), struct (l2, k2)) = l1 = l2 && ReadOnlySpan(k1).SequenceEqual (ReadOnlySpan k2)
-        member _.GetHashCode (struct (l, k)) =
+    interface IEqualityComparer<struct (int * int array * TermFlags array)> with
+        member _.Equals (struct (l1, k1, s1), struct (l2, k2, s2)) =
+            l1 = l2 && ReadOnlySpan(k1).SequenceEqual (ReadOnlySpan k2) && ReadOnlySpan(s1).SequenceEqual (ReadOnlySpan s2)
+        member _.GetHashCode (struct (l, k, s)) =
             let mutable h = HashCode ()
             h.Add l
             for x in k do h.Add x
+            for x in s do h.Add x
             h.ToHashCode ()
 
 /// Every body's subtrees, equal ones one class.
@@ -89,7 +94,7 @@ let private flagged (f: TermFlags) (x: byte) = (x &&& byte f) <> 0uy
 let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
 
 let private graphOf minSize (terms: Term array) =
-    let ids = Dictionary<struct (int * int array), int> (KidsComparer ())
+    let ids = Dictionary<struct (int * int array * TermFlags array), int> (KidsComparer ())
     let label, kids, slots, flags, size, occurrences, roots, first = List<int> (), List<int array> (), List<TermFlags array> (), List<byte> (), List<int> (), List<int> (), List<int> (), List<struct (int * int)> ()
     let units = List<List<int>> ()
     let stack = Stack<struct (int * int)> ()
@@ -104,7 +109,7 @@ let private graphOf minSize (terms: Term array) =
                 ks[j] <- c
                 ss[j] <- t.Flags[node] &&& (TermFlags.Hole ||| TermFlags.Binder)
             let own = t.Flags[i]
-            let key = struct (t.Labels[i], ks)
+            let key = struct (t.Labels[i], ks, ss)
             let id =
                 match ids.TryGetValue key with
                 | true, id -> id
@@ -231,7 +236,12 @@ type Pattern =
     | PVar of int
     | PNode of int * Pattern array
 
-type private Shaped = { Pattern: Pattern; Size: int; Arity: int }
+type private Shaped =
+    { Pattern: Pattern
+      Size: int
+      Arity: int
+      /// The variables that are locals the pattern declares.
+      Binders: int array }
 
 let rec private sizeOf (g: Graph) =
     function
@@ -239,6 +249,7 @@ let rec private sizeOf (g: Graph) =
     | Var _ -> 0
     | Node (_, wrapper, kids) -> (if wrapper then 0 else 1) + Array.sumBy (sizeOf g) kids
 
+/// The pattern, its variables numbered, and the number each variable got.
 let private numbered (p: Pat) =
     let seen = Dictionary<int64, int> ()
     let rec walk =
@@ -251,7 +262,8 @@ let private numbered (p: Pat) =
                 seen[k] <- seen.Count
                 PVar (seen.Count - 1)
         | Node (l, _, kids) -> PNode (l, Array.map walk kids)
-    walk p
+    let pattern = walk p
+    pattern, seen
 
 /// The labels of the locals c uses.
 let private localsIn (g: Graph) c =
@@ -284,7 +296,13 @@ let private escapes (g: Graph) (needs: Needs) =
 let private shaped (g: Graph) minSize (struct (p: Pat, needs: Needs)) =
     let size = sizeOf g p
     if size < minSize || not (needs.Bad - needs.Binders).IsEmpty || escapes g needs then None
-    else Some { Pattern = numbered p; Size = size; Arity = arityOf needs }
+    else
+        let pattern, number = numbered p
+        Some
+            { Pattern = pattern
+              Size = size
+              Arity = arityOf needs
+              Binders = needs.Binders |> Seq.map (fun k -> number[k]) |> Array.ofSeq }
 
 // --- candidates -----------------------------------------------------------
 
@@ -442,13 +460,22 @@ let rec private lastVar =
     | PVar i -> i
     | PNode (_, kids) -> kids |> Array.fold (fun m k -> max m (lastVar k)) -1
 
-/// The classes a pattern matches, extractable ones only.
+/// The classes a pattern matches, extractable ones only: none whose
+/// parameters use a local the pattern declares there.
 let private matched (g: Graph) parents byLabel (s: Shaped) =
     let vars = lastVar s.Pattern + 1
+    let binder = Array.zeroCreate vars
+    for i in s.Binders do binder[i] <- true
+    let passable (bound: int array) =
+        if s.Binders.Length = 0 then true
+        else
+            let declared = s.Binders |> Seq.map (fun i -> g.Label[bound[i]]) |> HashSet
+            bound |> Array.indexed |> Array.forall (fun (i, c) -> binder[i] || not (hasLocal g c) || not ((localsIn g c).Overlaps declared))
     candidates g parents byLabel s.Pattern
     |> Array.filter (fun c ->
         flagged TermFlags.Root g.Flags[c]
-        && matches g (Array.create vars -1) s.Pattern c)
+        && (let bound = Array.create vars -1
+            matches g bound s.Pattern c && passable bound))
 
 // --- information ----------------------------------------------------------
 
@@ -564,9 +591,30 @@ let private rootUses (g: Graph) spent c = min g.Roots[c] (uses g spent c)
 /// so a pattern that holds, or sits inside, a chosen one drops out.
 let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) top =
     let spent = Dictionary<int, int> ()
-    let left (s: Scored) i = s.Consumed[i] |> Array.fold (fun n k -> min n (uses g spent k)) (rootUses g spent s.Matched[i])
+    // per class, the units of its root occurrences no chosen pattern has taken yet
+    let remaining = Dictionary<int, List<int>> ()
+    let unitsLeft c =
+        match remaining.TryGetValue c with
+        | true, l -> l
+        | _ ->
+            let l = List<int> (match g.Units[c] with null -> Seq.empty | us -> us :> int seq)
+            remaining[c] <- l
+            l
+    // the uses left at each match, largest first: a use takes up code a
+    // smaller match of the same pattern, inside it, would need
+    let mutable mine = Dictionary<int, int> ()
+    let lefts (s: Scored) =
+        // cleared, not made anew, for each pattern; once large it would take long to clear
+        if mine.Count > 4096 then mine <- Dictionary<int, int> ()
+        elif mine.Count > 0 then mine.Clear ()
+        let mine = mine
+        let usesNow k = uses g spent k - mine.GetValueOrDefault (k, 0)
+        s.Matched |> Array.mapi (fun i m ->
+            let n = max 0 (s.Consumed[i] |> Array.fold (fun n k -> min n (usesNow k)) (min g.Roots[m] (usesNow m)))
+            if n > 0 then for k in s.Consumed[i] do mine[k] <- mine.GetValueOrDefault (k, 0) + n
+            n)
     let score (s: Scored) =
-        let lefts = Array.init s.Matched.Length (left s)
+        let lefts = lefts s
         let n = Array.sum lefts
         let save = value n s.Shaped
         if n >= 2 && save > 0.0 then Some (s, lefts, n, save) else None
@@ -576,11 +624,22 @@ let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored arra
             match pool |> List.choose score |> List.sortBy (fun (_, _, _, save) -> -save) with
             | [] -> List.rev chosen
             | (best, lefts, n, save) :: _ ->
+                let sites = List<int> ()
                 lefts |> Array.iteri (fun i taken ->
                     for k in best.Consumed[i] do
-                        spent[k] <- spent.GetValueOrDefault (k, 0) + taken)
+                        spent[k] <- spent.GetValueOrDefault (k, 0) + taken
+                    if taken > 0 then
+                        let theirs = unitsLeft best.Matched[i]
+                        let took = theirs |> Seq.truncate taken |> Array.ofSeq
+                        theirs.RemoveRange (0, took.Length)
+                        sites.AddRange took
+                        // the code inside these uses is gone from their units too; the first is the match itself
+                        for k in Seq.skip 1 best.Consumed[i] do
+                            if not (isNull g.Units[k]) then
+                                let inside = unitsLeft k
+                                for u in took do inside.Remove u |> ignore)
                 let live = best.Matched |> Array.indexed |> Array.filter (fun (i, _) -> lefts[i] > 0) |> Array.map snd
-                go ((best, live, n, save) :: chosen) (pool |> List.filter (fun s -> not (obj.ReferenceEquals (s, best))))
+                go ((best, live, n, save, sites |> Seq.distinct |> Seq.sort |> List.ofSeq) :: chosen) (pool |> List.filter (fun s -> not (obj.ReferenceEquals (s, best))))
     go [] (List.ofArray pool)
 
 // --- rendering ------------------------------------------------------------
@@ -694,15 +753,22 @@ let opportunities minSize maxArity (units: (Place * Term) array) (read: string -
             let m = matched g parents byLabel s
             let n = m |> Array.sumBy (fun c -> g.Roots[c])
             if n >= 2 && value n s > 0.0 then
+                let m = m |> Array.sortBy (fun c -> -g.Size[c], c)
                 Some { Shaped = s; Matched = m; Consumed = m |> Array.map (consumed g s.Pattern) }
             else None)
     choose g value pool kept
-    |> List.map (fun (s, live, n, save) ->
-        let struct (u, at) = g.First[live[0]]
-        let place, term = units[u]
-        { Pattern = render term (read place.Path) s.Shaped.Pattern at
+    |> List.map (fun (s, live, n, save, sites) ->
+        // a file can change on disk after it was measured: then another use shows the pattern
+        let shown =
+            live
+            |> Seq.tryPick (fun c ->
+                let struct (u, at) = g.First[c]
+                let place, term = units[u]
+                try Some (render term (read place.Path) s.Shaped.Pattern at) with _ -> None)
+            |> Option.defaultValue "(its source changed after it was read)"
+        { Pattern = shown
           Size = s.Shaped.Size
           Arity = s.Shaped.Arity
           Uses = n
           Saving = int (Math.Round save)
-          Sites = live |> Seq.collect (fun c -> g.Units[c]) |> Seq.distinct |> Seq.map (fun u -> fst units[u]) |> List.ofSeq })
+          Sites = sites |> List.map (fun u -> fst units[u]) })

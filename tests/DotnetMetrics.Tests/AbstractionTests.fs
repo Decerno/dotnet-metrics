@@ -219,6 +219,75 @@ let tests =
             | [ a ] -> Check.equal a.Uses 3 a.Pattern
             | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
         }
+        test "F#: an assignment to a local is not pulled out" {
+            let files =
+                [ "src/A.fs",
+                  "module A\n\n"
+                  + String.concat "" [ for f, rest in [ "one", "total"; "two", "total + 1"; "three", "string total" ] ->
+                                           $"let {f} (m: Order) k =\n    let mutable total = 0\n    total <- total + compute (m.Lines.[k]) Ready.Now + format \"system\" k\n    {rest}\n\n" ] ]
+            for p in patterns Map.empty files do
+                Check.isFalse (p.Contains "total <-" && not (p.Contains "let mutable")) p
+        }
+        test "C#: the targets of a deconstruction are not parameters" {
+            let files =
+                [ "src/A.cs",
+                  cs "A" [ for n in 1 .. 3 -> $"M{n}", "int k", "int lo = 0, hi = 0; (lo, hi) = Split(Store.Default.Range(Section.Main, k), Mode.Plain, Kind.Info); Use(lo, hi);" ] ]
+            for p in patterns Map.empty files do
+                Check.isFalse (p.Contains "(?a, ?b) =" || p.Contains "(?b, ?c) =") p
+        }
+        test "a use whose parameter needs a local the pattern declares is not counted" {
+            let body arg = $"foreach (var x in Store.Default.Orders.Open.Today) {{ x.Save({arg}); }}"
+            let files =
+                [ "src/A.cs", cs "A" [ for i, arg in [ 1, "Level.High"; 2, "Level.Low"; 3, "Level.Mid"; 4, "x.Id"; 5, "Level.Top" ] -> $"M{i}", "", body arg ] ]
+            match search Map.empty files |> List.filter (fun a -> a.Pattern.StartsWith "foreach") with
+            | [ a ] ->
+                Check.equal a.Uses 4 a.Pattern
+                Check.isFalse (a.Sites |> List.exists (fun s -> s.Name = "A.M4")) "M4 passes x.Id"
+            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+        }
+        test "matches of one pattern that overlap are counted once" {
+            let files =
+                [ "src/A.cs",
+                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "Builder b", $"Emit(b.Append(Header{i}.Text, Kind.Info).Append(Body{i}.Text, Kind.Info).Append(Footer{i}.Text, Kind.Info).Append(Line{i}.End, Kind.Info));" ] ]
+            for a in search Map.empty files do
+                let appends = System.Text.RegularExpressions.Regex.Matches(a.Pattern, @"\.Append\(").Count
+                Check.isTrue (a.Uses <= 3 * (4 / appends)) $"{a.Pattern}: {a.Uses} uses"
+        }
+        test "a pattern is listed only where its uses are" {
+            let inner n = $"Format(Kind.Info, Clock.Now, Level.{n}, Target.Console, Mode.Plain)"
+            let high = inner "High"
+            let files =
+                [ "src/A.cs",
+                  cs "A" [ for i in 1 .. 3 -> $"M{i}", "", $"Log.Write(Wrap(Header.Default, {high}), Channel.Main, Retry.Never, {i});"
+                           for i, l in [ 4, "High"; 5, "Low" ] -> $"M{i}", "", $"string s = {inner l}; Use(s);" ] ]
+            match search Map.empty files |> List.filter (fun a -> a.Pattern.StartsWith "Format") with
+            | [ a ] -> Check.equal (a.Uses, a.Sites |> List.map _.Name) (2, [ "A.M4"; "A.M5" ]) a.Pattern
+            | found -> failtestf "expected one, found %A" (found |> List.map _.Pattern)
+        }
+        test "F#: a list comprehension doesn't hide the code around it" {
+            let files =
+                [ "src/A.fs",
+                  "module A\n\n"
+                  + String.concat "" [ for f in [ "one"; "two"; "three" ] ->
+                                           $"let {f} (xs: Order list) =\n    [ for x in xs -> x.Name.Trim () ] |> List.filter (fun n -> n.Length > 0) |> String.concat \", \" |> printfn \"%%s\"\n\n" ] ]
+            Check.isNonEmpty (search Map.empty files) ""
+        }
+        test "terms are dropped once searched, and not kept when the search is off" {
+            for on in [ true; false ] do
+                let r = Core.analyzeFiles [ "src/A.cs", cs "A" [ "M", "", "Use(1);" ] ] { Core.defaultOptions with Abstractions = on }
+                for f in r.Files do
+                    for fn in f.Functions do
+                        Check.isNone fn.Term $"abstractions {on}"
+        }
+        test "a file changed since it was read doesn't fail the run" {
+            let source = cs "A" [ for i in 1 .. 3 -> $"M{i}", "Order m", $"m.Status = Compute(m.Lines[{i}], Ready.Now) + Format(\"system\", {i});" ]
+            let reads = ref 0
+            let read () =
+                reads.Value <- reads.Value + 1
+                if reads.Value = 1 then source else ""
+            let r = Core.analyzeLoaded [ "src/A.cs", read ] Core.defaultOptions
+            Check.isNonEmpty (r.Abstractions |> Option.defaultValue []) ""
+        }
         test "they are looked for by default, and skipped on request" {
             let on = analyzed true
             Check.equal on.Abstractions (Some []) ""
