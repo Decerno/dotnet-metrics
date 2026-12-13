@@ -480,7 +480,7 @@ let private grammarOf (g: Graph) =
             kinds[l] <- k
             k
     let add (d: Dictionary<'k, int64>) key (n: int64) =
-        d[key] <- (match d.TryGetValue key with | true, x -> x | _ -> 0L) + n
+        d[key] <- d.GetValueOrDefault (key, 0L) + n
     let places = Dictionary<struct (int * int), int64> ()
     let filled = Dictionary<struct (int * int * int), int64> ()
     let nodes = Dictionary<int, int64> ()
@@ -511,7 +511,7 @@ let private grammarOf (g: Graph) =
 /// The bits of a pattern's concrete nodes: its root by its own kind, the rest
 /// where they stand.
 let private bitsOf (g: Graph) (gr: Grammar) (p: Pattern) =
-    let at k i l = match gr.Child.TryGetValue (struct (k, i, l)) with | true, b -> b | _ -> 0.0
+    let at k i l = gr.Child.GetValueOrDefault (struct (k, i, l), 0.0)
     let rec under k i p =
         match p with
         | PWhole c -> at k i g.Label[c] + gr.Inner[c]
@@ -552,7 +552,7 @@ let private consumed (g: Graph) (p: Pattern) c =
     out.ToArray ()
 
 let private uses (g: Graph) (spent: Dictionary<int, int>) c =
-    max 0 (g.Occurrences[c] - (match spent.TryGetValue c with | true, n -> n | _ -> 0))
+    max 0 (g.Occurrences[c] - spent.GetValueOrDefault (c, 0))
 
 /// The uses of a matched class left to pull out.
 let private rootUses (g: Graph) spent c = min g.Roots[c] (uses g spent c)
@@ -578,7 +578,7 @@ let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored arra
             | (best, lefts, n, save) :: _ ->
                 lefts |> Array.iteri (fun i taken ->
                     for k in best.Consumed[i] do
-                        spent[k] <- (match spent.TryGetValue k with | true, x -> x | _ -> 0) + taken)
+                        spent[k] <- spent.GetValueOrDefault (k, 0) + taken)
                 let live = best.Matched |> Array.indexed |> Array.filter (fun (i, _) -> lefts[i] > 0) |> Array.map snd
                 go ((best, live, n, save) :: chosen) (pool |> List.filter (fun s -> not (obj.ReferenceEquals (s, best))))
     go [] (List.ofArray pool)

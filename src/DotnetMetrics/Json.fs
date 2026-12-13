@@ -104,14 +104,16 @@ let private finding i (e: QueueEntry) =
 
 let private namedPlace (path: string) (name: string) (line: int) = obj [ "path", str path; "name", str name; "line", int' line ]
 
-let private span (p: Place) = obj [ "path", str p.Path; "name", str p.Name; "line", int' p.Line; "end_line", int' p.EndLine ]
+let private spanFields (p: Place) = [ "path", str p.Path; "name", str p.Name; "line", int' p.Line; "end_line", int' p.EndLine ]
+
+let private span (p: Place) = obj (spanFields p)
 
 let private lineRanges (ranges: LineRange list) =
     arr (ranges |> Seq.map (fun r -> obj [ "line", int' r.FromLine; "end_line", int' r.ToLine ]))
 
 /// A definition copy detection found, with whether it is test code.
 let private copySpan isTest (p: Place) =
-    obj [ "path", str p.Path; "name", str p.Name; "line", int' p.Line; "end_line", int' p.EndLine; "test", bool' (isTest p) ]
+    obj (spanFields p @ [ "test", bool' (isTest p) ])
 
 let private clone isTest (c: Clone) =
     let span = copySpan isTest
