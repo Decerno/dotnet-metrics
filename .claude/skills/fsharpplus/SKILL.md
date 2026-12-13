@@ -16,7 +16,7 @@ F#+ provides generic programming over F# types through statically resolved type 
 
 | Symptom or task | Read |
 |---|---|
-| Need a generic function or operator, `tryParse`, `memoizeN`, collection helpers, transformer operations (`lift`, `get`, `throw`), or a check that a name exists | `references/generic-functions.md` |
+| Need a generic function or operator, `tryParse`, `memoizeN`, collection helpers, `Map`/`Dict`/`Option` extension functions, transformer operations (`lift`, `get`, `throw`), or a check that a name exists | `references/generic-functions.md` |
 | Ambiguous or missing function; wrong overload picked | `references/namespaces-and-shadowing.md` |
 | FS0071, FS0030 (value restriction), FS0001, FS0073, "No overloads match" or "default type 'obj'" | `references/srtp-errors.md` |
 | `monad` CE, applicative CE, or transformer stacks | `references/computation-expressions.md` |

@@ -56,7 +56,7 @@ printfn "tryParse=%A;parse=%A" parsed strict
 
 ## Memoization
 
-`memoizeN` caches a let-bound function of any number of curried arguments. Annotate the parameters and the memoized binding.
+`memoizeN` caches a let-bound function of any number of curried arguments. Annotate the parameters and the memoized binding. The cache is a `ConcurrentDictionary` per argument, so it is thread-safe, and it never evicts: a module-level memoized binding keeps every key it was called with for the life of the process. Memoize at module level only over a bounded key set, such as interned ids. A cache used by one run on one thread is faster as a local `Dictionary`.
 
 ```fsharp
 #r "nuget: FSharpPlus, 1.9.1"
@@ -86,6 +86,18 @@ Most of these work over lists, arrays, sequences and strings; support for other 
 | `intercalate` | `'Monoid -> Foldable<'Monoid> -> 'Monoid` | `Intercalate` | `let _: string = intercalate ", " ["a"; "b"]` |
 | `toList` / `toArray` / `toSeq` | `Foldable<'T> -> 'T list`; `'T []`; `seq<'T>` | `ToList`; `ToArray`; `ToSeq` | `let _: int list = toList (ResizeArray [1; 2])` |
 | `ofSeq` / `ofList` | `seq<'T> -> Collection<'T>`; `'T list -> Collection<'T>` | `OfSeq`; `OfList` | `let _: string * int [] = (ofSeq ['a'; 'b'], ofList [1; 2])` |
+
+## Extension module functions
+
+`FSharpPlus` also extends the core modules: `Map`, `Dict`, `Dictionary`, `Option`, `Result`, `List` and others gain functions the core library lacks. They are module functions, called qualified like the core ones.
+
+| Name | Signature | Note | Compiled one-line example |
+|---|---|---|---|
+| `Map.unionWith` | `('V -> 'V -> 'V) -> Map<'K,'V> -> Map<'K,'V> -> Map<'K,'V>` | Folds the second map into the first, so put the larger map, such as a running total, first: `List.fold (Map.unionWith (+)) Map.empty counts` | `let _: Map<string, int> = Map.unionWith (+) (Map ["a", 1]) (Map ["a", 2; "b", 3])` |
+| `Map.mapValues` | `('T -> 'U) -> Map<'K,'T> -> Map<'K,'U>` | Same as generic `map` on a `Map` | `let _: Map<string, int> = Map.mapValues ((*) 10) (Map ["a", 1])` |
+| `Option.ofPair` | `bool * 'T -> 'T option` | For the `TryGetValue`, `TryParse` and `TryGetProperty` patterns | `let _: int option = Option.ofPair (System.Int32.TryParse "42")` |
+| `Option.toResultWith` | `'E -> 'T option -> Result<'T,'E>` | | `let _: Result<int, string> = Option.toResultWith "missing" (Some 1)` |
+| `Dict.tryGetValue` | `'K -> IDictionary<'K,'V> -> 'V option` | Also `Dictionary.tryGetValue` | `let _: int option = Dict.tryGetValue "a" (dict ["a", 1])` |
 
 ## Monad transformer operations
 
@@ -141,6 +153,7 @@ These names are absent from the 1.9.1 API, or mean something else in F#:
 | `liftA` | `map`; `lift2` or `lift3` for more arguments |
 | `sequence_`, `traverse_` | `sequence` or `traverse`, then `map ignore`, which keeps the outer effect |
 | `memoize` | `memoizeN`, the only memoize function |
+| `Map.findOrDefault`, `Map.tryFindOrDefault` | `Map.tryFind key m \|> Option.defaultValue fallback` |
 | `asyncResult`, `taskResult` builders | `ResultT` from `FSharpPlus.Data`, or explicit `Result` handling inside the underlying effect |
 | `sequenceResult`, `traverseResult`, `bindResult` | generic `sequence`, `traverse`, `>>=` |
 | `<>` as the monoid operator | `++` or `plus`; `<>` is F#'s inequality operator |
