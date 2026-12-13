@@ -31,10 +31,12 @@ let private none = Many []
 let private codeOf s = el "code" [ t s ]
 let private em s = el "p" [ el "em" [ t s ] ]
 
+let private textCell s = el "td" [ t s ]
+
 let private numCell (x: float option) =
     match x with
     | Some v -> El ("td", [ "data-value", string v ], [ t (Report.fmt v) ])
-    | None -> el "td" [ t "-" ]
+    | None -> textCell "-"
 
 let private intCell (x: int) = numCell (Some (float x))
 
@@ -56,7 +58,7 @@ let private leftOutNote (lead: string, rules) =
 
 let private summarySection (r: AnalysisResult) =
     section "summary" "Summary"
-        (table [] [ "Metric"; "Value" ] [ for l, v in Report.summaryRows r.Summary r.Queue -> [ el "td" [ t l ]; el "td" [ t v ] ] ]
+        (table [] [ "Metric"; "Value" ] [ for l, v in Report.summaryRows r.Summary r.Queue -> [ textCell l; textCell v ] ]
          :: (Report.leftOutLines r.LeftOut |> List.map leftOutNote))
 
 let private errorsSection (errors: FileError list) =
@@ -68,7 +70,7 @@ let private sinceBaselineSection (since: SinceBaseline option) =
     | None -> none
     | Some s ->
         let row status (e: QueueEntry) before now =
-            [ el "td" [ t status ]; el "td" [ codeOf e.Name ]; el "td" [ t $"{e.Path}:{e.Line}" ]; numCell before; numCell now ]
+            [ textCell status; el "td" [ codeOf e.Name ]; textCell $"{e.Path}:{e.Line}"; numCell before; numCell now ]
         let rows =
             (s.Fixed |> List.map (fun e -> row "fixed" e (Some e.Score) None))
             @ (s.Worse |> List.map (fun c -> row "worse" c.Entry (Some c.BeforeScore) (Some c.Entry.Score)))
@@ -126,7 +128,7 @@ let private hotspotsSection (r: AnalysisResult) =
         section "hotspots" "Hotspots"
             [ el "p" [ t (Report.hotspotsIntro r.Thresholds (defaultArg r.Days 0)) ]
               (if r.Hotspots.IsEmpty then em "none"
-               else table sortable [ "File"; "Changes"; "Cyclomatic"; "Risk" ] [ for h in r.Hotspots -> [ el "td" [ t h.Path ]; intCell h.Changes; intCell h.Complexity; numCell (Some h.Risk) ] ]) ]
+               else table sortable [ "File"; "Changes"; "Cyclomatic"; "Risk" ] [ for h in r.Hotspots -> [ textCell h.Path; intCell h.Changes; intCell h.Complexity; numCell (Some h.Risk) ] ]) ]
 
 let private unusualSection (r: AnalysisResult) =
     match r.UnusualChanges with
@@ -139,11 +141,11 @@ let private unusualSection (r: AnalysisResult) =
                    table sortable [ "Commit"; "Date"; "Entropy change"; "z"; "Files"; "Subject" ]
                        [ for c in changes ->
                              [ el "td" [ codeOf (c.Sha.Substring (0, min 8 c.Sha.Length)) ]
-                               el "td" [ t c.Date ]
+                               textCell c.Date
                                El ("td", [ "data-value", string c.Delta ], [ t (Report.signed c.Delta) ])
                                numCell c.Z
                                intCell c.Files.Length
-                               el "td" [ t c.Subject ] ] ]) ]
+                               textCell c.Subject ] ]) ]
 
 let private unusualFilesSection (r: AnalysisResult) =
     section "unusual-files" "Unusual files"
@@ -151,7 +153,7 @@ let private unusualFilesSection (r: AnalysisResult) =
           (if r.UnusualFiles.IsEmpty then em "none"
            else
                table sortable [ "File"; "Surprisal (bits a word)"; "z"; "Words" ]
-                   [ for f in r.UnusualFiles -> [ el "td" [ t f.Path ]; numCell (Some f.Surprisal); numCell (Some f.Z); intCell f.Words ] ]) ]
+                   [ for f in r.UnusualFiles -> [ textCell f.Path; numCell (Some f.Surprisal); numCell (Some f.Z); intCell f.Words ] ]) ]
 
 /// Where p is, marked when isTest says it is test code.
 let private placeText isTest (p: Place) = t ($" ({p.Path}:{p.Line}-{p.EndLine})" + if isTest p then Report.testMark else "")
@@ -177,7 +179,7 @@ let private abstractionsSection (r: AnalysisResult) top =
            | Some found ->
                Many [ table sortable [ "Saves"; "Uses"; "Params"; "Pattern"; "Where" ]
                           [ for a in List.truncate top found ->
-                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; el "td" [ t (Report.sitesText a.Sites) ] ] ]
+                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText a.Sites) ] ]
                       moreLine top found.Length ]) ]
 
 let private clonesSection (r: AnalysisResult) top =
@@ -247,7 +249,7 @@ let private filesSection (files: FileMetrics list) =
         [ El ("div", [ "class", "controls needs-js" ], [ El ("input", [ "type", "search"; "id", "files-filter"; "placeholder", "Filter by path"; "aria-label", "Filter files by path" ], []) ])
           table [ "class", "sortable"; "id", "files-table" ] [ "File"; "LOC"; "SLOC"; "Cyclomatic"; "Cognitive"; "Halstead V"; "Maintainability"; "Instability" ]
               [ for f in files |> List.sortBy _.Path ->
-                    [ el "td" [ t f.Path ]
+                    [ textCell f.Path
                       intCell f.Loc.Loc
                       intCell f.Loc.Sloc
                       intCell f.Cyclomatic
@@ -260,14 +262,14 @@ let private architectureSection (files: FileMetrics list) (edges: (string * stri
     section "architecture" "Architecture"
         [ el "h3" [ t "Coupling" ]
           table sortable [ "File"; "Efferent (Ce)"; "Afferent (Ca)"; "Instability"; "Band" ]
-              [ for f in files |> List.sortBy _.Path -> [ el "td" [ t f.Path ]; intCell f.EfferentCoupling; intCell f.AfferentCoupling; numCell f.Instability; el "td" [ t f.InstabilityBand ] ] ]
+              [ for f in files |> List.sortBy _.Path -> [ textCell f.Path; intCell f.EfferentCoupling; intCell f.AfferentCoupling; numCell f.Instability; textCell f.InstabilityBand ] ]
           el "h3" [ t "Dependencies" ]
           (if edges.IsEmpty then em "no internal dependencies"
            else el "ul" [ for a, b in List.sort edges -> el "li" [ codeOf a; t " -> "; codeOf b ] ]) ]
 
 let private thresholdsSection (r: AnalysisResult) =
     section "thresholds" "Thresholds"
-        [ table [] [ "Rule"; "Warning"; "Critical" ] [ for l, w, c in Report.thresholdRows r.Thresholds -> [ el "td" [ t l ]; el "td" [ t w ]; el "td" [ t c ] ] ] ]
+        [ table [] [ "Rule"; "Warning"; "Critical" ] [ for l, w, c in Report.thresholdRows r.Thresholds -> [ textCell l; textCell w; textCell c ] ] ]
 
 // --- the page -------------------------------------------------------------
 

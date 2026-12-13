@@ -337,13 +337,13 @@ let private tests: RoslynTests.Reader =
             | :? AwaitExpressionSyntax -> true
             | _ -> false }
 
-/// The spans of a definition's body: inside its braces, or its arrow's expression.
-let private bodySpans (n: SyntaxNode) : Text.TextSpan list =
-    let inside (block: BlockSyntax) (arrow: ArrowExpressionClauseSyntax) =
+/// The nodes a definition's body is: its block or arrow's expression, or its accessors'.
+let private bodyNodes (n: SyntaxNode) : SyntaxNode list =
+    let inside (block: BlockSyntax) (arrow: ArrowExpressionClauseSyntax) : SyntaxNode list =
         match block, arrow with
         | null, null -> []
-        | null, arrow -> [ arrow.Expression.Span ]
-        | block, _ -> [ Text.TextSpan.FromBounds (block.OpenBraceToken.Span.End, block.CloseBraceToken.SpanStart) ]
+        | null, arrow -> [ arrow.Expression ]
+        | block, _ -> [ block ]
     let accessors (list: AccessorListSyntax) =
         match list with
         | null -> []
@@ -355,6 +355,13 @@ let private bodySpans (n: SyntaxNode) : Text.TextSpan list =
     | :? IndexerDeclarationSyntax as i -> inside null i.ExpressionBody @ accessors i.AccessorList
     | :? BasePropertyDeclarationSyntax as p -> accessors p.AccessorList
     | _ -> []
+
+/// The spans of a definition's body: inside its braces, or its arrow's expression.
+let private bodySpans (n: SyntaxNode) : Text.TextSpan list =
+    bodyNodes n
+    |> List.map (function
+        | :? BlockSyntax as block -> Text.TextSpan.FromBounds (block.OpenBraceToken.Span.End, block.CloseBraceToken.SpanStart)
+        | expression -> expression.Span)
 
 let private bodyCode (helperSpans: Text.TextSpan list) (n: SyntaxNode) =
     let body = bodySpans n
@@ -541,24 +548,6 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     b.Finish (top, Terms.label "body", bodies.Length, TermFlags.None)
     b.Term
 
-/// The nodes a definition's body is: its block or arrow's expression, or its accessors'.
-let private bodyNodes (n: SyntaxNode) : SyntaxNode list =
-    let inside (block: BlockSyntax) (arrow: ArrowExpressionClauseSyntax) : SyntaxNode list =
-        match block, arrow with
-        | null, null -> []
-        | null, arrow -> [ arrow.Expression ]
-        | block, _ -> [ block ]
-    let accessors (list: AccessorListSyntax) =
-        match list with
-        | null -> []
-        | list -> list.Accessors |> List.ofSeq |> List.collect (fun a -> inside a.Body a.ExpressionBody)
-    match n with
-    | :? BaseMethodDeclarationSyntax as m -> inside m.Body m.ExpressionBody
-    | :? LocalFunctionStatementSyntax as l -> inside l.Body l.ExpressionBody
-    | :? PropertyDeclarationSyntax as p -> inside null p.ExpressionBody @ accessors p.AccessorList
-    | :? IndexerDeclarationSyntax as i -> inside null i.ExpressionBody @ accessors i.AccessorList
-    | :? BasePropertyDeclarationSyntax as p -> accessors p.AccessorList
-    | _ -> []
 
 let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq

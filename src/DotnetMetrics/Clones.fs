@@ -297,7 +297,7 @@ let private familiesOf minShared (units: Unit array) (listed: Set<int>) (scored:
                 let m = Dictionary<int, LineRange list> ()
                 lines[family] <- m
                 m
-        members[unit] <- ranges @ (match members.TryGetValue unit with | true, r -> r | _ -> [])
+        members[unit] <- ranges @ members.GetValueOrDefault (unit, [])
     for c, pairs in rows do
         for p, (id, j, _) in pairs do
             let family = find id
