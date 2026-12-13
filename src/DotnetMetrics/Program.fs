@@ -25,7 +25,8 @@ Prints the report, or writes it to out.
   --no-git          Skip git history: no churn, hotspots or unusual changes
   --no-gitignore    Analyze files git ignores too (they're left out by default)
   --duplicates-in-tests
-                    Look for near-duplicates and clones in test code too
+                    Look for near-duplicates, clones and abstractions in
+                    test code too
                     (default duplicatesInTests in the config, else off)
   --no-abstractions Skip the search for abstraction opportunities
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated

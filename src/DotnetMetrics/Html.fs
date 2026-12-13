@@ -172,14 +172,15 @@ let private duplicatesSection (r: AnalysisResult) top =
 
 let private abstractionsSection (r: AnalysisResult) top =
     section "abstractions" "Abstraction opportunities"
-        [ el "p" [ t (Report.abstractionsIntro r.Thresholds) ]
+        [ el "p" [ t (Report.abstractionsIntro r.Thresholds r.DuplicatesInTests) ]
           (match r.Abstractions with
            | None -> el "p" [ t "Not looked for ("; codeOf Abstractions.SkipFlag; t ")." ]
            | Some [] -> em "none"
            | Some found ->
+               let isTest = Report.isTestPlace r
                Many [ table sortable [ "Saves"; "Uses"; "Params"; "Pattern"; "Where" ]
                           [ for a in List.truncate top found ->
-                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText a.Sites) ] ]
+                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText isTest a.Sites) ] ]
                       moreLine top found.Length ]) ]
 
 let private clonesSection (r: AnalysisResult) top =

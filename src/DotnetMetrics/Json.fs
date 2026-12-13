@@ -230,9 +230,10 @@ let private report (r: AnalysisResult) =
           (match r.Abstractions with
            | None -> Null
            | Some found ->
+               let site = copySpan (Report.isTestPlace r)
                arr (found |> Seq.map (fun a ->
                    obj [ "pattern", str a.Pattern; "size", int' a.Size; "arity", int' a.Arity; "uses", int' a.Uses; "saving", int' a.Saving
-                         "sites", arr (a.Sites |> Seq.map span) ])))
+                         "sites", arr (a.Sites |> Seq.map site) ])))
           "tests", tests r.Tests
           "cleanup",
           obj [ "unused_private", arr (r.Cleanup.UnusedPrivate |> Seq.map (fun c -> namedPlace c.Path c.Name c.Line))

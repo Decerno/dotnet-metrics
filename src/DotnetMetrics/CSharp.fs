@@ -597,7 +597,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Lloc = lloc isHelper n
       Tokens = normalize ls code
       BodyTokens = bodyTokens structure ls (bodyCode helperSpans n)
-      Term = if kind = "test" then None else Some (termOf ls (bodyNodes n))
+      Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
         let own (t: Token) = declared |> Option.exists (fun d -> d.Line = t.Line && d.Column = t.Column)
