@@ -19,3 +19,6 @@
 - The dev VM has 2 cores, 7.7 GB of RAM and no swap. One analyzer run on dotnet/efcore or dotnet/fsharp peaks at 2–3 GB, and two at once got the OOM killer to take down the whole tmux session. Run one at a time, never alongside a build, and under a cap:
   `systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 <analyzer> <repo> <out>`
 - A JSON report on efcore is over 1 GB: write it to a file, which `Program` streams, rather than to stdout or through `Json.render`, which hold it whole.
+- To check that a change leaves a report the same, compare a section of it, not the whole file: loading a 1 GB report with `json.load` can run the VM out of memory. Read it with `mmap` and decode only the section (`"abstractions"`, `"unusual_files"`, `"cleanup"`, …) you are comparing.
+- On this VM a stage's time varies 10–30% between runs of the same code. Judge a change by `benchmarks/run.sh`'s counts and by the output, not by one run's timings. To time a change, add timers inside the stage and run both builds one after the other.
+- To find repetition in the tests, run dotnet-metrics on itself with `--include-tests --exclude 'tests/DotnetMetrics.Tests/Fixtures/**'`: the fixtures are copies on purpose.
