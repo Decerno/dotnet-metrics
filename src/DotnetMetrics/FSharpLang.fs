@@ -976,7 +976,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           BodyTokens = bodyTokens structure locals (ts |> List.filter (inRange body.Range))
-          Term = if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then None else termOf ctx locals helperRanges body
+          Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
             if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
@@ -1132,7 +1132,10 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
           BodyTokens = bodyTokens structure locals body
-          Term = None
+          Term =
+            match c.Body |> List.choose (termOf ctx locals helperRanges) with
+            | [] -> None
+            | terms -> Some (List.reduce Terms.merge terms)
           References = references locals body
           TestFacts =
             Some

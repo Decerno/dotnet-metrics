@@ -164,7 +164,7 @@ type Options =
       UnreadTestRuns: FileError list
       ApiNamespaces: string list
       ApiPaths: string list
-      /// Take test code into near-duplicate and clone detection.
+      /// Take test code into near-duplicate, clone and abstraction search.
       DuplicatesInTests: bool
       /// Look for abstraction opportunities.
       Abstractions: bool
@@ -259,7 +259,7 @@ let private withSurprisal (files: FileMetrics list) =
     let scores = List.zip (code |> List.map _.Path) (Entropy.surprisals (code |> List.map _.WordCounts)) |> Map.ofList
     files |> List.map (fun f -> { f with Surprisal = Map.tryFind f.Path scores |> Option.flatten })
 
-/// The definitions near-duplicate and clone detection compare: test code only
+/// The definitions near-duplicate, clone and abstraction search compare: test code only
 /// when inTests.
 let private copyCandidates inTests (files: FileMetrics list) =
     [ for f in files do
@@ -287,6 +287,9 @@ let private nearDuplicates limits candidates =
 
 let private withoutTerms (f: FileMetrics) =
     { f with Functions = f.Functions |> List.map (fun fn -> { fn with Term = None }) }
+
+let private withoutTestTerms (f: FileMetrics) =
+    { f with Functions = f.Functions |> List.map (fun fn -> if fn.Kind = "test" then { fn with Term = None } else fn) }
 
 /// The files, the files that couldn't be read, and how many files each
 /// generated-code rule left out. With terms, each file's source hash goes in
@@ -348,6 +351,8 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
             edges,
             files
             |> List.map (markTest opts)
+            // test code is searched for abstractions only when copies in it are looked for
+            |> List.map (if opts.DuplicatesInTests then id else withoutTestTerms)
             |> withCoupling edges
             |> List.map (fun f -> { f with Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0) })
             |> CallGraph.annotate
@@ -389,12 +394,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
             let limit = Thresholds.get limits "abstractions"
             let read = dict loaders
             let units =
-                [| for f in files do
-                       if not f.Test then
-                           for fn in f.Functions do
-                               match fn.Term with
-                               | Some term when fn.Kind <> "test" -> { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine }, term
-                               | _ -> () |]
+                [| for _, fn, place in candidates do
+                       match fn.Term with
+                       | Some term -> place, term
+                       | None -> () |]
             // a file changed since it was measured would show the wrong text
             let unchanged path =
                 let source = read[path] ()
