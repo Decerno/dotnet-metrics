@@ -444,7 +444,10 @@ let private parentsOf (g: Graph) =
 /// What a variable is bound to before a match binds it.
 let private unbound = -1
 
-let rec private matches (g: Graph) (bound: int array) p c =
+/// Does p match class c, binding its variables in bound? A variable binds only
+/// a child a parameter could stand in, or one declaring a local; a local the
+/// pattern declares, binder says, may stand anywhere, as when it was made.
+let rec private matches (g: Graph) (binder: bool array) (bound: int array) p c =
     match p with
     | PWhole k -> k = c
     | PVar i ->
@@ -458,7 +461,11 @@ let rec private matches (g: Graph) (bound: int array) p c =
             let mutable ok = true
             let mutable i = 0
             while ok && i < kids.Length do
-                ok <- matches g bound kids[i] ks[i]
+                let fits =
+                    match kids[i] with
+                    | PVar v -> binder[v] || has (TermFlags.Hole ||| TermFlags.Binder) (g.Slots[c][i])
+                    | _ -> true
+                ok <- fits && matches g binder bound kids[i] ks[i]
                 i <- i + 1
             ok)
 
@@ -524,7 +531,7 @@ let private matched (g: Graph) parents byLabel (s: Shaped) =
     |> Array.filter (fun c ->
         flagged ClassFlags.Root g.Flags[c]
         && (let bound = Array.create vars unbound
-            matches g bound s.Pattern c && passable bound))
+            matches g binder bound s.Pattern c && passable bound))
 
 // --- information ----------------------------------------------------------
 
