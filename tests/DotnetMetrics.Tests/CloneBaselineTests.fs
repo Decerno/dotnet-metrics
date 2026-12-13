@@ -13,7 +13,7 @@ let private fixtures = Path.Combine (AppContext.BaseDirectory, "Fixtures", "Clon
 
 let private clonesWith window (paths: string list) =
     let loaded = [ for p in paths -> p, File.ReadAllText (Path.Combine (fixtures, p)) ]
-    let options = { Core.defaultOptions with Thresholds = Map [ "clones", Map [ "window-tokens", float window ] ] }
+    let options = { Core.defaultOptions with Thresholds = limit "clones" "window-tokens" (float window) }
     (Core.analyzeFiles loaded options).Clones
 
 let private clonesOf paths = clonesWith Clones.window paths

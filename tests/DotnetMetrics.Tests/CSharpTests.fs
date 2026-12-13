@@ -83,7 +83,7 @@ let tests =
             Check.equal file.Language "csharp" ""
         }
         test "lint findings" {
-            let rules = (csharp lintSample).Lints |> List.map _.Rule |> List.sort
+            let rules = ruleNames (csharp lintSample) |> List.sort
             Check.equal rules [ "async-void"; "count-for-any"; "empty-catch"; "gc-collect"; "rethrow-caught"; "string-concat-in-loop" ] ""
         }
         test "tests are tests" {
@@ -169,7 +169,7 @@ let tests =
             Check.isFalse (List.contains "\"\"" f.Tokens) "no string literal in F"
         }
         test "+= in a loop is string concatenation only when it adds a string" {
-            let rules body = (csharp ("class A { void F(int[] xs) { int n = 0; var s = \"\"; foreach (var x in xs) { " + body + " } } }")).Lints |> List.map _.Rule
+            let rules body = ruleNames (csharp ("class A { void F(int[] xs) { int n = 0; var s = \"\"; foreach (var x in xs) { " + body + " } } }"))
             Check.isEmpty (rules "n += \"abc\".Length;") "an int added to"
             Check.isEmpty (rules "n += F(\"abc\");") "a call that takes a string"
             Check.equal (rules "s += \"x\";") [ "string-concat-in-loop" ] ""
@@ -177,12 +177,12 @@ let tests =
             Check.equal (rules "s += x + \",\";") [ "string-concat-in-loop" ] ""
         }
         test "a public async void method is checked for its doc comment too" {
-            let rules = (csharp "class A { public async void Fire() { } }").Lints |> List.map _.Rule |> List.sort
+            let rules = ruleNames (csharp "class A { public async void Fire() { } }") |> List.sort
             Check.equal rules [ "async-void"; "missing-docstring" ] ""
         }
         test "count-for-any in every spelling of more than none" {
             for cond in [ "xs.Count() > 0"; "0 < xs.Count()"; "xs.Count() >= 1"; "1 <= xs.Count()"; "xs.Count() != 0"; "0 != xs.Count()"; "xs.Count() == 0" ] do
-                let rules = (csharp ("class A { bool F(int[] xs) => " + cond + "; }")).Lints |> List.map _.Rule
+                let rules = ruleNames (csharp ("class A { bool F(int[] xs) => " + cond + "; }"))
                 Check.equal rules [ "count-for-any" ] cond
             for cond in [ "xs.Count() > 1"; "xs.Count() >= 0"; "xs.Count() < 0" ] do
                 Check.isEmpty (csharp ("class A { bool F(int[] xs) => " + cond + "; }")).Lints cond
@@ -198,7 +198,7 @@ let tests =
             Check.equal a.Tokens b.Tokens ""
         }
         test "a new exception thrown in a catch passes on the caught one" {
-            let rules handler = (csharp ("using System;\nclass A\n{\n    object F()\n    {\n        try { return F(); }\n        " + handler + "\n    }\n}\n")).Lints |> List.map _.Rule
+            let rules handler = ruleNames (csharp ("using System;\nclass A\n{\n    object F()\n    {\n        try { return F(); }\n        " + handler + "\n    }\n}\n"))
             for handler in
                 [ "catch (Exception ex) { throw new InvalidOperationException(\"x\"); }"
                   "catch (Exception ex) { throw new InvalidOperationException(\"x\") { Source = \"y\" }; }"

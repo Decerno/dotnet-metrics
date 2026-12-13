@@ -59,9 +59,10 @@ let private expectoIds =
 
 let private trx (results: (string * string * string) list) =
     // (class, name, outcome) as YoloDev.Expecto.TestSdk writes them: the id split at its last dot
-    let tests = results |> List.mapi (fun i (cls, name, _) -> $"<UnitTest id=\"{i}\"><TestMethod className=\"{cls}\" name=\"{name}\" /></UnitTest>") |> String.concat ""
-    let rows = results |> List.mapi (fun i (_, _, outcome) -> $"<UnitTestResult testId=\"{i}\" outcome=\"{outcome}\" duration=\"00:00:00.0100000\" startTime=\"2026-12-07T10:00:0{i}Z\" />") |> String.concat ""
-    $"<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><TestDefinitions>{tests}</TestDefinitions><Results>{rows}</Results></TestRun>"
+    results
+    |> List.mapi (fun i (cls, name, outcome) ->
+        { Class = cls; Method = name; Name = None; Outcome = outcome; Duration = "00:00:00.0100000"; Start = $"2026-12-07T10:00:0{i}Z" })
+    |> runFile
 
 /// A test with a body long enough to make clone windows.
 let private copied file =
@@ -181,14 +182,14 @@ let tests =
                       "orders", "pending one", "NotExecuted"; "orders.nested", "inner", "Passed" ]
             use tree = new TempTree ([ "probe/Probe.fsproj", "<Project><PropertyGroup><AssemblyName>Probe</AssemblyName></PropertyGroup></Project>" ])
             let path = System.IO.Path.Combine (tree.Root, "probe", "Tests.fs")
-            let r = Core.analyzeFiles [ path, expectoSource ] { Core.defaultOptions with TestRuns = [ "probe.trx", run ] }
+            let r = withRuns [ path, expectoSource ] [ "probe.trx", run ]
             let history id = (caseNamed r id).History |> Option.map (fun h -> h.Runs, h.Failures, h.LastFailure)
             Check.equal (history "orders.nested.fails") (Some (1, 1, Some "2026-12-07")) ""
             Check.equal (history "orders.adds two") (Some (1, 0, None)) ""
             Check.equal (history "top level single") (Some (1, 0, None)) "the assembly name before it"
             Check.isNone (history "orders.pending one") "not run"
             let single = "tests/S.fs", "module S\nopen Expecto\n[<Tests>]\nlet t = test \"inner\" { Expect.isTrue true \"x\" }\n"
-            let alone = Core.analyzeFiles [ single ] { Core.defaultOptions with TestRuns = [ "probe.trx", run ] }
+            let alone = withRuns [ single ] [ "probe.trx", run ]
             Check.isNone (caseNamed alone "inner").History "not by the end of another's name"
         }
         test "a prefixed result with its own parentheses is not another single test's history" {
@@ -196,7 +197,7 @@ let tests =
             use tree = new TempTree ([ "probe/Probe.fsproj", "<Project><PropertyGroup><AssemblyName>Probe</AssemblyName></PropertyGroup></Project>" ])
             let at name = System.IO.Path.Combine (tree.Root, "probe", name)
             let source m label = $"module {m}\nopen Expecto\n[<Tests>]\nlet t = test \"{label}\" {{ Expect.isTrue true \"x\" }}\n"
-            let r = Core.analyzeFiles [ at "A.fs", source "A" "foo"; at "B.fs", source "B" "foo(bar)" ] { Core.defaultOptions with TestRuns = [ "probe.trx", run ] }
+            let r = withRuns [ at "A.fs", source "A" "foo"; at "B.fs", source "B" "foo(bar)" ] [ "probe.trx", run ]
             Check.isTrue (caseNamed r "foo(bar)").History.IsSome "its own"
             Check.isNone (caseNamed r "foo").History "not a data row of foo"
         }

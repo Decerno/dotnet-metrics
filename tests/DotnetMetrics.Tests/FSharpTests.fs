@@ -83,7 +83,7 @@ let tests =
         }
         test "lint findings" {
             let file = fsharp "module M\nlet f xs = if List.length xs = 0 then xs @ [ 1 ] else xs\nlet g acc = acc @ [ 1 ]\nlet h () = try () with _ -> ()\n"
-            Check.equal (file.Lints |> List.map _.Rule |> List.sort) [ "empty-catch"; "length-for-empty"; "list-append-single"; "list-append-single" ] ""
+            Check.equal (ruleNames file |> List.sort) [ "empty-catch"; "length-for-empty"; "list-append-single"; "list-append-single" ] ""
         }
         test "a program file needs no module declaration" {
             let file = Core.analyzeSource "Program.fs" "open System\n\n[<EntryPoint>]\nlet main argv =\n    if argv.Length > 0 then 1 else 0\n"
@@ -151,7 +151,7 @@ let tests =
             Check.equal (file.Ignores |> List.map (fun m -> m.From, m.To, m.Rules)) [ 4, 5, None ] ""
         }
         test "a new exception raised in a handler passes on the caught one" {
-            let rules handler = (fsharp ("module M\nopen System\nlet f g =\n    try g ()\n    with\n    " + handler + "\n")).Lints |> List.map _.Rule
+            let rules handler = ruleNames (fsharp ("module M\nopen System\nlet f g =\n    try g ()\n    with\n    " + handler + "\n"))
             for handler in
                 [ "| ex -> raise (InvalidOperationException \"x\")"
                   "| :? IO.IOException as e -> raise (InvalidOperationException(\"x\"))"

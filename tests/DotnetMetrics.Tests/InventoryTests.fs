@@ -59,9 +59,10 @@ let private only text =
 
 let private trx (results: (string * string * string * string) list) =
     // (class, method with any data row arguments, outcome, start time)
-    let tests = results |> List.mapi (fun i (cls, name, _, _) -> $"<UnitTest id=\"{i}\"><TestMethod className=\"{cls}\" name=\"{name}\" /></UnitTest>") |> String.concat ""
-    let rows = results |> List.mapi (fun i (_, _, outcome, start) -> $"<UnitTestResult testId=\"{i}\" outcome=\"{outcome}\" duration=\"00:00:00.0{i + 1}00\" startTime=\"{start}\" />") |> String.concat ""
-    $"<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><TestDefinitions>{tests}</TestDefinitions><Results>{rows}</Results></TestRun>"
+    results
+    |> List.mapi (fun i (cls, name, outcome, start) ->
+        { Class = cls; Method = name; Name = None; Outcome = outcome; Duration = $"00:00:00.0{i + 1}00"; Start = start })
+    |> runFile
 
 [<Tests>]
 let tests =
@@ -304,7 +305,7 @@ End Namespace
             let source = "tests/T.cs", "namespace N; public class T { [Theory] public void Rows(int a) { Assert.True(true); } [Fact] public void Plain() { Assert.True(true); } }"
             let run1 = trx [ "N.T", "Rows(a: 1)", "Passed", "2026-04-01T10:00:00Z"; "N.T", "Rows(a: 2)", "Failed", "2026-04-01T10:00:01Z"; "N.T", "Plain", "Passed", "2026-04-01T10:00:02Z" ]
             let run2 = trx [ "N.T", "Rows(a: 1)", "Passed", "2026-04-02T10:00:00Z"; "Gone.Old", "Removed", "Failed", "2026-04-02T10:00:00Z" ]
-            let r = Core.analyzeFiles [ source ] { Core.defaultOptions with TestRuns = [ "a.trx", run1; "b.trx", run2; "bad.trx", "<not xml" ] }
+            let r = withRuns [ source ] [ "a.trx", run1; "b.trx", run2; "bad.trx", "<not xml" ]
             let rows = (caseNamed r "N.T.Rows").History.Value
             Check.equal (rows.Runs, rows.Failures, rows.LastFailure) (2, 1, Some "2026-04-01") "data rows fold into one result a run"
             Check.equal (caseNamed r "N.T.Plain").History.Value.Runs 1 ""
@@ -361,7 +362,7 @@ End Namespace
                 [ "Similar.Cancel_SetsStatusToCancelled", "Similar.Cancel_SetsStatus_WhenCancelled" ] ""
             Check.isGreaterThan r.Tests.Similar.Head.Similarity 0.6 "over the threshold"
             Check.equal r.Summary.SimilarTests 1 "counted in the summary"
-            let strict = Core.analyzeFiles [ source ] { Core.defaultOptions with Thresholds = Map [ "similar-tests", Map [ "max-neighbours", 0.0 ] ] }
+            let strict = Core.analyzeFiles [ source ] { Core.defaultOptions with Thresholds = limit "similar-tests" "max-neighbours" 0.0 }
             Check.isEmpty strict.Tests.Similar "no neighbours kept"
         }
         testProperty "similarity lies between the threshold and 1, the first test first" <| fun (names: FsCheck.NonEmptyString list) ->
@@ -379,9 +380,9 @@ End Namespace
                 [ "similar-tests.max-neighbours should be a whole number"; "similar-tests.min-similarity should be above 0 and at most 1" ] ""
         }
         test "similar-tests min-similarity of 0 is refused" {
-            Check.equal (Thresholds.problems (Map [ "similar-tests", Map [ "min-similarity", 0.0 ] ]))
+            Check.equal (Thresholds.problems (limit "similar-tests" "min-similarity" 0.0))
                 [ "similar-tests.min-similarity should be above 0 and at most 1" ] ""
-            Check.equal (Thresholds.problems (Map [ "similar-tests", Map [ "min-similarity", 1.0 ] ])) [] "1 is allowed"
+            Check.equal (Thresholds.problems (limit "similar-tests" "min-similarity" 1.0)) [] "1 is allowed"
         }
         test "the JSON report lists the inventory" {
             use doc = JsonDocument.Parse (Json.render (analyze [ production; csharpTests ]))
