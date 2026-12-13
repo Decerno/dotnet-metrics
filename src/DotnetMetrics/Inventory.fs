@@ -108,7 +108,7 @@ let cases (patterns: string list) (refers: Map<string * int * int, Place list>) 
                         Refers = Map.tryFind (f.Path, fn.Line, fn.Column) refers |> Option.defaultValue []
                         History =
                           history f.Language t.Id
-                          |> Option.orElse (if t.AssemblyPrefixed then assemblyOf f.Path |> Option.bind (fun a -> history f.Language (a + "." + t.Id)) else None) } ]
+                          <|> (if t.AssemblyPrefixed then assemblyOf f.Path >>= fun a -> history f.Language (a + "." + t.Id) else None) } ]
     |> List.sortBy (fun c -> c.Id, c.Place.Path, c.Place.Line)
 
 /// A test's lint findings: empty, or else without an assertion; skipped
