@@ -83,3 +83,15 @@ printfn "%A" allPositive
 printfn "%A" onePositive
 // expect: None
 ```
+
+## Design principles
+
+The members above annotate every parameter and return on purpose: the dispatcher matches their shapes. The ceremony rules in `idioms-and-antipatterns.md` apply to application code, not to instance members. Upstream's [developer guide](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/DEVELOPER_GUIDE.md#L3-L13) and [design guidelines](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/DESIGN_GUIDELINES.md#L15-L42) also list maintainer principles, "non opinionated" and "trust users": F#+ offers several ways to approach a problem and does not hide functions that could be misused. For your own instances and generic functions:
+
+- Consistency: relate names, argument types and abstractions so users can guess behaviour without reading the source.
+- Non intrusive: do not change F# or FSharp.Core behaviour; anything that must goes in a module the user has to `open`.
+- This is F#: translate ideas from other languages to F# standards.
+- Name generic functions like the module ones: `map`, not `fmap`; match F# names first (`foldBack`, not `foldRight`).
+- Give a generic function a non-generic counterpart where possible: generic `map3` alongside `Option.map3` and `Result.map3`.
+- When you define an abstraction, require the well-known operator as the static member: `>>=`, not a named `bind`, so the type's operator also works without F#+.
+- Write `'T`, not `'a`, in signatures.

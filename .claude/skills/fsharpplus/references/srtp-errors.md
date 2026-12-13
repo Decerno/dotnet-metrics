@@ -1,6 +1,6 @@
 # SRTP error guide
 
-The failing snippets below were run separately with .NET 8 FSI and the pinned package. Diagnostics omit the temporary filename and the long remainder of overload lists. Each corrected snippet was also run separately and passed.
+Each case gives a failing snippet, its diagnostic (filename and the long tail of overload lists omitted), and a corrected snippet.
 
 ## 1. No `Map` instance
 

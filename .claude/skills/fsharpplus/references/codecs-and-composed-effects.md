@@ -2,7 +2,7 @@
 
 ## Codec pattern
 
-Compose an in-memory decoder and encoder from reusable effects. The pattern appears in [Fleece's Encoder, Decoder, and Codec definitions](https://github.com/fsprojects/Fleece/blob/9e1adf600f2ac01ade12fdb87e64c5eb3c32c296/src/Fleece/Fleece.fs#L113-L123).
+Compose an in-memory decoder and encoder from reusable effects. The pattern appears in [Fleece's Encoder, Decoder, and Codec definitions](https://github.com/fsprojects/Fleece/blob/9e1adf600f2ac01ade12fdb87e64c5eb3c32c296/src/Fleece/Fleece.fs#L113-L123). This is neither a Fleece API tutorial nor a compatible replacement.
 
 ```fsharp
 #r "nuget: FSharpPlus, 1.9.1"
@@ -46,9 +46,8 @@ Generic `throw` fails the decoder without naming the stack; it lifts the error
 through `ReaderT` into `Result`. `tryParse` accepts more than
 `System.Int32.TryParse`, so `"1,000"` decodes as 1000; keep `Int32.TryParse`
 when existing data must reject such input. The decoder and encoder are both
-exercised and round-tripped. This is neither a Fleece API tutorial nor a
-compatible replacement. A plain pair of functions is often clearer until
-reusable effect composition is needed.
+exercised and round-tripped. Use this shape where the codebase already composes
+effects this way; a plain pair of functions is enough until it does.
 
 ## Asynchronous optional routing
 
@@ -85,6 +84,6 @@ printfn "traces=%A;%A" selectedTrace unmatchedTrace
 
 Construction does not run the `async`; `OptionT.run` plus
 `Async.RunSynchronously` is the explicit boundary. A rejected branch never logs
-`run`, fallback executes once, and all-unmatched is `None`. For one or two
-routes, a concrete `Async<option<_>>` function may be cheaper and clearer. See
-[transformers](computation-expressions.md#transformers).
+`run`, fallback executes once, and all-unmatched is `None`. Use this shape where
+the codebase already composes effects this way; do not introduce a transformer
+stack for one or two routes. See [transformers](computation-expressions.md#transformers).

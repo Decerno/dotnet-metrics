@@ -24,7 +24,7 @@ let resultValue: Result<int, string> = monad {
     return x + 1 }
 ```
 
-The lazy `monad` above and the strict `monad'` both compile for `option` and `Result` and give the same value. Neither type has a delay of its own, so `monad` runs the body at once anyway. `monad'` says so directly, which is why the repository's rough guide suggests it for `option`, `Result`, and `Choice`. The choice matters for types that can delay, such as `Async`, `Lazy`, `seq`, and functions, where `monad` defers the body until the value is run.
+The lazy `monad` above and the strict `monad'` both compile for `option` and `Result` and give the same value. Neither type has a delay of its own, so `monad` runs the body at once anyway; `monad'` says so directly. The choice matters for types that can delay, such as `Async`, `Lazy`, `seq`, and functions, where `monad` defers the body until the value is run. Rough guide: `monad'` for `option`, `Result` and `Choice`; `monad` for `Async`, `Lazy` and `seq`; `monad.plus'` for `list` used additively.
 
 ## Telling the builder its type
 
@@ -64,7 +64,9 @@ printfn "%A" (check "" -1)
 // expect: Failure ["name"; "age"]
 ```
 
-`check` accumulates both errors because `Validation`'s own `<*>` and `Lift2` combine failures ([Validation.fs](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Data/Validation.fs#L41-L50)). On `Result`, `applicative` keeps the first error; use `zapp` there.
+This shows the type-argument form, not a replacement for `task { }`: built-in `task { }` stays the default for `Task` code, and the "Built-in builders" item in [exceptions that override style](idioms-and-antipatterns.md#exceptions-that-override-style) says why.
+
+`check` accumulates both errors because `Validation`'s own `<*>` and `Lift2` combine failures ([Validation.fs](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Data/Validation.fs#L41-L50)). On `Result`, `applicative` keeps the first error; use `zapp` there ([diagnostic semantics](validation-and-custom-types.md#diagnostic-semantics)).
 
 Use a type argument when one builder alias serves many expressions, or when no binding is available to annotate. Otherwise annotating the binding or the function's return type is the more common form.
 
@@ -96,7 +98,7 @@ Without the `(ask: Stack<string>)` annotation this block fails with FS0071; [SRT
 
 ## Applicative computation expressions
 
-Version 1.9.1 provides sequential `applicative`, `applicative2`, and `applicative3`, plus non-sequential/zip `zapp`, `zapp2`, and `zapp3`. The older names `applicative'`, `applicative2'`, and `applicative3'` remain but are obsolete aliases for the `zapp` family.
+Version 1.9.1 provides sequential `applicative`, `applicative2`, and `applicative3`, plus zip `zapp`, `zapp2`, and `zapp3`. The older names `applicative'`, `applicative2'`, and `applicative3'` remain but are obsolete aliases for the `zapp` family.
 
 ```fsharp
 #r "nuget: FSharpPlus, 1.9.1"
@@ -109,7 +111,7 @@ let combined: int option = applicative {
 
 ### Independent Result checks with zapp
 
-Use `zapp` for independent Result-returning checks with appendable errors. In contrast, `applicative` uses ordinary `lift2` and keeps the first Result error, even though it also uses `and!`.
+`zapp` accumulates Result errors; `applicative` uses ordinary `lift2` and keeps the first, even though both use `and!`. For when to use `zapp` and the error-type requirement, see [diagnostic semantics](validation-and-custom-types.md#diagnostic-semantics).
 
 ```fsharp
 #r "nuget: FSharpPlus, 1.9.1"
@@ -134,4 +136,4 @@ printfn "ordinary=%A" firstError
 // expect: ordinary=Error ["name"]
 ```
 
-`zapp`'s [MergeSources uses generic map2](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Builders.fs#L313-L320). Error accumulation depends on the Result error type supporting F#+'s append/`Plus` operation. Non-sequential does not mean parallel; `and!` syntax alone promises neither concurrency nor accumulation. Use bind/`monad'` when a later check depends on an earlier successful value. See [operation selection and Validation compatibility](idioms-and-antipatterns.md#independent-result-validation).
+`zapp`'s [MergeSources uses generic map2](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Builders.fs#L313-L320).

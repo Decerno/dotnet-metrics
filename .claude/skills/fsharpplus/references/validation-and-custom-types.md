@@ -4,7 +4,11 @@
 
 Accumulate independent diagnostics while keeping dependent checks short-circuiting. The distinction appears in [SafetyFirst error combination](https://github.com/ntwilson/SafetyFirst/blob/973fba6d9de8efce8b9f986775cf6b70a82c236f/SafetyFirst/ResultModule.fs#L12-L20) and [LABS warning transformation](https://github.com/labs-lang/labs/blob/482cf8f22db96eab844cab5677eda6b9ad7b8680/Frontend/Outcome.fs#L20-L29).
 
-For Result-returning checks, use `zapp` directly rather than converting through `Validation`. Here the trace shows that both independent check functions run, in deterministic left-to-right order.
+For independent checks that return `Result`, use `zapp { let! ... and! ... }` and use it throughout the codebase. It accumulates errors directly, so no `Validation` conversion is needed. A [constructor chain](#constructor-chains), `f <!> a <.> b`, is the equivalent layout upstream uses; it is interchangeable with `zapp` for Result, not a second default.
+
+The error type must support F#+'s append/`Plus` operation, such as `string list`. For dependent checks, use `>>=` or a monadic CE: an `Error` skips the later binder, not work already evaluated before binding.
+
+Here the trace shows that both independent check functions run, in deterministic left-to-right order.
 
 ```fsharp
 #r "nuget: FSharpPlus, 1.9.1"
@@ -22,7 +26,7 @@ let validate n a : Result<string * int, string list> = zapp {
     and! validAge = age a
     return validName, validAge }
 let both = validate "" 12
-let bothTrace = trace |> Seq.toList
+let bothTrace: string list = toList trace
 let nameOnly = validate "" 35
 let ageOnly = validate "Ada" 12
 let success = validate "Ada" 35
@@ -42,11 +46,33 @@ printfn "dependent=%A;calls=%d" dependent dependentCalls
 // expect: dependent=Error ["missing id"];calls=0
 ```
 
-The error type must support F#+'s append/`Plus` operation. Neither non-sequential applicatives nor `and!` alone guarantee parallel execution. The builder determines accumulation: `applicative` on Result keeps the first error, whereas `zapp` accumulates. Binding skips a later binder but cannot undo eagerly performed work. See [operation selection and existing Validation APIs](idioms-and-antipatterns.md#independent-result-validation) for a compiled comparison and pinned upstream sources. The external examples above motivate the diagnostic pattern; the Result-native implementation here uses FSharpPlus 1.9.1's non-sequential applicative.
+`Result.bind` is spelled out to show the short-circuit; `>>=` is the same operation and the F#+ spelling to use in code. The external examples above motivate the diagnostic pattern; the Result-native implementation here uses FSharpPlus 1.9.1's zip (non-sequential) applicative.
+
+### Operations that accumulate
+
+The builder or operator selects the behaviour; `and!` syntax alone promises neither accumulation nor concurrency. On `Result`, `zapp`, generic `map2` and `(<.>)` accumulate, while `applicative`, `lift2`, `(<*>)` and qualified `Result.map2` keep the first error. Do not replace generic `map2` with `Result.map2` when accumulation is intended: this is a semantic exception, not a choice of spelling. Zip applicatives describe how effects combine; they do not guarantee parallel execution.
+
+```fsharp
+#r "nuget: FSharpPlus, 1.9.1"
+open FSharpPlus
+let badName: Result<string, string list> = Error ["name"]
+let badAge: Result<int, string list> = Error ["age"]
+let accumulated: Result<string * int, string list> = map2 tuple2 badName badAge
+let zipped: Result<string * int, string list> = tuple2 <!> badName <.> badAge
+let ordinary: Result<string * int, string list> = lift2 tuple2 badName badAge
+let applied: Result<string * int, string list> = tuple2 <!> badName <*> badAge
+let qualified: Result<string * int, string list> = Result.map2 tuple2 badName badAge
+printfn "accumulate=%A;%A" accumulated zipped
+// expect: accumulate=Error ["name"; "age"];Error ["name"; "age"]
+printfn "first=%A;%A;%A" ordinary applied qualified
+// expect: first=Error ["name"];Error ["name"];Error ["name"]
+```
+
+Pinned FSharpPlus 1.9.1 sources: [zip apply and generic Map2](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Control/ZipApplicative.fs#L98-L159) call `Result.apply2With Plus.Invoke`; [error combination](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Extensions/Result.fs#L177-L181) appends left-to-right. Compare [ordinary Result apply/map2](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Extensions/Result.fs#L22-L50) and [Validation instances](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/src/FSharpPlus/Data/Validation.fs#L274-L308).
 
 ### Constructor chains
 
-Upstream F#+ code builds a value from independent checks with operators, one per line: the constructor, then `<!>`, then one apply per field. On `Result`, use `<.>` so errors accumulate; `<*>` would keep only the first. `curryN` turns a tupled `Create` into the curried function the chain needs.
+Upstream F#+ code builds a value from independent checks with operators, one per line: the constructor, then `<!>`, then one apply per field. On `Result`, use `<.>` so errors accumulate; `<*>` would keep only the first. The chain and the `zapp` block above are interchangeable for Result; prefer `zapp` throughout the codebase. `curryN` turns a tupled `Create` into the curried function the chain needs.
 
 ```fsharp
 #r "nuget: FSharpPlus, 1.9.1"
@@ -71,6 +97,21 @@ printfn "chain=%A;%A" (mkSignup "" "ada" 12) firstOnly
 // expect: chain=Error ["empty name"; "no @ in email"; "under age"];Error ["empty name"]
 printfn "ok=%A" (map (fun s -> s.Name, s.Age) (mkSignup "Ada" "ada@example.org" 35))
 // expect: ok=Ok ("Ada", 35)
+```
+
+### Existing Validation APIs
+
+`Validation` remains supported; the 1.9.1 source does not justify calling it deprecated. Its ordinary applicative accumulates appendable errors, which can matter for existing APIs or generic algorithms expressed through ordinary `lift2`/`(<*>)` rather than zip operations. It has no generic monadic `Bind`. Keep it at such boundaries; do not convert Result checks to `Validation` solely to accumulate errors.
+
+```fsharp
+#r "nuget: FSharpPlus, 1.9.1"
+open FSharpPlus
+open FSharpPlus.Data
+let left: Validation<string list, string> = Failure ["name"]
+let right: Validation<string list, int> = Failure ["age"]
+let existingApi: Validation<string list, string * int> = lift2 tuple2 left right
+printfn "%A" (Validation.toResult existingApi)
+// expect: Error ["name"; "age"]
 ```
 
 When the checks already return `Validation` (for example from an existing API), its ordinary `<*>` accumulates. `<*` runs a check for its errors and keeps the left value, which suits smart constructors that test one input several ways.
@@ -104,7 +145,7 @@ printfn "signup=%A" (signup "" "ada" 12)
 // expect: signup=Failure ["name is empty"; "no @ in email"; "no . in email"; "under age"]
 ```
 
-These follow the layout of the [F#+ Validation page](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/docsrc/content/type-validation.fsx#L125-L129) and its [smart constructors](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/docsrc/content/type-validation.fsx#L194-L198), with `curryN` as in the [Free monad page](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/docsrc/content/type-free.fsx#L97-L102). The `zapp` block above and these chains are interchangeable for Result; pick the one the surrounding code uses. Do not convert Result checks to `Validation` just to use `<*>`; see [existing Validation APIs](idioms-and-antipatterns.md#existing-validation-apis).
+The chains here follow the layout of the [F#+ Validation page](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/docsrc/content/type-validation.fsx#L125-L129) and its [smart constructors](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/docsrc/content/type-validation.fsx#L194-L198), with `curryN` as in the [Free monad page](https://github.com/fsprojects/FSharpPlus/blob/d1643d2ac9346c6b2e6bf52765a0648177b5ed9e/docsrc/content/type-free.fsx#L97-L102).
 
 ## Domain containers
 
@@ -145,7 +186,7 @@ type NonEmpty<'T> = One of 'T | More of 'T * NonEmpty<'T> with
     static member Create values =
         let rec build = function
             | [x] -> Some (One x)
-            | h :: t -> build t |> Option.map (fun tail -> More (h, tail))
+            | h :: t -> build t |>> fun tail -> More (h, tail)
             | [] -> None
         build values
     static member Map (source: NonEmpty<'T>, mapping: 'T -> 'U) : NonEmpty<'U> =
@@ -172,3 +213,24 @@ printfn "empty=%A" (NonEmpty.Create ([]: int list))
 
 In a compiled library, hide the union cases behind a signature so callers must use `Create`; the standalone script keeps it visible because inline SRTP members cannot reference a private representation. See
 [exact static-member shapes](extending-types.md).
+
+### NonEmptyList and DList
+
+`FSharpPlus.Data` already ships two containers that cover common invariants. Use `NonEmptyList` when emptiness would be invalid and consumers need a guaranteed head. `singleton` always succeeds; `ofList` throws `ArgumentException` on an empty list, and `tryOfList` is the option-returning form. Use `DList` when repeatedly appending lists before one final conversion, avoiding repeated left-list traversal. `DList.append left right` keeps `left` first.
+
+```fsharp
+#r "nuget: FSharpPlus, 1.9.1"
+open FSharpPlus
+open FSharpPlus.Data
+let one: NonEmptyList<int> = NonEmptyList.singleton 1
+let some: NonEmptyList<int> option = NonEmptyList.tryOfList [1; 2]
+let none: NonEmptyList<int> option = NonEmptyList.tryOfList []
+let unchecked: NonEmptyList<int> = NonEmptyList.ofList [3]
+let built: DList<int> = DList.append (DList.singleton 1) (DList.singleton 2)
+printfn "%A" none
+// expect: None
+printfn "%A" (NonEmptyList.toList unchecked)
+// expect: [3]
+printfn "%A" (DList.toList built)
+// expect: [1; 2]
+```
