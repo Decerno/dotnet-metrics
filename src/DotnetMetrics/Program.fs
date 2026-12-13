@@ -97,7 +97,7 @@ let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> 
     | "--no-git" :: rest -> parseArgs { opts with Git = false } rest
     | "--no-gitignore" :: rest -> parseArgs { opts with Gitignore = false } rest
     | "--duplicates-in-tests" :: rest -> parseArgs { opts with DuplicatesInTests = true } rest
-    | "--no-abstractions" :: rest -> parseArgs { opts with Abstractions = false } rest
+    | Abstractions.SkipFlag :: rest -> parseArgs { opts with Abstractions = false } rest
     | "--format" :: rest ->
         value (fun v -> if v = "htm" then None else formatOf v) "--format takes md, json, html or sarif" (fun f -> { opts with Format = Some f }) rest
     | "--top" :: rest -> value count "--top takes a number" (fun n -> { opts with Top = n }) rest

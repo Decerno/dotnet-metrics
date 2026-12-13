@@ -24,6 +24,39 @@ let label (text: string) =
 
 let labelText id = lock names (fun () -> names[id])
 
+/// A label's text: its kind, then the words it holds.
+let labelOf (kind: string) (words: string) = kind + " " + words
+
+/// A label's kind: its text up to the words.
+let kindOf (text: string) =
+    match text.IndexOf ' ' with
+    | -1 -> text
+    | i -> text.Substring (0, i)
+
+/// Kinds of node a front end makes up, beside its language's own syntax.
+type MadeUp =
+    /// A local or parameter, by its name.
+    | Local = 0
+    /// The node over a definition's bodies.
+    | Body = 1
+    /// F#: an assignment to a local, x <- v.
+    | LocalSet = 2
+    /// F#: an assignment to a local's member, x.Name <- v.
+    | DotSet = 3
+    /// F#: a local's member, x.Name.
+    | DotGet = 4
+    /// F#: an operator over its operands, as C# has it.
+    | Infix = 5
+
+/// The label of a made-up node holding words.
+let madeUp (kind: MadeUp) words = labelOf (string kind) words
+
+/// The label of a local or parameter, by its name.
+let localText name = madeUp MadeUp.Local name
+
+/// The label of the node over a definition's bodies.
+let bodyText = string MadeUp.Body
+
 /// A term built node by node: a node is added before its children, and told
 /// how many it has and what it is once they are in.
 type Builder () =

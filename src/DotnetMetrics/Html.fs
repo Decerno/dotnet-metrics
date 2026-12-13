@@ -174,7 +174,7 @@ let private abstractionsSection (r: AnalysisResult) top =
     section "abstractions" "Abstraction opportunities"
         [ el "p" [ t (Report.abstractionsIntro r.Thresholds) ]
           (match r.Abstractions with
-           | None -> el "p" [ t "Not looked for ("; codeOf "--no-abstractions"; t ")." ]
+           | None -> el "p" [ t "Not looked for ("; codeOf Abstractions.SkipFlag; t ")." ]
            | Some [] -> em "none"
            | Some found ->
                Many [ table sortable [ "Saves"; "Uses"; "Params"; "Pattern"; "Where" ]

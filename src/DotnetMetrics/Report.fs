@@ -215,7 +215,7 @@ let sitesText (sites: Place list) =
 let renderAbstractions (r: AnalysisResult) top =
     "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds + "\n\n"
     + (match r.Abstractions with
-       | None -> "Not looked for (`--no-abstractions`).\n"
+       | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
        | Some [] -> "_none_\n"
        | Some found ->
            "| Saves | Uses | Params | Pattern | Where |\n|---|---|---|---|---|\n"
