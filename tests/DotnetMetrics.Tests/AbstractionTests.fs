@@ -272,6 +272,16 @@ let tests =
                                            $"let {f} (xs: Order list) =\n    [ for x in xs -> x.Name.Trim () ] |> List.filter (fun n -> n.Length > 0) |> String.concat \", \" |> printfn \"%%s\"\n\n" ] ]
             Check.isNonEmpty (search Map.empty files) ""
         }
+        test "copies are paired however many unlike ones sort between them" {
+            // each copy's condition is shared by ten that call something else,
+            // which no pattern can span with it, and which sort right after it
+            let body condition call = $"if (Level == {condition}) {{ {call}(Store.Default.Orders, Format(\"system\", Ready.Now), Kind.Info); }}"
+            let methods =
+                [ for c in 1 .. 3 -> $"M{c}", "", body c "Log.Write"
+                  for i in 0 .. 29 -> $"N{i}", "", body (i % 3 + 1) $"Other{i}" ]
+            let found = patterns Map.empty [ "src/A.cs", cs "A" methods ]
+            Check.isTrue (found |> List.exists (fun p -> p.StartsWith "if (Level == ?a) { Log.Write(")) (String.concat "\n" found)
+        }
         test "F#: a let! stays inside its computation expression" {
             let files =
                 [ "src/A.fs",
