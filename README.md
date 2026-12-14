@@ -464,11 +464,19 @@ wrapped in a small `Check` module in `tests/DotnetMetrics.Tests/Support.fs`.
 
 The project uses [FSharpPlus](https://github.com/fsprojects/FSharpPlus) where it
 fits, for example in config validation, which accumulates every error with
-`traverse` and `zapp`. The agent skill for it is in `.claude/skills/fsharpplus`.
+`traverse` and `zapp`.
 [Fleece](https://github.com/fsprojects/Fleece) writes the SARIF log and reads a
 `--baseline` report back; the JSON report itself is written by `Json.fs` as it
-is walked, since on large projects it is too big to build whole. The agent
-skill for Fleece is in `.claude/skills/fleece`.
+is walked, since on large projects it is too big to build whole.
+
+### Agent skills
+
+The [FSharpPlus](.agents/skills/fsharpplus/SKILL.md) and
+[Fleece](.agents/skills/fleece/SKILL.md) skills live in `.agents/skills/`,
+where Codex discovers them. GitHub Copilot and Claude Code have entry points
+in `.github/skills/` and `.claude/skills/` that link to the same guides.
+Edit the shared guides, references, and scripts in `.agents/skills/`. If a
+skill's description changes, update its discovery entries as well.
 
 ### Benchmarks
 
