@@ -31,10 +31,14 @@ let run (script: string) =
 
 let work = Directory.CreateTempSubdirectory "check-examples"
 
-let failures =
+/// Each file's blocks, read with \n line endings so a CRLF checkout matches too.
+let files =
     [ for path in fsi.CommandLineArgs |> Array.skip 1 do
-          let text = File.ReadAllText path
-          let all = blocks text
+          let text = File.ReadAllText(path).ReplaceLineEndings "\n"
+          path, text, blocks text ]
+
+let failures =
+    [ for path, text, all in files do
           let header, body = if text.Contains "Every block assumes" && not all.IsEmpty then all.Head, all.Tail else "", all
           for i, block in List.indexed body do
               let script = Path.Combine (work.FullName, $"block{i + 1}.fsx")
@@ -51,4 +55,7 @@ let failures =
                   yield path, i + 1 ]
 
 work.Delete true
-exit (if failures.IsEmpty then 0 else 1)
+
+let checkedAny = files |> List.exists (fun (_, _, all) -> not all.IsEmpty)
+if not checkedAny then printfn "FAIL no fsharp blocks in the given files"
+exit (if failures.IsEmpty && checkedAny then 0 else 1)
