@@ -205,13 +205,13 @@ let renderDuplicates (r: AnalysisResult) top =
 
 let abstractionsIntro (limits: Limits) inTests =
     let a = Thresholds.get limits "abstractions"
-    let minSize, maxArity = a "min-size", a "max-arity"
+    let minSize, maxArity, minUses = a "min-size", a "max-arity", a "min-uses"
     "Code shapes that recur often enough for one method to replace them. "
     + "Each pattern is the most specific code its uses share, with ?a, ?b and so on where they differ; "
     + "a local the pattern declares stays a local of the new method, not a parameter. "
     + "Saves is roughly how many bits extracting it removes, each syntax node weighed by how unlikely the code's own grammar finds it where it stands: every use becomes a call, less the new method. "
     + (if inTests then "Test code included, marked (test); " else "Tests aside; ")
-    + $"patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters."
+    + $"patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters, used at least {fmt minUses} times."
 
 let sitesShown = 3
 

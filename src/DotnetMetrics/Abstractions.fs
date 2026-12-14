@@ -45,10 +45,13 @@ let window = 8
 let depth = 16
 
 /// How many opportunities the result keeps.
-let kept = 50
+let maxResults = 50
 
 /// The fewest uses that make a pattern worth a method.
 let minUses = 2
+
+/// What a search looks for: the project's abstractions thresholds.
+type Search = { MinSize: int; MaxArity: int; MinUses: int; MaxResults: int }
 
 /// The nodes a method's definition costs beyond its body and a node per
 /// parameter, as Stitch counts them.
@@ -387,7 +390,7 @@ let private rigidKeys (g: Graph) labelHash =
         keys[c] <- h
     keys
 
-let private candidatePairs (g: Graph) (ids: int array) window =
+let private candidatePairs (g: Graph) (ids: int array) window minUses =
     let labelHash = labelHashes ()
     let rigid = rigidKeys g labelHash
     let buckets = Dictionary<int64, List<int>> ()
@@ -644,7 +647,7 @@ let private rootUses (g: Graph) spent c = min g.Roots[c] (uses g spent c)
 /// This stands in for Stitch's rewriting of the code after each abstraction:
 /// a use is left only where none of the code it takes up was taken already,
 /// so a pattern that holds, or sits inside, a chosen one drops out.
-let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) top =
+let private choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) minUses top =
     let spent = Dictionary<int, int> ()
     // per class, the units of its root occurrences no chosen pattern has taken yet
     let remaining = Dictionary<int, List<int>> ()
@@ -787,12 +790,13 @@ let private render (term: Term) (source: string) (p: Pattern) at =
 
 /// The abstractions worth extracting from definitions, most saving first.
 /// read gives a path's source, to show each pattern as written.
-let opportunities minSize maxArity (units: (Place * Term) array) (read: string -> string) : Abstraction list =
+let opportunities (search: Search) (units: (Place * Term) array) (read: string -> string) : Abstraction list =
+    let { MinSize = minSize; MaxArity = maxArity; MinUses = minUses } = search
     let g = graphOf minSize (Array.map snd units)
     let ids =
         [| for c in 0 .. g.Label.Length - 1 do
                if g.Size[c] >= minSize && flagged ClassFlags.Root g.Flags[c] then c |]
-    let shapes = patternsOf g minSize maxArity (candidatePairs g ids window)
+    let shapes = patternsOf g minSize maxArity (candidatePairs g ids window minUses)
     let value: int -> Shaped -> float =
         let gr = grammarOf g
         let measured = Dictionary<Pattern, struct (float * int voption)> (HashIdentity.Structural)
@@ -822,7 +826,7 @@ let opportunities minSize maxArity (units: (Place * Term) array) (read: string -
                 let m = m |> Array.sortBy (fun c -> -g.Size[c], c)
                 Some { Shaped = s; Matched = m; Consumed = m |> Array.map (consumed g s.Pattern) }
             else None)
-    choose g value pool kept
+    choose g value pool minUses search.MaxResults
     |> List.map (fun (s, live, n, save, sites) ->
         // a file can change on disk after it was measured: then another use shows the pattern
         let shown =

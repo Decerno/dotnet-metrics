@@ -397,7 +397,9 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let abstractions =
         if not opts.Abstractions then None
         else
-            let limit = Thresholds.get limits "abstractions"
+            let limit key = int (Thresholds.get limits "abstractions" key)
+            let search: Abstractions.Search =
+                { MinSize = limit "min-size"; MaxArity = limit "max-arity"; MinUses = limit "min-uses"; MaxResults = limit "max-results" }
             let read = dict loaders
             let units =
                 [| for _, fn, place in candidates do
@@ -409,7 +411,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
-            Some (timed "abstractions" (fun () -> Abstractions.opportunities (int (limit "min-size")) (int (limit "max-arity")) units unchanged))
+            Some (timed "abstractions" (fun () -> Abstractions.opportunities search units unchanged))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
     let similar = Thresholds.get limits "similar-tests"
