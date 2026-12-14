@@ -81,11 +81,10 @@ let private flag root key : Result<bool option, string list> =
 
 /// includeTests, under its name or its old one, not both.
 let private includeTests root : Result<bool option, string list> =
-    match flag root "includeTests", flag root oldIncludeTests with
-    | Ok (Some _), Ok (Some _) -> Error [ $"includeTests and {oldIncludeTests}, its old name, are both set" ]
-    | Ok n, Ok o -> Ok (Option.orElse o n)
-    | Error e, Ok _ | Ok _, Error e -> Error e
-    | Error e1, Error e2 -> Error (e1 @ e2)
+    tuple2 <!> flag root "includeTests" <.> flag root oldIncludeTests
+    >>= function
+        | Some _, Some _ -> Error [ $"includeTests and {oldIncludeTests}, its old name, are both set" ]
+        | named, old -> Ok (named <|> old)
 
 let private objectEntries (v: JsonElement) = v.EnumerateObject () |> Seq.map (fun p -> p.Name, p.Value) |> List.ofSeq
 

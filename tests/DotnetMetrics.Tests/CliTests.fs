@@ -79,6 +79,9 @@ let tests =
             Check.isTrue (json [] """{ "includeTests": true }""") "the config"
             Check.isTrue (json [] """{ "duplicatesInTests": true }""") "the old config key"
             Check.stringContains (error """{ "includeTests": "yes" }""") "includeTests takes true or false" ""
+            let both = error """{ "includeTests": "yes", "duplicatesInTests": 1 }"""
+            Check.stringContains both "includeTests takes true or false" "each key's problem"
+            Check.stringContains both "duplicatesInTests takes true or false" "each key's problem"
             Check.stringContains (error """{ "includeTests": true, "duplicatesInTests": false }""") "includeTests and duplicatesInTests, its old name, are both set" ""
         }
         test "the config's thresholds and excludes apply" {
