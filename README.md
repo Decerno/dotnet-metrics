@@ -171,7 +171,7 @@ the like are tests wherever they are.
 | `hotspot` | `{ "warning": 0.5, "critical": 0.8, "min-changes": 3, "changes-floor": 20, "complexity-floor": 100 }` |
 | `unusual` | `{ "z": 3.0 }` |
 | `duplicates` | `{ "max-distance": 0.35, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
-| `abstractions` | `{ "min-size": 8, "max-arity": 4 }` |
+| `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
@@ -179,6 +179,12 @@ the like are tests wherever they are.
 and `min-tokens-fsharp` in F#, which says the same in fewer tokens: the
 editing-scenario function takes 51 tokens in C#, 42 in VB and 38 in F#. A config
 that sets only `min-tokens` gets three quarters of it for F#.
+
+`abstractions` looks for patterns of at least `min-size` syntax nodes that take
+at most `max-arity` parameters and are used at least `min-uses` times; set it to
+3 to list only what the rule of three would extract. The report keeps the
+`max-results` opportunities that save most. `--top` only limits how many of
+them Markdown and HTML show.
 
 `clones` cuts each body into windows of `window-tokens` tokens, one starting
 at every token, and lists a definition when at least `min-density` of its

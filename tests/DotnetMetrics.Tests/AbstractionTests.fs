@@ -56,9 +56,16 @@ let tests =
             Check.isLessThan (Abstractions.saving 10.0 1024L 2.0 4 2) 0.0 "two small uses don't pay"
         }
         test "the thresholds default and check their values" {
-            Check.equal (Map.find "abstractions" Thresholds.defaults) (Map [ "max-arity", 4.0; "min-size", 8.0 ]) ""
-            Check.isEmpty (Thresholds.problems (Map [ "abstractions", Map [ "min-size", 12.0; "max-arity", 3.0 ] ])) ""
+            Check.equal
+                (Map.find "abstractions" Thresholds.defaults)
+                (Map [ "max-arity", 4.0; "max-results", 50.0; "min-size", 8.0; "min-uses", 2.0 ])
+                ""
+            Check.isEmpty
+                (Thresholds.problems (Map [ "abstractions", Map [ "min-size", 12.0; "max-arity", 3.0; "min-uses", 3.0; "max-results", 10.0 ] ]))
+                ""
             Check.equal (Thresholds.problems (limit "abstractions" "min-size" 2.5)) [ "abstractions.min-size should be a whole number" ] ""
+            Check.equal (Thresholds.problems (limit "abstractions" "min-uses" 1.0)) [ "abstractions.min-uses should be a whole number of at least 2" ] ""
+            Check.equal (Thresholds.problems (limit "abstractions" "max-results" 0.0)) [ "abstractions.max-results should be a whole number above 0" ] ""
         }
         test "a shape shared across files is found, tests aside" {
             let files =
@@ -78,6 +85,16 @@ let tests =
             Check.isNonEmpty (search Map.empty files) "by default"
             Check.isEmpty (search (limit "abstractions" "min-size" 40.0) files) "too small"
             Check.isEmpty (search (limit "abstractions" "max-arity" 1.0) files) "too many parameters"
+            Check.isNonEmpty (search (limit "abstractions" "min-uses" 3.0) files) "used three times"
+            Check.isEmpty (search (limit "abstractions" "min-uses" 4.0) files) "too few uses"
+        }
+        test "they keep at most max-results" {
+            let files =
+                inCs [ for i in 1 .. 3 do
+                           $"M{i}", "Order m", $"m.Status = Compute(m.Lines[{i}], Ready.Now) + Format(\"system\", {i});"
+                           $"N{i}", "Invoice v", $"foreach (var x in Store.Default.Orders) {{ x.Save(Store.Default, x.Id + {i}, v.Total); }}" ]
+            Check.isGreaterThan (search Map.empty files).Length 1 "by default"
+            Check.equal (search (limit "abstractions" "max-results" 1.0) files).Length 1 ""
         }
         test "a local the pattern declares is not a parameter" {
             let files =
@@ -337,9 +354,9 @@ let tests =
         test "Markdown has a section" {
             let md = Report.render (analyzed true) 25
             Check.stringContains md "## Abstraction opportunities\n\n" ""
-            Check.stringContains md "patterns of at least 8 nodes with at most 4 parameters." ""
+            Check.stringContains md "patterns of at least 8 nodes with at most 4 parameters, used at least 2 times." ""
             Check.stringContains md "| Abstraction opportunities | 0 |" ""
-            Check.stringContains md "parameters.\n\n_none_\n" ""
+            Check.stringContains md "times.\n\n_none_\n" ""
         }
         test "Markdown says when they were skipped" {
             let md = Report.render (analyzed false) 25
