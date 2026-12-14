@@ -272,37 +272,59 @@ let private bandOf =
     | "warning" -> Warning
     | _ -> Fine
 
+/// A JSON report's findings read back, as --baseline does. Its own module, so
+/// that FSharpPlus, for traverse and <!>/<*> on results, is open nowhere else.
+module private Findings =
+    open Fleece
+    open Fleece.SystemTextJson
+    open FSharpPlus
+
+    /// The numbers among a finding's metrics, keyed as the queue keys them.
+    let private metrics (o: PropertyList<Encoding>) : ParseResult<(string * float) list> =
+        match o .@? "metrics" with
+        | Ok (Some (JObject m)) ->
+            m.Properties
+            |> Array.toList
+            |> traverse (fun (k: string, v: Encoding) -> (ofJson v: ParseResult<float option>) |>> Option.map (fun x -> k.Replace ('_', '-'), x))
+            |>> List.choose id
+        | Ok _ -> Ok []
+        | Error e -> Error e
+
+    let private entry (json: Encoding) : ParseResult<QueueEntry> =
+        match json with
+        | JObject o ->
+            monad {
+                let! kind = o .@ "kind"
+                let! name = o .@ "name"
+                let! path = o .@ "path"
+                let! line = o .@ "line"
+                let! endLine = o .@ "end_line"
+                let! severity = o .@ "severity"
+                let! score = o .@ "score"
+                let! metrics = metrics o
+                return
+                    { Kind = kind
+                      Name = name
+                      Path = path
+                      Line = line
+                      EndLine = endLine
+                      Metrics = metrics
+                      Changes = None
+                      Violations = []
+                      Severity = bandOf severity
+                      Actions = []
+                      Score = score }
+            }
+        | x -> Decode.Fail.objExpected x
+
+    let queue (text: string) : Result<QueueEntry list, string> =
+        match (ofJsonText text: ParseResult<Encoding>) with
+        | Ok (JObject o) ->
+            match (o .@ "findings": ParseResult<Encoding list>) >>= traverse entry with
+            | Error (PropertyNotFound ("findings", _)) -> Error "no findings in it"
+            | found -> found |> Result.mapError string
+        | Ok _ -> Error "no findings in it"
+        | Error e -> Error (string e)
+
 /// The queue of a JSON report, or why it can't be read as one.
-let readQueue (text: string) : Result<QueueEntry list, string> =
-    try
-        use doc = JsonDocument.Parse text
-        let root = doc.RootElement
-        match root.TryGetProperty "findings" with
-        | true, findings when findings.ValueKind = JsonValueKind.Array ->
-            findings.EnumerateArray ()
-            |> Seq.map (fun f ->
-                let s (k: string) = f.GetProperty(k).GetString ()
-                let i (k: string) = f.GetProperty(k).GetInt32 ()
-                let metrics =
-                    match f.TryGetProperty "metrics" with
-                    | true, m when m.ValueKind = JsonValueKind.Object ->
-                        m.EnumerateObject ()
-                        |> Seq.filter (fun p -> p.Value.ValueKind = JsonValueKind.Number)
-                        |> Seq.map (fun p -> p.Name.Replace ('_', '-'), p.Value.GetDouble ())
-                        |> List.ofSeq
-                    | _ -> []
-                { Kind = s "kind"
-                  Name = s "name"
-                  Path = s "path"
-                  Line = i "line"
-                  EndLine = i "end_line"
-                  Metrics = metrics
-                  Changes = None
-                  Violations = []
-                  Severity = bandOf (s "severity")
-                  Actions = []
-                  Score = f.GetProperty("score").GetDouble () })
-            |> List.ofSeq
-            |> Ok
-        | _ -> Error "no findings in it"
-    with e -> Error e.Message
+let readQueue (text: string) : Result<QueueEntry list, string> = Findings.queue text
