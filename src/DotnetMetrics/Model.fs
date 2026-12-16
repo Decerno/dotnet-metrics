@@ -113,6 +113,12 @@ type TermFlags =
     | Root = 8uy
     /// Syntax that only wraps its children, such as an argument list: it counts no size.
     | Wrapper = 16uy
+    /// Its children run one after another, as a block's statements do.
+    | Sequence = 32uy
+    /// Only the locals it leaves to the code after it keep it from being a Root.
+    | Declares = 64uy
+    /// Where a Declares node declares a local that code after it can use.
+    | Outlives = 128uy
 
 /// A definition's body as a tree of syntax nodes, in preorder. A node's label
 /// is its kind and the words it holds, as an index into Terms.labels; its
@@ -415,6 +421,8 @@ type Summary =
       Duplicates: int
       /// None when they were not looked for.
       Abstractions: int option
+      /// None when they were not looked for.
+      SharedRuns: int option
       Clones: int
       CloneFamilies: int
       Tests: int
@@ -443,6 +451,9 @@ type AnalysisResult =
       Duplicates: Duplicate list
       /// Most saving first; None when they were not looked for.
       Abstractions: Abstraction list option
+      /// Runs of statements clone partners share, most saving first; None when
+      /// abstractions were not looked for.
+      SharedRuns: Abstraction list option
       Clones: Clone list
       /// Most copied lines first.
       CloneFamilies: CloneFamily list

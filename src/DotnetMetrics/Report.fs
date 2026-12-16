@@ -213,6 +213,13 @@ let abstractionsIntro (limits: Limits) inTests =
     + (if inTests then "Test code included, marked (test); " else "Tests aside; ")
     + $"patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters, used at least {fmt minUses} times."
 
+let sharedRunsIntro (limits: Limits) =
+    let a = Thresholds.get limits "abstractions"
+    let minSize, maxArity = a "min-size", a "max-arity"
+    "Consecutive statements cloned code shares, as one method could hold them: patterns and savings read as in abstraction opportunities, and the same code can be in both. "
+    + "A run takes in a declaration only when no code after it uses the local. "
+    + $"Runs of at least two statements and {fmt minSize} nodes with at most {fmt maxArity} parameters."
+
 let sitesShown = 3
 
 /// The first definitions an abstraction is used in, then how many more.
@@ -220,9 +227,8 @@ let sitesText isTest (sites: Place list) =
     let shown = sites |> List.truncate sitesShown |> List.map (fun p -> $"{p.Name} ({p.Path}:{p.Line})" + if isTest p then testMark else "")
     String.concat ", " shown + if sites.Length > sitesShown then $" and {sites.Length - sitesShown} more" else ""
 
-let renderAbstractions (r: AnalysisResult) top =
-    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (match r.Abstractions with
+let private patternTable (r: AnalysisResult) top (found: Abstraction list option) =
+    (match found with
        | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
        | Some [] -> "_none_\n"
        | Some found ->
@@ -234,6 +240,12 @@ let renderAbstractions (r: AnalysisResult) top =
               |> lines)
            + if found.Length > top then $"\n{found.Length - top} more in the JSON output.\n" else "")
     + "\n"
+
+let renderAbstractions (r: AnalysisResult) top =
+    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n" + patternTable r top r.Abstractions
+
+let renderSharedRuns (r: AnalysisResult) top =
+    "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable r top r.SharedRuns
 
 let private windows n = plural n "window"
 
@@ -418,6 +430,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Average redundancy per file", fmtOpt s.AvgRedundancy
       "Near-duplicate pairs", string s.Duplicates
       "Abstraction opportunities", s.Abstractions |> Option.map string |> Option.defaultValue "skipped"
+      "Shared statement runs", s.SharedRuns |> Option.map string |> Option.defaultValue "skipped"
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
       "Tests", string s.Tests
@@ -492,6 +505,7 @@ let render (r: AnalysisResult) top =
     + renderDuplicates r top
     + renderClones r top
     + renderAbstractions r top
+    + renderSharedRuns r top
     + renderTests r top
     + renderCleanup r.Cleanup
     + renderLints r.Lints
