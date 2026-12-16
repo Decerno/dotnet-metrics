@@ -414,7 +414,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 source
             let seeds =
                 [ for c in clones do
-                      for p in c.Partners -> ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: Abstractions.Seed) ]
+                      for p in c.Partners -> ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: StatementRuns.Seed) ]
             Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
