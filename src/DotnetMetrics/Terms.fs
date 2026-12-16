@@ -59,6 +59,9 @@ let localText name = madeUp MadeUp.Local name
 /// The label of the node over a definition's bodies.
 let bodyText = string MadeUp.Body
 
+/// The label of a run of statements.
+let runLabel = label (string MadeUp.Run)
+
 /// A term built node by node: a node is added before its children, and told
 /// how many it has and what it is once they are in.
 type Builder () =
@@ -112,3 +115,14 @@ let merge (a: Term) (b: Term) =
       Flags = join a.Flags[0] a.Flags b.Flags
       Starts = join a.Starts[0] a.Starts b.Starts
       Lengths = join a.Lengths[0] a.Lengths b.Lengths }
+
+/// Each node's index past its subtree.
+let ends (t: Term) =
+    let e = Array.zeroCreate t.Labels.Length
+    let stack = Stack<int> ()
+    for i in t.Labels.Length - 1 .. -1 .. 0 do
+        let mutable last = i + 1
+        for _ in 1 .. t.Children[i] do last <- stack.Pop ()
+        e[i] <- last
+        stack.Push e[i]
+    e

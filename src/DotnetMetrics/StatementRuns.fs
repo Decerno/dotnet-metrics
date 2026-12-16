@@ -1,0 +1,283 @@
+/// The runs of statements clone partners share, added to the graph as classes
+/// of their own, so that they are anti-unified like any other code.
+module DotnetMetrics.StatementRuns
+
+open System.Collections.Generic
+open DotnetMetrics.TermGraph
+
+/// The lines a clone shares with one partner, in each of the two definitions.
+type Seed = { A: Place; ALines: LineRange list; B: Place; BLines: LineRange list }
+
+/// How much of a statement lies in the lines its clone shares.
+type private Cover =
+    | None = 0
+    | Part = 1
+    | Whole = 2
+
+/// A statement that can be pulled out, if enough of those around it go along.
+type private Statement =
+    { Node: int
+      Class: int
+      /// Its rigid key: only statements with the same one can anti-unify.
+      Key: int64
+      Cover: Cover
+      /// How many statements after it a run needs, to hold every use of the
+      /// locals it declares.
+      After: int
+      /// How many statements before it a run needs, to declare the locals it
+      /// writes to or calls.
+      Before: int
+      /// The most statements before it a run can hold: one further back names a
+      /// local this one shadows.
+      MostBefore: int }
+
+// --- a definition's runs --------------------------------------------------
+
+/// A sequence's statements, read through the sequences its last one nests,
+/// as F# nests a; b; c; each of those goes in chained.
+let private statementsOf (t: Term) (ends: int array) (chained: HashSet<int>) sequence =
+    let out = List<int> ()
+    let mutable node = sequence
+    let mutable going = true
+    while going do
+        let kids = List<int> ()
+        let mutable k = node + 1
+        for _ in 1 .. t.Children[node] do
+            kids.Add k
+            k <- ends[k]
+        if kids.Count = 2 && has TermFlags.Sequence t.Flags[kids[1]] then
+            out.Add kids[0]
+            node <- kids[1]
+            chained.Add node |> ignore
+        else
+            out.AddRange kids
+            going <- false
+    out.ToArray ()
+
+/// Each statement's After, Before and MostBefore.
+let private needs (t: Term) (ends: int array) (nodes: int array) =
+    let after = Array.zeroCreate nodes.Length
+    let before = Array.zeroCreate nodes.Length
+    let mostBefore = Array.init nodes.Length id
+    // the last statement to declare, name and bind each local
+    let declaredAt, namedAt, boundAt = Dictionary<int, int> (), Dictionary<int, int> (), Dictionary<int, int> ()
+    nodes |> Array.iteri (fun j node ->
+        // what a nested block's statements leave behind ends with the block
+        let declares = has TermFlags.Declares t.Flags[node]
+        for i in node .. ends[node] - 1 do
+            let local, flags = t.Labels[i], t.Flags[i]
+            if declares && has TermFlags.Outlives flags then
+                match namedAt.TryGetValue local with
+                | true, k when k < j -> mostBefore[j] <- min mostBefore[j] (j - k - 1)
+                | _ -> ()
+                declaredAt[local] <- j
+            if has TermFlags.Binder flags then boundAt[local] <- j
+            elif has TermFlags.Local flags && not (has TermFlags.Hole flags) then
+                before[j] <- max before[j] (j - boundAt.GetValueOrDefault (local, -1))
+            if has TermFlags.Local flags then
+                match declaredAt.TryGetValue local with
+                | true, k -> after[k] <- j - k
+                | _ -> ()
+                namedAt[local] <- j)
+    after, before, mostBefore
+
+let private coverOf (lines: LineRange list) first last =
+    if lines |> List.exists (fun r -> r.FromLine <= first && last <= r.ToLine) then Cover.Whole
+    elif lines |> List.exists (fun r -> r.FromLine <= last && first <= r.ToLine) then Cover.Part
+    else Cover.None
+
+/// The runs of at least two consecutive statements that can be pulled out and
+/// hold some of lines. A run goes on past lines: they stop short of a
+/// statement that differs near its end, though it fits the same pattern.
+let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (lineOf: int -> int) lines =
+    let ends = Terms.ends t
+    let chained = HashSet<int> ()
+    let movable node = has (TermFlags.Root ||| TermFlags.Declares) t.Flags[node]
+    let cover node =
+        if movable node then coverOf lines (lineOf t.Starts[node]) (lineOf (t.Starts[node] + max 0 (t.Lengths[node] - 1)))
+        else Cover.None
+    [ for i in 0 .. t.Labels.Length - 1 do
+          if t.Children[i] >= 2 && has TermFlags.Sequence t.Flags[i] && not (chained.Contains i) then
+              let nodes = statementsOf t ends chained i
+              let covers = Array.map cover nodes
+              if covers |> Array.exists (fun c -> c <> Cover.None) then
+                  let after, before, mostBefore = needs t ends nodes
+                  let statement j =
+                      { Node = nodes[j]
+                        Class = classes[nodes[j]]
+                        Key = rigid[classes[nodes[j]]]
+                        Cover = covers[j]
+                        After = after[j]
+                        Before = before[j]
+                        MostBefore = mostBefore[j] }
+                  let mutable from = 0
+                  for j in 0 .. nodes.Length do
+                      if j = nodes.Length || not (movable nodes[j]) then
+                          let run = Array.init (j - from) (fun k -> statement (from + k))
+                          if run.Length >= 2 && run |> Array.exists (fun s -> s.Cover <> Cover.None) then run
+                          from <- j + 1 ]
+
+// --- what two runs share --------------------------------------------------
+
+/// The longest stretch two runs hold alike around a statement both clones
+/// cover, as each has it.
+let private longestAlike (a: Statement array) (b: Statement array) =
+    let alike i j = i < a.Length && j < b.Length && a[i].Key = b[j].Key
+    let mutable best = [||], [||]
+    for i in 0 .. a.Length - 1 do
+        for j in 0 .. b.Length - 1 do
+            if alike i j && (i = 0 || j = 0 || not (alike (i - 1) (j - 1))) then
+                let mutable n = 1
+                while alike (i + n) (j + n) do n <- n + 1
+                if n > (fst best).Length
+                   && Seq.exists (fun k -> a[i + k].Cover <> Cover.None && b[j + k].Cover <> Cover.None) (seq { 0 .. n - 1 }) then
+                    best <- Array.sub a i n, Array.sub b j n
+    best
+
+/// A statement of one run bound by what its match in the other needs too.
+let private both (a: Statement) (b: Statement) =
+    { a with
+        Cover = min a.Cover b.Cover
+        After = max a.After b.After
+        Before = max a.Before b.Before
+        MostBefore = min a.MostBefore b.MostBefore }
+
+/// The parts of a stretch worth trying, each from a statement up to another:
+/// what both clones cover, with and without the statements at its edges, whose
+/// lines can be copied only in part, and with all that comes before or after
+/// it. One statement more can take more parameters than a pattern may have.
+let private ranges (stretch: Statement array) =
+    match [ for k in 0 .. stretch.Length - 1 do if stretch[k].Cover = Cover.Whole then k ] with
+    | [] -> [ struct (0, stretch.Length) ]
+    | whole ->
+        let first, past = List.head whole, List.last whole + 1
+        [ for low in [ first + 1; first; 0 ] do
+              for high in [ past - 1; past; stretch.Length ] do
+                  if high - low >= 2 then struct (low, high) ]
+        |> List.distinct
+
+/// The parts of a stretch, from low up to high, that can be pulled out whole:
+/// the longest, then those on either side of it. Each is where it starts and
+/// its length.
+let rec private movable (stretch: Statement array) low high : struct (int * int) list =
+    let mutable start, length = 0, 1
+    for s in low .. high - 1 do
+        let mutable needed = s
+        let mutable fits = true
+        for e in s .. high - 1 do
+            let x = stretch[e]
+            needed <- max needed (e + x.After)
+            fits <- fits && x.Before <= e - s && e - s <= x.MostBefore
+            if fits && needed <= e && e - s + 1 > length then
+                start <- s
+                length <- e - s + 1
+    if length < 2 then []
+    else struct (start, length) :: movable stretch low start @ movable stretch (start + length) high
+
+/// The runs two clone partners share, as each has them.
+let private shared a b =
+    let a, b = longestAlike a b
+    let stretch = Array.map2 both a b
+    [ for struct (low, high) in ranges stretch do yield! movable stretch low high ]
+    |> List.distinct
+    |> List.map (fun (struct (s, n)) -> Array.sub a s n, Array.sub b s n)
+
+// --- in the graph ---------------------------------------------------------
+
+/// Each seed with its definitions as units, those the search holds both of.
+let internal located (units: (Place * Term) array) (seeds: Seed list) =
+    let at = Dictionary<struct (string * int * string), int> ()
+    units |> Array.iteri (fun u (p, _) -> at.TryAdd (struct (p.Path, p.Line, p.Name), u) |> ignore)
+    [ for s in seeds do
+          match at.TryGetValue (struct (s.A.Path, s.A.Line, s.A.Name)), at.TryGetValue (struct (s.B.Path, s.B.Line, s.B.Name)) with
+          | (true, a), (true, b) -> struct (a, s.ALines, b, s.BLines)
+          | _ -> () ]
+
+let internal unitsIn seeds =
+    HashSet<int> (seeds |> Seq.collect (fun (struct (a, _: LineRange list, b, _: LineRange list)) -> [ a; b ]))
+
+/// Each line's first offset in a text.
+let private lineStarts (text: string) =
+    [| yield 0
+       for i in 0 .. text.Length - 1 do
+           if text[i] = '\n' then yield i + 1 |]
+
+/// The line, from 1, of an offset.
+let private lineAt (starts: int array) offset =
+    let i = System.Array.BinarySearch (starts, offset)
+    (if i >= 0 then i else ~~~i - 1) + 1
+
+let private remembered (f: 'a -> 'b) =
+    let seen = Dictionary<'a, 'b> (HashIdentity.Structural)
+    fun x ->
+        match seen.TryGetValue x with
+        | true, y -> y
+        | _ ->
+            let y = f x
+            seen[x] <- y
+            y
+
+/// A run as a class: its statements' classes, and where it occurs.
+type private RunClass =
+    { Id: int
+      Kids: int array
+      Slots: TermFlags array
+      /// The unit and nodes it first occurs at.
+      Unit: int
+      Nodes: int array
+      Occurrences: HashSet<struct (int * int)>
+      Units: List<int> }
+
+let private extended (g: Graph) (runs: RunClass array) =
+    let add (own: 'a array) (f: RunClass -> 'a) = Array.append own (Array.map f runs)
+    let flagsOf r =
+        let local = if r.Kids |> Array.exists (hasLocal g) then ClassFlags.HasLocal else ClassFlags.None
+        ClassFlags.Root ||| ClassFlags.Wrapper ||| local
+    let statements = Dictionary<int, int array> ()
+    for r in runs do statements[r.Id] <- r.Nodes
+    { Label = add g.Label (fun _ -> Terms.runLabel)
+      Kids = add g.Kids _.Kids
+      Slots = add g.Slots _.Slots
+      Flags = add g.Flags flagsOf
+      Size = add g.Size (fun r -> r.Kids |> Array.sumBy (fun k -> g.Size[k]))
+      Occurrences = add g.Occurrences _.Occurrences.Count
+      Roots = add g.Roots _.Occurrences.Count
+      First = add g.First (fun r -> struct (r.Unit, r.Nodes[0]))
+      Units = add g.Units _.Units
+      Own = g.Own
+      Statements = statements }
+
+/// The graph with a class for each run clone partners share, and the pairs of
+/// them to anti-unify.
+let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, int array>) minSize (units: (Place * Term) array) (read: string -> string) seeds =
+    let ids = Dictionary<struct (int * int array * TermFlags array), RunClass> (KidsComparer ())
+    let classes = List<RunClass> ()
+    let classOf u (run: Statement array) =
+        let nodes = run |> Array.map _.Node
+        let kids = run |> Array.map _.Class
+        let slots = nodes |> Array.map (fun n -> slotOf (snd units[u]).Flags[n])
+        let key = struct (Terms.runLabel, kids, slots)
+        let r =
+            match ids.TryGetValue key with
+            | true, r -> r
+            | _ ->
+                let r = { Id = g.Own + classes.Count; Kids = kids; Slots = slots; Unit = u; Nodes = nodes; Occurrences = HashSet (); Units = List () }
+                ids[key] <- r
+                classes.Add r
+                r
+        if r.Occurrences.Add (struct (u, nodes[0])) then r.Units.Add u
+        r.Id
+    let starts = remembered (read >> lineStarts)
+    let runs =
+        remembered (fun (struct (u, lines)) ->
+            let place, term = units[u]
+            // a file changed since it was measured has no runs to offer
+            try runsAround term nodeClasses[u] rigid (fun offset -> lineAt (starts place.Path) offset) lines with _ -> [])
+    let pairs =
+        [| for struct (ua, linesA, ub, linesB) in seeds do
+               for a in runs (struct (ua, linesA)) do
+                   for b in runs (struct (ub, linesB)) do
+                       for a, b in shared a b do
+                           if a |> Array.sumBy (fun s -> g.Size[s.Class]) >= minSize then
+                               struct (classOf ua a, classOf ub b) |]
+    extended g (classes.ToArray ()), pairs
