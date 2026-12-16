@@ -106,7 +106,7 @@ let private shownAt (g: Graph) (units: (Place * Term) array) (read: string -> st
         match p with
         | PNode (_, kids) when isRun g c -> Array.map2 (fun kid at -> struct (kid, at)) kids g.Statements[c]
         | _ -> [| struct (p, node) |]
-    PatternText.render term (read place.Path) roots
+    PatternText.render place.Path term (read place.Path) roots
 
 /// The abstractions worth extracting from definitions: seeds says which lines
 /// clone partners share. read gives a path's source, to show each pattern as

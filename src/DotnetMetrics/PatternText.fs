@@ -19,6 +19,16 @@ let private commentary =
         RegexOptions.Compiled ||| RegexOptions.Singleline ||| RegexOptions.Multiline
     )
 
+/// The same in VB: its comments, a line continued by _, its strings and dates.
+let private commentaryVB =
+    Regex (
+        @"(?<lit>[""“”](?:[^""“”]|[""“”]{2})*[""“”]|\#[ ]*[0-9][^#\n]*\#)"
+        + @"|['‘’][^\n]*|(?<=^|[ \t:])REM(?![\w(])[^\n]*|^[ \t]*\#[^\n]*|[ \t]_[ \t]*(?=\r?\n)",
+        RegexOptions.Compiled ||| RegexOptions.Multiline ||| RegexOptions.IgnoreCase
+    )
+
+let private isVisualBasic (path: string) = path.EndsWith (".vb", StringComparison.OrdinalIgnoreCase)
+
 /// Spaces a dropped comment can leave: before a closer, or more than one.
 let private loose = Regex (@"(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", RegexOptions.Compiled)
 
@@ -26,13 +36,19 @@ let private loose = Regex (@"(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", Re
 /// no source text holds.
 let private literalMark = '\u0001'
 
+/// Mark where a VB statement starts, the first of its block or a later one:
+/// on one line, a colon parts it from the one before.
+let private firstMark, private laterMark = '\u0002', '\u0003'
+
+let private statementPlace = Regex ($"[ \t]*:?[ \t]*{laterMark}|{firstMark}", RegexOptions.Compiled)
+
 let private literalPlace = Regex ($"{literalMark}([0-9]+){literalMark}", RegexOptions.Compiled)
 
 /// Code on one line, its comments and preprocessor lines dropped: a line break
 /// and its indentation go where code continues across it, as before .Append,
 /// ?. or after (, else become one space. Literals keep their text, a line
 /// break inside one written \n.
-let private oneLine (text: string) =
+let private oneLine (commentary: Regex) (text: string) =
     let literals = List<string> ()
     let bare =
         commentary.Replace (text, fun m ->
@@ -41,13 +57,26 @@ let private oneLine (text: string) =
                 $"{literalMark}{literals.Count - 1}{literalMark}"
             else "")
     let marked = Regex.Replace (bare, @"[ \t]*\r?\n\s*", "\n")
-    let joined = Regex.Replace(marked, @"(?<=[(\[])\n|\n(?=[.,)\]]|\?\.)", "").Replace('\n', ' ').Trim ()
+    let joined = Regex.Replace(marked, @"(?<=[(\[])\n|(?<![,{])\n(?=[.,)\]]|\?\.)", "").Replace('\n', ' ').Trim ()
     let tight = loose.Replace (joined, fun m -> if m.Groups["before"].Success then "" else " ")
-    literalPlace.Replace (tight, fun m -> literals[int m.Groups[1].Value])
+    let parted = statementPlace.Replace (tight, fun m -> if m.Value.EndsWith laterMark then " : " else "")
+    literalPlace.Replace (parted, fun m -> literals[int m.Groups[1].Value])
 
-/// The pattern as the code of one of its uses reads, its variables ?a, ?b
-/// and so on: each root pattern at its node, a run's elements one after another.
-let render (term: Term) (source: string) (roots: struct (Pattern * int) array) =
+/// Where each statement under the roots starts, and its mark.
+let private statementMarks (term: Term) (ends: int array) (roots: int array) =
+    [ for r in Seq.skip 1 roots do struct (term.Starts[r], laterMark)
+      for r in roots do
+          for i in r .. ends[r] - 1 do
+              if term.Flags[i] &&& TermFlags.Sequence <> TermFlags.None then
+                  let mutable child = i + 1
+                  for k in 1 .. term.Children[i] do
+                      struct (term.Starts[child], (if k = 1 then firstMark else laterMark))
+                      child <- ends[child] ]
+
+/// The pattern as the code of one of its uses, in the file at path, reads, its
+/// variables ?a, ?b and so on: each root pattern at its node, a run's elements
+/// one after another.
+let render (path: string) (term: Term) (source: string) (roots: struct (Pattern * int) array) =
     let ends = Terms.ends term
     let holes = List<struct (int * int * int)> ()
     let rec walk p i =
@@ -66,15 +95,27 @@ let render (term: Term) (source: string) (roots: struct (Pattern * int) array) =
     // (when 'T : float = ...) do: the text spans its holes too
     let start = holes |> Seq.fold (fun m (struct (s, _, _)) -> min m s) term.Starts[first]
     let stop = holes |> Seq.fold (fun m (struct (s, l, _)) -> max m (s + l)) (term.Starts[last] + term.Lengths[last])
+    let marks =
+        if isVisualBasic path then statementMarks term ends (roots |> Array.map (fun (struct (_, at)) -> at)) else []
+    let inserts =
+        Seq.append
+            (marks |> Seq.map (fun (struct (s, mark)) -> struct (s, 0, ValueNone, string mark)))
+            (holes |> Seq.map (fun (struct (s, l, v)) -> struct (s, l, ValueSome v, "")))
+        |> Seq.sortBy (fun (struct (s, l, _, _)) -> struct (s, l))
     let text = Text.StringBuilder ()
     let mutable from = start
     // variables are lettered as they first appear in the text, which a pipe
     // seen through can order differently from the tree
     let names = Dictionary<int, string> ()
-    for struct (s, l, v) in holes |> Seq.sortBy (fun (struct (s, _, _)) -> s) do
+    for struct (s, l, variable, mark) in inserts do
         if s >= from then
-            if not (names.ContainsKey v) then names[v] <- varName names.Count
-            text.Append(source, from, s - from).Append names[v] |> ignore
+            let shown =
+                match variable with
+                | ValueNone -> mark
+                | ValueSome v ->
+                    if not (names.ContainsKey v) then names[v] <- varName names.Count
+                    names[v]
+            text.Append(source, from, s - from).Append shown |> ignore
             from <- s + l
     text.Append (source, from, stop - from) |> ignore
-    oneLine (string text)
+    oneLine (if isVisualBasic path then commentaryVB else commentary) (string text)

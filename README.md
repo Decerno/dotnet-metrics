@@ -25,8 +25,8 @@ first, and why.
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
-| Abstraction opportunities | `Abstractions`, the C# and F# adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
-| Shared statement runs | `Abstractions`, the C# and F# adapters | consecutive statements cloned methods share, as the pattern of one method that could hold them, in a list of their own: a run seldom saves as much as a small shape used everywhere |
+| Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
+| Shared statement runs | `Abstractions`, the adapters | consecutive statements cloned methods share, as the pattern of one method that could hold them, in a list of their own: a run seldom saves as much as a small shape used everywhere |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
 | Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
 | Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
@@ -189,8 +189,8 @@ them Markdown and HTML show.
 
 The same limits hold for shared statement runs, `shared_runs` in JSON, which
 keep `max-results` of their own. A run is at least two consecutive statements
-that cloned methods share. It takes in a C# local declaration or an F# `let`
-only when no code after it uses the local, and stops at a `return` or another
+that cloned methods share. It takes in a C# or VB local declaration or
+an F# `let` only when no code after it uses the local, and stops at a `return` or another
 jump, a bare `throw`, a constant, a `using` or `use`, and a statement that writes
 to a local from outside the run. A run can go past the lines clone detection
 reports, as long as the statements on both sides still match. The two lists are chosen separately, so the same code can
@@ -457,10 +457,16 @@ reference from a VB file matches `Helper` whether it is written `helper` or
 `HELPER`, and so do its type names and `Imports`. C# and F# references match
 only as written.
 
+VB marks a `ByRef` parameter only where it is declared. The abstraction search
+takes an argument as written to when a method of that name in the same file takes
+it `ByRef`, or when it is the last one of a `Try…` method, such as
+`Integer.TryParse`. Any other call is read as if it left its arguments alone, so
+check a pattern that passes a variable to a `ByRef` parameter declared in another
+file. In a pattern, `:` parts the statements that stood on lines of their own.
+Patterns never mix languages.
+
 ## Not ported
 
-- Abstraction opportunities (jolt's e-graph pass) are found in C# and F#: VB
-  definitions are not searched yet.
 - EDN output is gone. The JSON report is the full machine-readable output and
   what `--baseline` reads.
 - Unused `using`/`open` detection: it needs a semantic model to be right.
