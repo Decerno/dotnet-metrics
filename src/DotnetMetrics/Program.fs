@@ -28,7 +28,7 @@ Prints the report, or writes it to out.
                     and unusual files, test files scored against each other
                     (default includeTests in the config, else off;
                     --duplicates-in-tests is its old name)
-  --no-abstractions Skip the search for abstraction opportunities
+  --no-abstractions Skip the search for abstraction opportunities and shared runs
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated
   --config FILE     The config file (default <dir>/.dotnet-metrics.json)
   --trx DIR         Test run results (.trx) under DIR: each test's runs and

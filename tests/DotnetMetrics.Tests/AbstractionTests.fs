@@ -33,6 +33,10 @@ let private search (limits: Limits) files =
 
 let private patterns limits files = search limits files |> List.map _.Pattern
 
+let private sharedRuns files = (Core.analyzeFiles files Core.defaultOptions).SharedRuns |> Option.defaultValue []
+
+let private runPatterns files = sharedRuns files |> List.map _.Pattern
+
 /// The one opportunity found; any other count fails the test.
 let private one (found: Abstraction list) =
     match found with
@@ -47,6 +51,15 @@ let private inFs definitions = [ "src/A.fs", "module A\n\n" + String.concat "" d
 
 let private hasPatternStarting (prefix: string) (found: string list) =
     Check.isTrue (found |> List.exists (fun p -> p.StartsWith prefix)) (String.concat "\n" found)
+
+/// Two C# methods of class A that share a run and go on differently after it.
+let private sharedRun after =
+    let run source =
+        $"var parts = {source}.Split(',', Options.Trim);\n        var total = Sum(parts, Culture.Invariant, Mode.Strict);\n        Log.Write(\"total\", total, parts.Length, Level.Info);\n        Audit.Record(total, Clock.Now, User.Current, Level.Info);\n        "
+    inCs [ "One", "string text, int k", "Open(k);\n        " + run "text" + after "k"
+           "Two", "Order order, bool b", "if (b) Stop();\n        " + run "order.Lines.First" + after "b" + "\n        Close(b, 3);" ]
+
+let private startingVar found = found |> List.filter (fun (p: string) -> p.StartsWith "var ")
 
 [<Tests>]
 let tests =
@@ -403,5 +416,95 @@ let tests =
                 doc.RootElement.GetProperty("abstractions").ValueKind
             Check.equal (abstractions []) JsonValueKind.Array "on by default"
             Check.equal (abstractions [ "--no-abstractions" ]) JsonValueKind.Null ""
+        }
+        test "a run clone partners share takes the declarations only it uses" {
+            let a = sharedRuns (sharedRun (fun x -> $"Done({x});")) |> List.find (fun a -> a.Pattern.StartsWith "var ")
+            Check.equal
+                a.Pattern
+                "var ?a = ?b.Split(',', Options.Trim); var ?c = Sum(?a, Culture.Invariant, Mode.Strict); Log.Write(\"total\", ?c, ?a.Length, Level.Info); Audit.Record(?c, Clock.Now, User.Current, Level.Info); Done(?d);"
+                ""
+            Check.equal (a.Uses, a.Arity) (2, 2) "the declared locals are no parameters"
+        }
+        test "a run leaves out a declaration code after it uses" {
+            let found = runPatterns (sharedRun (fun x -> if x = "k" then "Done(parts);" else "Stop(b, parts);"))
+            Check.isEmpty (found |> List.filter (fun p -> p.Contains ".Split" && p.Contains "Log")) (String.concat "\n" found)
+            hasPatternStarting "var ?a = Sum(?b, " found
+        }
+        test "a run leaves out a declaration a local function captures" {
+            let found = runPatterns (sharedRun (fun x -> $"Done({x}, F());\n        int F() {{ return parts.Length; }}"))
+            Check.isEmpty (found |> List.filter (fun p -> p.Contains ".Split" && p.Contains "Log")) (String.concat "\n" found)
+            hasPatternStarting "var ?a = Sum(?b, " found
+        }
+        test "a run leaves out constants and using declarations" {
+            for keyword in [ "const"; "using" ] do
+                let files = sharedRun (fun x -> $"Done({x});") |> List.map (fun (p, text: string) -> p, text.Replace ("var total", keyword + " var total"))
+                let found = runPatterns files
+                Check.isEmpty (startingVar found) (String.concat "\n" found)
+        }
+        test "a run keeps nested blocks that declare the same name" {
+            let nested = "if (Ready.Now) { var part = Load(Level.Info, Mode.Strict); Keep(part, Clock.Now); }"
+            let run = nested + "\n        " + nested.Replace ("Load", "Fetch")
+            let files = inCs [ "One", "int k", $"Open(k);\n        {run}\n        Done(k);"; "Two", "bool b", $"if (b) Stop();\n        {run}\n        Close(b, 3);" ]
+            let found = runPatterns files
+            Check.isTrue (found |> List.exists (fun p -> p.Contains "Load" && p.Contains "Fetch")) (String.concat "\n" found)
+        }
+        test "a run goes past the clone's lines to a statement that differs at its end" {
+            let definition name ps before source after =
+                $"let {name} {ps} =\n    {before}\n    let parts = split ',' Options.Trim {source}\n    let total = sum parts Culture.Invariant Mode.Strict\n    log \"total\" total parts Level.Info\n    audit total Clock.Now User.Current Level.Info\n    {after}\n\n"
+            hasPatternStarting
+                "let ?a = split ',' Options.Trim (?b) let ?c = sum ?a"
+                (runPatterns (inFs [ definition "one" "text k" "start k" "text" "finish k"; definition "two" "order b" "stop b 3" "(first order)" "finish b 4" ]))
+        }
+        test "a run takes a statement that differs on a line of its own" {
+            let method call arg before =
+                before + $"\n        Log.Write(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        Send(\n            Mode.Strict,\n            {arg},\n            Level.Info);\n        Audit.Record(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        {call}"
+            let found = runPatterns (inCs [ "One", "int k", method "Done(k);" "k" "Open(k);"; "Two", "Order o, bool b", method "Close(b, 3);" "o.Lines.First.Total" "if (b) Stop();" ])
+            Check.isTrue (found |> List.exists (fun p -> p.Contains "Log.Write" && p.Contains "Send(Mode.Strict, ?a, Level.Info)" && p.Contains "Audit.Record")) (String.concat "\n" found)
+        }
+        test "a run stays within the clone's lines when going past them takes too many parameters" {
+            let method extra before after =
+                before + $"\n        Log.Write(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        Audit.Record(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        Send({extra});\n        {after}"
+            let found = runPatterns (inCs [ "One", "int k", method "1, 2, 3, 4, 5" "Open(k);" "Done(k);"; "Two", "bool b", method "6, 7, 8, 9, 0" "if (b) Stop();" "Close(b, 3);" ])
+            Check.isTrue (found |> List.exists (fun p -> p.StartsWith "Log.Write" && p.EndsWith "Culture.Invariant);")) (String.concat "\n" found)
+        }
+        test "a run leaves out a bare throw, which only its catch can hold" {
+            let caught after =
+                $"try {{ Open(Ready.Now); }} catch (Failure) {{\n        Log.Write(\"failed\", Level.Error, Clock.Now);\n        Audit.Record(User.Current, Clock.Now, Level.Error, Mode.Strict);\n        throw;\n        }}\n        {after}"
+            let found = runPatterns (inCs [ "One", "int k", "Open(k);\n        " + caught "Done(k);"; "Two", "bool b", "if (b) Stop();\n        " + caught "Close(b, 3);" ])
+            Check.isTrue (found |> List.exists (fun p -> p.EndsWith "Mode.Strict);")) (String.concat "\n" found)
+            Check.isEmpty (found |> List.filter (fun p -> p.EndsWith "throw;")) (String.concat "\n" found)
+        }
+        test "an F# list's elements are no run" {
+            let definition name ps before =
+                $"let {name} {ps} =\n    {before}\n    [ row 1 Level.Info Clock.Now Mode.Strict\n      row 2 Level.Error Clock.Now Mode.Strict\n      row 3 Level.Debug Clock.Now Mode.Strict ]\n\n"
+            Check.equal (runPatterns (inFs [ definition "one" "k" "start k"; definition "two" "b" "stop b 3 4" ])) [] ""
+        }
+        test "a run stops at a statement writing to a local from outside it" {
+            let files = sharedRun (fun x -> $"Done({x});") |> List.map (fun (p, text: string) -> p, text.Replace("Log.Write(\"total\"", "x = Log.Write(\"total\"").Replace("text, int k", "text, int k, int x").Replace ("bool b)", "bool b, int x)"))
+            let found = runPatterns files
+            Check.isEmpty (startingVar found) (String.concat "\n" found)
+            hasPatternStarting "Audit.Record(?a, Clock.Now, User.Current, Level.Info); Done(?b);" found
+        }
+        test "an F# run takes the lets only it uses" {
+            let definition name ps source before after =
+                $"let {name} {ps} =\n    {before}\n    let parts = split {source} ',' Options.Trim\n    let total = sum parts Culture.Invariant Mode.Strict\n    log \"total\" total parts Level.Info\n    audit total Clock.Now User.Current Level.Info\n    {after}\n\n"
+            let files after = inFs [ definition "one" "text k" "text" "start k" (after "k"); definition "two" "order b" "(first order)" "stop b 3" (after "b 4") ]
+            hasPatternStarting "let ?a = split (?b) ',' Options.Trim let ?c = sum ?a" (runPatterns (files (fun x -> $"finish {x}")))
+            let used = runPatterns (files (fun x -> if x = "k" then "finish parts k" else "stop b parts 4"))
+            Check.isEmpty (used |> List.filter (fun p -> p.StartsWith "let ?a = split")) (String.concat "\n" used)
+        }
+        test "runs have a list of their own, in every format" {
+            let files = sharedRun (fun x -> $"Done({x});")
+            let r = Core.analyzeFiles files Core.defaultOptions
+            let run = one r.SharedRuns.Value
+            Check.isFalse (r.Abstractions.Value |> List.exists (fun a -> a.Pattern = run.Pattern)) "not among the abstractions"
+            use doc = json r
+            Check.equal (doc.RootElement.GetProperty("shared_runs").[0].GetProperty("pattern").GetString ()) run.Pattern ""
+            Check.equal (doc.RootElement.GetProperty("summary").GetProperty("shared_runs").GetInt32 ()) 1 ""
+            Check.stringContains (Report.render r 25) "## Shared statement runs\n\n" "Markdown"
+            Check.stringContains (Html.render r 25) "<section id=\"shared-runs\">" "HTML"
+            let off = Core.analyzeFiles files { Core.defaultOptions with Abstractions = false }
+            Check.isTrue off.SharedRuns.IsNone "skipped with the abstractions"
+            Check.stringContains (Report.renderSharedRuns off 25) "Not looked for (`--no-abstractions`)." ""
         }
     ]

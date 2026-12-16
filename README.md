@@ -26,6 +26,7 @@ first, and why.
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
 | Abstraction opportunities | `Abstractions`, the C# and F# adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
+| Shared statement runs | `Abstractions`, the C# and F# adapters | consecutive statements cloned methods share, as the pattern of one method that could hold them, in a list of their own: a run seldom saves as much as a small shape used everywhere |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
 | Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
 | Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
@@ -68,7 +69,7 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--commits N` | 500 | how many recent commits to check for unusual changes |
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
-| `--no-abstractions` | | skip the search for abstraction opportunities |
+| `--no-abstractions` | | skip the search for abstraction opportunities and shared statement runs |
 | `--include-tests` | `includeTests` in the config, else off | take test code into near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
 | `--config FILE` | `<dir>/.dotnet-metrics.json` | the config file |
@@ -185,6 +186,15 @@ at most `max-arity` parameters and are used at least `min-uses` times; set it to
 3 to list only what the rule of three would extract. The report keeps the
 `max-results` opportunities that save most. `--top` only limits how many of
 them Markdown and HTML show.
+
+The same limits hold for shared statement runs, `shared_runs` in JSON, which
+keep `max-results` of their own. A run is at least two consecutive statements
+that cloned methods share. It takes in a C# local declaration or an F# `let`
+only when no code after it uses the local, and stops at a `return` or another
+jump, a bare `throw`, a constant, a `using` or `use`, and a statement that writes
+to a local from outside the run. A run can go past the lines clone detection
+reports, as long as the statements on both sides still match. The two lists are chosen separately, so the same code can
+be in both.
 
 `clones` cuts each body into windows of `window-tokens` tokens, one starting
 at every token, and lists a definition when at least `min-density` of its

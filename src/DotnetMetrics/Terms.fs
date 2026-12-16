@@ -47,6 +47,8 @@ type MadeUp =
     | DotGet = 4
     /// F#: an operator over its operands, as C# has it.
     | Infix = 5
+    /// Consecutive statements of a block, as clone partners share them.
+    | Run = 6
 
 /// The label of a made-up node holding words.
 let madeUp (kind: MadeUp) words = labelOf (string kind) words
@@ -78,6 +80,21 @@ type Builder () =
         labels[node] <- label
         children[node] <- count
         flags[node] <- f
+
+    member _.Count = labels.Count
+
+    /// Marks a finished node as f too.
+    member _.Mark (node: int, f: TermFlags) = flags[node] <- flags[node] ||| f
+
+    member _.Span (node: int, start: int, length: int) =
+        starts[node] <- start
+        lengths[node] <- length
+
+    /// The locals from a node on: each one's node, label, start, and whether it is declared there.
+    member _.Locals (from: int) =
+        [ for i in from .. labels.Count - 1 do
+              if flags[i] &&& TermFlags.Local <> TermFlags.None then
+                  struct (i, labels[i], starts[i], flags[i] &&& TermFlags.Binder <> TermFlags.None) ]
 
     member _.Term =
         { Labels = labels.ToArray ()

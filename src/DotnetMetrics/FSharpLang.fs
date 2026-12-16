@@ -781,6 +781,15 @@ let rec private constText (text: range -> string) (c: SynConst) =
         let info = caseOf c
         info.Case + " " + (info.Read c |> Array.choose part |> String.concat " ")
 
+/// Is e a let of one value, which code after it can move with? A use ends
+/// where its scope does.
+let private movableLet (e: SynExpr) =
+    match e with
+    | SynExpr.LetOrUse (isBang = false; isUse = false; bindings = [ _ ]) -> true
+    | _ -> false
+
+let private identifiers = Text.RegularExpressions.Regex (@"[\w']+", Text.RegularExpressions.RegexOptions.Compiled)
+
 /// A definition's body as a term: parentheses and pipes seen through, locals
 /// as locals, a lambda as written rather than as the compiler desugars it.
 let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (body: SynExpr) =
@@ -797,9 +806,32 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         match o with
         | :? SynBinding as h -> helpers |> List.exists (fun r -> Range.equals r h.RangeOfBindingWithRhs)
         | _ -> false
+    // names helpers use: the term leaves them out, so a local they capture
+    // would look unused
+    let captured =
+        helpers
+        |> Seq.collect (fun r -> identifiers.Matches (rangeText ctx.Lines r))
+        |> Seq.map (fun m -> Terms.label (Terms.localText m.Value))
+        |> Set.ofSeq
+    // marks the binding at node, of a let that starts at start, as one that can
+    // move with the code after it: unless a helper captures what it declares, or
+    // its value reads a local its name shadows
+    let declares node start (SynBinding (headPat = head) as binding) =
+        let headEnd = offset head.Range.End
+        let names, others = b.Locals node |> List.partition (fun (struct (_, _, at, binder)) -> binder && at < headEnd)
+        let left = names |> List.map (fun (struct (_, label, _, _)) -> label) |> Set.ofList
+        let shadows = others |> List.exists (fun (struct (_, label, _, _)) -> left.Contains label)
+        if not (left.IsEmpty || shadows || hasArgs binding) && (Set.intersect left captured).IsEmpty then
+            b.Span (node, start, offset binding.RangeOfBindingWithRhs.End - start)
+            b.Mark (node, TermFlags.Declares)
+            for struct (i, _, _, _) in names do b.Mark (i, TermFlags.Outlives)
+    // whether the next node's statements are a list's or array's elements
+    let mutable listed = false
     // returns whether the subtree holds what only a computation expression may
     let rec build (hole: bool) (o: obj) : bool =
         LargeStack.guard ()
+        let elements = listed
+        listed <- false
         let holeFlag = if hole then TermFlags.Hole else TermFlags.None
         match o with
         | :? SynExpr as e ->
@@ -846,7 +878,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                 let inCe = left || right
                 b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.Infix (operatorName op)), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
-            | _ -> structural hole (Some e.Range) o
+            | _ -> structural elements hole (Some e.Range) o
         | :? SynPat as p ->
             match p with
             | SynPat.Named (ident = SynIdent (ident, _)) ->
@@ -856,19 +888,20 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                 leaf (Terms.localText ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
                 false
             | SynPat.Paren (pat = inner) -> build false inner
-            | _ -> structural false (Some p.Range) o
-        | _ -> structural false None o
+            | _ -> structural false false (Some p.Range) o
+        | _ -> structural false false None o
     and buildAt hole (r: range) (inner: SynExpr) =
         match inner with
         | SynExpr.Paren (expr = deeper) -> buildAt hole r deeper
         | _ -> build hole inner
-    and structural hole (r: range option) (o: obj) =
+    and structural elements hole (r: range option) (o: obj) =
         let start, length = r |> Option.map spanOf |> Option.defaultValue (0, 0)
         let node = b.Add (start, length)
         let info = caseOf o
         let words = Text.StringBuilder (info.Case)
         let mutable count = 0
         let mutable inCe = ceOnly.Contains info.Case || isBang o
+        let chain = info.Case = nameof SynExpr.Sequential || info.Case = nameof SynExpr.LetOrUse
         let rec field (name: string) (v: obj) =
             match v with
             | null -> ()
@@ -898,7 +931,13 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                         else for f in said do field name f
                     else
                         let childHole = (v :? SynExpr) && not (nameOnly.Contains (info.Case, name))
+                        let child = b.Count
+                        listed <- info.Case = nameof SynExpr.ArrayOrListComputed || (elements && chain)
                         let c = build childHole v
+                        match o, v with
+                        | (:? SynExpr as e), (:? SynBinding as binding) when not c && movableLet e ->
+                            declares child (offset e.Range.Start) binding
+                        | _ -> ()
                         count <- count + 1
                         if not (ceScopes.Contains info.Case) then inCe <- inCe || c
         match o, info.Case with
@@ -910,7 +949,8 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
             | _ -> Array.iter2 field info.Names (info.Read o)
         | _ -> Array.iter2 field info.Names (info.Read o)
         let root = (o :? SynExpr) && hole && not inCe
-        b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None))
+        let sequence = if chain && not elements then TermFlags.Sequence else TermFlags.None
+        b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None) ||| sequence)
         inCe && not (ceScopes.Contains info.Case)
     /// Does a syntax value hold only words: no expression or pattern, at any depth?
     and wordOnly (v: obj) =

@@ -492,6 +492,23 @@ let private scopes =
           SyntaxKind.SwitchExpressionArm
           SyntaxKind.QueryExpression ]
 
+/// Could s move with the code after it that uses its locals? A constant can't
+/// take a parameter, and a using ends where its block does.
+let private movableDeclaration (s: StatementSyntax) =
+    match s with
+    | :? LocalDeclarationStatementSyntax as d ->
+        not d.IsConst && d.UsingKeyword.IsKind SyntaxKind.None && not (d.Declaration.Type :? RefTypeSyntax)
+    | _ -> not (unmovable.Contains (s.Kind ()))
+
+/// The locals s leaves to the code after it.
+let private leftBehind (s: StatementSyntax) =
+    s.DescendantNodes (fun d -> obj.ReferenceEquals (d, s) || not (isLambda d || scopes.Contains (d.Kind ())))
+    |> Seq.choose (function
+        | :? VariableDeclaratorSyntax as v -> Some v.Identifier.ValueText
+        | :? SingleVariableDesignationSyntax as d -> Some d.Identifier.ValueText
+        | _ -> None)
+    |> Set.ofSeq
+
 /// Is child a statement embedded in n, which C# scopes as if in a block?
 let private embedded (n: SyntaxNode) (child: SyntaxNode) =
     child :? StatementSyntax && (n :? StatementSyntax || n :? ElseClauseSyntax)
@@ -503,6 +520,18 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     let leaf text (t: SyntaxToken) flags =
         let node = b.Add (t.SpanStart, t.Span.Length)
         b.Finish (node, Terms.label text, 0, flags)
+    // names local functions use: the term leaves them out, so a local they
+    // capture would look unused
+    let captured =
+        bodies
+        |> Seq.collect _.DescendantNodes()
+        |> Seq.filter (fun n -> n :? LocalFunctionStatementSyntax)
+        |> Seq.collect _.DescendantTokens()
+        |> Seq.filter (fun t -> t.IsKind SyntaxKind.IdentifierToken)
+        |> Seq.map _.ValueText
+        |> Set.ofSeq
+    // bare throws with no catch of their own in the statement being built
+    let mutable rethrows = 0
     // returns whether the subtree holds a jump, and whether it declares a local
     // code after it can use, lambdas aside
     let rec build (at: SyntaxNode) (n: SyntaxNode) : bool * bool =
@@ -522,6 +551,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             let words = System.Text.StringBuilder (n.Kind().ToString ())
             let node = b.Add (at.SpanStart, at.Span.Length)
             let mutable count = 0
+            let before = rethrows
             let mutable jump = jumps.Contains (n.Kind ())
             let mutable leaks = n :? VariableDeclaratorSyntax || n :? SingleVariableDesignationSyntax
             for c in n.ChildNodesAndTokens () do
@@ -541,18 +571,33 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                         count <- count + 1
                     | _ ->
                         if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
+            match n with
+            | :? ThrowStatementSyntax as s when isNull s.Expression -> rethrows <- rethrows + 1
+            | :? CatchClauseSyntax -> rethrows <- before
+            | _ -> ()
+            let rethrows = rethrows > before
             let kind = n.Kind ()
             let leaks = leaks && not (scopes.Contains kind)
             let root =
                 match n with
                 | :? ExpressionSyntax -> hole <> TermFlags.None && not leaks
-                | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not leaks
+                | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not rethrows && not leaks
                 | _ -> false
             let flags =
                 hole
                 ||| (if root then TermFlags.Root else TermFlags.None)
                 ||| (if wrappers.Contains kind then TermFlags.Wrapper else TermFlags.None)
+                ||| (if kind = SyntaxKind.Block then TermFlags.Sequence else TermFlags.None)
             b.Finish (node, Terms.label (string words), count, flags)
+            match n with
+            | :? StatementSyntax as s when leaks && not jump && not rethrows && movableDeclaration s ->
+                let names = leftBehind s
+                if (Set.intersect names captured).IsEmpty then
+                    let left = names |> Set.map (Terms.localText >> Terms.label)
+                    b.Mark (node, TermFlags.Declares)
+                    for struct (i, label, _, binder) in b.Locals node do
+                        if binder && left.Contains label then b.Mark (i, TermFlags.Outlives)
+            | _ -> ()
             jump, leaks
     let top = b.Add (0, 0)
     for body in bodies do build body body |> ignore

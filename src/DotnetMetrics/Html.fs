@@ -170,10 +170,10 @@ let private duplicatesSection (r: AnalysisResult) top =
                           [ for d in List.truncate top r.Duplicates -> [ El ("td", [ "data-value", string d.Distance ], [ t (Report.fixed2 d.Distance) ]); placeCell d.A; placeCell d.B ] ]
                       moreLine top r.Duplicates.Length ]) ]
 
-let private abstractionsSection (r: AnalysisResult) top =
-    section "abstractions" "Abstraction opportunities"
-        [ el "p" [ t (Report.abstractionsIntro r.Thresholds r.IncludeTests) ]
-          (match r.Abstractions with
+let private patternsSection id title intro (r: AnalysisResult) top (found: Abstraction list option) =
+    section id title
+        [ el "p" [ t intro ]
+          (match found with
            | None -> el "p" [ t "Not looked for ("; codeOf Abstractions.SkipFlag; t ")." ]
            | Some [] -> em "none"
            | Some found ->
@@ -182,6 +182,12 @@ let private abstractionsSection (r: AnalysisResult) top =
                           [ for a in List.truncate top found ->
                                 [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText isTest a.Sites) ] ]
                       moreLine top found.Length ]) ]
+
+let private abstractionsSection (r: AnalysisResult) top =
+    patternsSection "abstractions" "Abstraction opportunities" (Report.abstractionsIntro r.Thresholds r.IncludeTests) r top r.Abstractions
+
+let private sharedRunsSection (r: AnalysisResult) top =
+    patternsSection "shared-runs" "Shared statement runs" (Report.sharedRunsIntro r.Thresholds) r top r.SharedRuns
 
 let private clonesSection (r: AnalysisResult) top =
     let isTest = Report.isTestPlace r
@@ -307,6 +313,7 @@ let render (r: AnalysisResult) top =
                     duplicatesSection r top
                     clonesSection r top
                     abstractionsSection r top
+                    sharedRunsSection r top
                     testsSection r top
                     cleanupSection r.Cleanup
                     lintsSection r.Lints

@@ -106,7 +106,7 @@ let analyzeSourceWith (marks: Set<string>) (path: string) (source: string) : Fil
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes path source
 
-let summarize (files: FileMetrics list) unreadable duplicates abstractions clones families (tests: TestInventory) lints : Summary =
+let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Test)
     { Files = files.Length
@@ -124,6 +124,7 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions clone
       AvgRedundancy = code |> List.choose _.Redundancy |> average
       Duplicates = duplicates
       Abstractions = abstractions
+      SharedRuns = sharedRuns
       Clones = clones
       CloneFamilies = families
       Tests = tests.Cases.Length
@@ -394,7 +395,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let candidates = copyCandidates opts.IncludeTests files
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
-    let abstractions =
+    let found =
         if not opts.Abstractions then None
         else
             let limit key = int (Thresholds.get limits "abstractions" key)
@@ -411,7 +412,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
-            Some (timed "abstractions" (fun () -> Abstractions.opportunities search units unchanged))
+            let seeds =
+                [ for c in clones do
+                      for p in c.Partners -> ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: Abstractions.Seed) ]
+            Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
     let similar = Thresholds.get limits "similar-tests"
@@ -423,7 +427,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length (abstractions |> Option.map List.length) clones.Length families.Length tests lints.Length
+      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length tests lints.Length
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
@@ -432,7 +436,8 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
         let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Test = test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
         unusual false @ (if opts.IncludeTests then unusual true else []) |> List.sortBy (fun f -> -f.Z)
       Duplicates = duplicates
-      Abstractions = abstractions
+      Abstractions = found |> Option.map _.Recurring
+      SharedRuns = found |> Option.map _.Runs
       Clones = clones
       CloneFamilies = families
       IncludeTests = opts.IncludeTests
