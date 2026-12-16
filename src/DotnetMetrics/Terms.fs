@@ -49,6 +49,8 @@ type MadeUp =
     | Infix = 5
     /// Consecutive statements of a block, as clone partners share them.
     | Run = 6
+    /// VB: the statements of a block, which its syntax keeps beside the block's opening line.
+    | Block = 7
 
 /// The label of a made-up node holding words.
 let madeUp (kind: MadeUp) words = labelOf (string kind) words

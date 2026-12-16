@@ -49,6 +49,21 @@ let private inCs methods = [ "src/A.cs", cs "A" methods ]
 /// An F# file of module A's definitions.
 let private inFs definitions = [ "src/A.fs", "module A\n\n" + String.concat "" definitions ]
 
+/// A VB file of class A's methods, each a Sub with the given parameters and lines.
+let private inVb (methods: (string * string * string list) list) =
+    let ms = methods |> List.map (fun (m, ps, body) -> $"    Sub {m}({ps})\n" + String.concat "" [ for l in body -> $"        {l}\n" ] + "    End Sub\n")
+    [ "src/A.vb", "Class A\n" + String.concat "" ms + "End Class\n" ]
+
+/// Two VB methods that share a run, each with its own lines around it.
+let private sharedVbRun after =
+    let run source =
+        [ $"Dim parts = {source}.Split(\",\"c, Options.Trim)"
+          "Dim total = Sum(parts, Culture.Invariant, Mode.Strict)"
+          "Log.Write(\"total\", total, parts.Length, Level.Info)"
+          "Audit.Record(total, Clock.Now, User.Current, Level.Info)" ]
+    inVb [ "One", "text As String, k As Integer", [ "Open(k)" ] @ run "text" @ [ after "k" ]
+           "Two", "order As Order, b As Boolean", [ "If b Then Halt()" ] @ run "order.Lines.First" @ [ after "b"; "Close(b, 3)" ] ]
+
 let private hasPatternStarting (prefix: string) (found: string list) =
     Check.isTrue (found |> List.exists (fun p -> p.StartsWith prefix)) (String.concat "\n" found)
 
@@ -492,6 +507,98 @@ let tests =
             hasPatternStarting "let ?a = split (?b) ',' Options.Trim let ?c = sum ?a" (runPatterns (files (fun x -> $"finish {x}")))
             let used = runPatterns (files (fun x -> if x = "k" then "finish parts k" else "stop b parts 4"))
             Check.isEmpty (used |> List.filter (fun p -> p.StartsWith "let ?a = split")) (String.concat "\n" used)
+        }
+        test "VB: a shape shared across methods is found, names in any case, its locals as parameters" {
+            let files =
+                inVb [ "One", "m As Order, k As Integer", [ "m.Status = Compute(m.Lines(k), Ready.Now) + Format(\"system\", k)" ]
+                       "Two", "c As Customer, j As Integer", [ "C.status = compute(c.Lines(J), Me.Ready.Now) + Format(\"system\", (j))" ]
+                       "Three", "inv As Invoice, q As Integer", [ "inv.Status = Compute(inv.Lines(q), READY.Now) + Format(\"system\", q)" ] ]
+            let a = one (search Map.empty files)
+            Check.equal (a.Pattern, a.Uses, a.Arity) ("?a.Status = Compute(?a.Lines(?b), Ready.Now) + Format(\"system\", ?b)", 3, 2) ""
+        }
+        test "VB: a pattern reads on one line, its comments dropped and its statements parted" {
+            let files =
+                inVb [ for i, v in [ 1, "x"; 2, "y"; 3, "z" ] ->
+                           $"M{i}", "",
+                           [ $"For Each {v} In Store.Default.Orders ' the \"open\" ones"
+                             $"    {v}.Save(\"C:\\\", _"
+                             $"        {v}.Id + {i}) ' don't wait"
+                             "    REM then say so"
+                             $"    Log.Write({v}.Id, Level.Info)"
+                             "Next" ] ]
+            let a = one (search Map.empty files)
+            Check.equal a.Pattern "For Each ?a In Store.Default.Orders ?a.Save(\"C:\\\", ?a.Id + ?b) : Log.Write(?a.Id, Level.Info) Next" ""
+            Check.equal a.Arity 1 "the loop's variable is its own"
+        }
+        test "VB: a member initialized on a line of its own keeps its space" {
+            let files = inVb [ for i in 1 .. 3 -> $"M{i}", "", [ "Show(New Border With {"; "    .Name = \"Back\","; $"    .Width = Scale({i}, Level.Info)}})" ] ]
+            Check.equal (one (search Map.empty files)).Pattern "Show(New Border With { .Name = \"Back\", .Width = Scale(?a, Level.Info)})" ""
+        }
+        test "VB: an array or list in a variable can be passed, a method can't" {
+            let files =
+                inVb [ for i in 1 .. 3 -> $"M{i}", $"a{i}() As Integer, k As Integer", [ $"Use(a{i}(k) * Rates.Current + Compute(k, Ready.Now), Level.Info)" ] ]
+            Check.equal (one (search Map.empty files)).Pattern "Use(?a(?b) * Rates.Current + Compute(?b, Ready.Now), Level.Info)" ""
+            let called = inVb [ for i in 1 .. 3 -> $"M{i}", "k As Integer", [ $"Use(Method{i}(k) * Rates.Current + Compute(k, Ready.Now), Level.Info)" ] ]
+            for p in patterns Map.empty called do
+                Check.isFalse (p.Contains "Use(?a(") p
+        }
+        test "VB: what a call writes to is no parameter" {
+            let call name = [ for i in 1 .. 3 -> $"M{i}", "", [ "Dim n = 0"; $"If {name}(Settings.Default.Read(Section.Main, Kind.Port, {i}), n) Then Fail(Level.Error)"; "Use(n)" ] ]
+            let whole name extra =
+                patterns Map.empty (inVb (call name @ extra)) |> List.filter (fun p -> p.StartsWith "If ")
+            Check.isNonEmpty (whole "Check" []) "ByVal, as far as the file says"
+            Check.isEmpty (whole "Integer.TryParse" []) "a Try method's last argument"
+            Check.isEmpty (whole "Check" [ "Check", "s As String, ByRef result As Integer", [ "result = 1" ] ]) "ByRef in the file"
+        }
+        test "VB: a member of a With's target stays in the With" {
+            let files =
+                inVb [ for i in 1 .. 3 ->
+                           $"M{i}", "o As Order",
+                           [ "With o"
+                             $"    .Total = Compute(.Lines, Rates.Current, Rounding.Bankers) + .Part{i}"
+                             "    .Saved = Store.Default.Write(.Total, Clock.Now, Level.Info)"
+                             "End With" ] ]
+            for p in patterns Map.empty files do
+                Check.isTrue (p.StartsWith "With " || not (p.Contains " ." || p.StartsWith "." || p.Contains "(.")) p
+            let same = files |> List.map (fun (path, text) -> path, text.Replace("Part2", "Part1").Replace ("Part3", "Part1"))
+            let a = one (search Map.empty same)
+            Check.isTrue (a.Pattern.StartsWith "With ?a .Total = Compute(.Lines, " && a.Pattern.Contains " : .Saved = ") a.Pattern
+        }
+        test "VB: a function's result is not assigned outside it" {
+            let source =
+                "Class A\n"
+                + String.concat "" [ for i in 1 .. 3 -> $"    Function F(k As Integer) As Integer\n        F = Compute(Store.Lines(k), Ready.Now) + Format(\"system\", {i})\n        Log(k)\n    End Function\n" ]
+                + "End Class\n"
+            let found = patterns Map.empty [ "src/A.vb", source ]
+            Check.isNonEmpty found ""
+            for p in found do
+                Check.isFalse (p.Contains "F =" || p.StartsWith "?a =") p
+        }
+        test "VB: a run takes the declarations only it uses" {
+            let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
+            Check.equal
+                a.Pattern
+                "Dim ?a = ?b.Split(\",\"c, Options.Trim) : Dim ?c = Sum(?a, Culture.Invariant, Mode.Strict) : Log.Write(\"total\", ?c, ?a.Length, Level.Info) : Audit.Record(?c, Clock.Now, User.Current, Level.Info) : Done(?d)"
+                ""
+            Check.equal (a.Uses, a.Arity) (2, 2) "the declared locals are no parameters"
+            let used = runPatterns (sharedVbRun (fun x -> if x = "k" then "Done(PARTS)" else "Finish(b, parts)"))
+            Check.isEmpty (used |> List.filter (fun p -> p.Contains ".Split" && p.Contains "Log")) (String.concat "\n" used)
+            hasPatternStarting "Dim ?a = Sum(?b, " used
+        }
+        test "VB: a run leaves out Const and Static locals, and stops at a jump" {
+            let replaced (was: string) (now: string) = sharedVbRun (fun x -> $"Done({x})") |> List.map (fun (p, text: string) -> p, text.Replace (was, now))
+            for keyword in [ "Const"; "Static" ] do
+                let found = runPatterns (replaced "Dim total" (keyword + " total"))
+                Check.isEmpty (found |> List.filter (fun p -> p.Contains " total" || p.StartsWith "Dim ")) (String.concat "\n" found)
+            let found = runPatterns (replaced "Done(" "If Ready.Now Then Exit Sub\n        Done(")
+            Check.isNonEmpty found ""
+            for p in found do
+                Check.isFalse (p.Contains "Exit") p
+        }
+        test "VB and C# code make no pattern together" {
+            let call = "Log.Write(Format(Kind.Info, Clock.Now), Level.High, Target.Console)"
+            let found = patterns Map.empty (inVb [ "One", "", [ call ] ] @ inCs [ "Two", "", call + ";" ])
+            Check.isEmpty found ""
         }
         test "runs have a list of their own, in every format" {
             let files = sharedRun (fun x -> $"Done({x});")
