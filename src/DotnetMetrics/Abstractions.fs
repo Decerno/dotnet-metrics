@@ -72,7 +72,7 @@ let saving (bits: float) (nodesOfKind: int64) (perNode: float) arity uses =
 type Found =
     { /// Shapes that recur across definitions.
       Recurring: Abstraction list
-      /// Runs of statements clone partners share.
+      /// Runs of statements copy candidates share.
       Runs: Abstraction list }
 
 /// What so many uses of a pattern save, in bits.
@@ -109,7 +109,7 @@ let private shownAt (g: Graph) (units: (Place * Term) array) (read: string -> st
     PatternText.render place.Path term (read place.Path) roots
 
 /// The abstractions worth extracting from definitions: seeds says which lines
-/// clone partners share. read gives a path's source, to show each pattern as
+/// copy candidates share. read gives a path's source, to show each pattern as
 /// written.
 let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Place * Term) array) (read: string -> string) : Found =
     let seeds = StatementRuns.located units seeds
