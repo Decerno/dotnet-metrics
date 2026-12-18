@@ -194,8 +194,8 @@ let isTestPlace (r: AnalysisResult) =
     let tests =
         set [ for f in r.Files do
                   for fn in f.Functions do
-                      if fn.Kind = "test" then yield f.Path, fn.Line, fn.Name ]
-    fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Name)
+                      if fn.Kind = "test" then yield f.Path, fn.Line, fn.Column ]
+    fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Column)
 
 let private markedPlace isTest (p: Place) = place p + (if isTest p then testMark else "")
 
@@ -263,10 +263,13 @@ let renderSharedRuns (r: AnalysisResult) top =
     "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable r top r.SharedRuns
 
 let repeatedIntro (limits: Limits) inTests =
-    let minTokens = fmt (Thresholds.get limits "repeated-bodies" "min-tokens")
+    let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"
     "Definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common the body; "
     + "two methods returning different strings can match. Most tokens repeated first. "
-    + "Keep one and call it from the others. " + copiesScope inTests $"{minTokens} body tokens"
+    + "Keep one and call it from the others. "
+    + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
+       elif inTests then "Test code included, marked (test)."
+       else "Tests aside.")
 
 let renderRepeatedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)

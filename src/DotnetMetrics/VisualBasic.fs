@@ -666,6 +666,7 @@ let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedU
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
+      EndColumn = (lineSpan n).EndLinePosition.Character + 1
       Helpers = []
       Params = paramCount n
       Private = isPrivate n

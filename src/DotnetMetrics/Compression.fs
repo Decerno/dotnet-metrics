@@ -42,7 +42,9 @@ type Unit =
       Tokens: string list }
 
 let within (a: Place) (b: Place) =
-    a.Path = b.Path && a.Line <= b.Line && b.EndLine <= a.EndLine
+    a.Path = b.Path
+    && (a.Line, a.Column) <= (b.Line, b.Column)
+    && (b.EndLine, b.EndColumn) <= (a.EndLine, a.EndColumn)
 
 /// Add same-language token matches to the trigram candidates. Use input
 /// indices for identity, since two definitions can start on the same line.
@@ -78,7 +80,7 @@ let verifyPairs overlap ordered (units: Unit seq) maxD (minN: string -> int) : D
               MinHash.Signature = signature
               MinHash.Trigrams = trigrams })
     let place (c: MinHash.Candidate<int * byte array>) = eligible[fst c.Item].Place
-    let key c = (place c).Path, (place c).Line
+    let key c = (place c).Path, (place c).Line, (place c).Column
     let pairs = MinHash.similarPairs key maxD minShared candidates
     let tokens =
         if ordered > 0.0 then eligible |> Array.map (fun u -> Array.ofList u.Tokens)

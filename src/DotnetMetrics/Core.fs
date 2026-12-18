@@ -32,6 +32,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Line = u.Line
       Column = u.Column
       EndLine = u.EndLine
+      EndColumn = u.EndColumn
       Params = u.Params
       Private = u.Private
       Pinned = u.Pinned
@@ -274,9 +275,14 @@ let private withSurprisal inTests (files: FileMetrics list) =
 /// when inTests.
 let private copyCandidates inTests (files: FileMetrics list) =
     [ for f in files do
+          // Reports show a site by path, line and name: overloads on one line
+          // get their column too.
+          let key (fn: FunctionMetrics) = struct (fn.Line, fn.Name)
+          let shared = f.Functions |> List.countBy key |> List.filter (fun (_, n) -> n > 1) |> List.map fst |> set
           for fn in f.Functions do
               if inTests || fn.Kind <> "test" then
-                  yield f, fn, { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine } ]
+                  let place = Place.ofFunction f.Path fn
+                  yield f, fn, (if shared.Contains (key fn) then { place with Name = $"{fn.Name} [column {fn.Column}]" } else place) ]
 
 let private clones limits candidates =
     let limit = Thresholds.get limits "clones"

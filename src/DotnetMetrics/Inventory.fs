@@ -91,7 +91,7 @@ let cases (patterns: string list) (refers: Map<string * int * int, Place list>) 
               | Some t ->
                   yield
                       { Id = t.Id
-                        Place = { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine }
+                        Place = Place.ofFunction f.Path fn
                         Column = fn.Column
                         Language = f.Language
                         Framework = framework f.Language f.Imports t.Attributes

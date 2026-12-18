@@ -5,8 +5,9 @@ module DotnetMetrics.RepeatedBodies
 
 open System.Collections.Generic
 
-/// Shorter bodies, a getter or a forwarding call, repeat everywhere.
-let minTokens = 10
+/// Every nonempty body: a short copy, a getter or a forwarding call, is
+/// still a copy.
+let minTokens = 0
 
 type Unit = { Place: Place; Language: string; Tokens: BodyToken array }
 

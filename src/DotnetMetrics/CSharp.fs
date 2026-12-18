@@ -641,6 +641,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
+      EndColumn = n.SyntaxTree.GetLineSpan(n.Span).EndLinePosition.Character + 1
       Helpers = helpers |> List.map (fun h -> startLine h, endLine h)
       Params = paramCount n
       Private = isPrivate n

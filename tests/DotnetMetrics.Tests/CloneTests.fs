@@ -17,7 +17,7 @@ let private bodyOf path name source =
 
 let private range a b = { FromLine = a; ToLine = b }
 
-let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; EndLine = endLine }
+let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }
 
 /// A token standing for a line of code that names something.
 let private token line text = { Line = line; Text = text; Local = false; Structure = false }
@@ -275,7 +275,33 @@ let f x =
             }
         ]
         testList "repeated bodies" [
-            test "renamed copies group, and short bodies only when asked" {
+            test "same-line overloads keep separate sites in repeated bodies and copy reports" {
+                let first = "void Save(int id) { repository.Save(id); }"
+                let second = "void Save(long key) { repository.Save(key); }"
+                let scan separator = analyze [ "Service.cs", $"class Service {{\n    {first}{separator}{second}\n}}" ]
+                let r = scan " "
+                let sites = r.RepeatedBodies.Head.Definitions
+                Check.equal (sites |> List.map _.Column) [ 5; 6 + first.Length ] "distinct source columns"
+                Check.equal (sites |> List.map _.Line) [ 2; 2 ] "same source line"
+                let separate = (scan "\n    ").RepeatedBodies.Head
+                Check.equal (separate.Definitions |> List.map _.Name) [ "Service.Save"; "Service.Save" ] "ordinary names stay unchanged"
+                use doc = JsonDocument.Parse (Json.render r)
+                let definitions = doc.RootElement.GetProperty("repeated_bodies").[0].GetProperty("definitions")
+                Check.equal (definitions.GetArrayLength ()) 2 ""
+                for i in 0 .. 1 do
+                    let expected = $"Service.Save [column {sites[i].Column}]"
+                    Check.equal (definitions[i].GetProperty("name").GetString ()) expected "distinct JSON sites"
+                    Check.stringContains (Report.render r 10) expected "Markdown"
+                    Check.stringContains (Html.render r 10) expected "HTML"
+            }
+            test "a same-line local function is still contained by its parent" {
+                let source = "class A { void Run() { void Inner() { Log(); } Inner(); } }"
+                let functions = (Core.analyzeSource "A.cs" source).Functions
+                let place name = functions |> List.find (fun fn -> fn.SimpleName = name) |> Place.ofFunction "A.cs"
+                Check.isTrue (Compression.within (place "Run") (place "Inner")) "nested helper"
+                Check.isFalse (Compression.within (place "Inner") (place "Run")) "outer body extends beyond the helper"
+            }
+            test "renamed copies group, however short, unless a minimum is set" {
                 let files =
                     [ "short.cs", """class A {
                         int Left(int x) { return x; }
@@ -286,8 +312,8 @@ let f x =
                         void Empty() {}
                         void OtherEmpty() {}
                       }""" ]
-                Check.isEmpty (analyze files).RepeatedBodies "under the default 10 tokens"
-                let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 0.0 }
+                Check.isEmpty (Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 10.0 }).RepeatedBodies "under 10 tokens"
+                let r = analyze files
                 Check.isEmpty r.Clones "too short for windows"
                 Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "A.Save"; "A.SaveAgain" ]; [ "A.Left"; "A.Right" ] ] "empty bodies and inconsistent renames aside"
                 Check.equal r.Summary.RepeatedBodies 2 ""
