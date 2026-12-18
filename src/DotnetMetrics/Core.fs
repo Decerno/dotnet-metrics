@@ -295,7 +295,7 @@ let private repeatedBodies limits candidates =
 
 let private nearDuplicates limits candidates =
     let limit = Thresholds.get limits "duplicates"
-    Compression.nearDuplicates
+    Compression.verifyPairs (limit "min-token-overlap") (limit "min-ordered-overlap")
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Compression.Place = place; Compression.Language = f.Language; Compression.Tokens = fn.Tokens } ]
         (limit "max-distance")

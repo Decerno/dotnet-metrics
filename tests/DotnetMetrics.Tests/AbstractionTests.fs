@@ -482,6 +482,17 @@ let tests =
             Check.equal r.Duplicates.Length 1 ""
             hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
         }
+        test "ordered token matches can supply the only shared-run candidate" {
+            let files = inCs [ "One", "int k", "Start(k);\n" + saveAndNotify; "Two", "int k", "Begin(k);\n" + saveAndNotify ]
+            let limits =
+                Map [ "clones", Map [ "min-shared-windows", 1000.0 ]
+                      "duplicates", Map [ "max-distance", 0.0; "min-token-overlap", 0.7; "min-ordered-overlap", 0.8 ] ]
+            let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limits }
+            Check.isEmpty r.Clones ""
+            Check.isEmpty r.RepeatedBodies ""
+            Check.isTrue r.Duplicates.Head.OrderedOverlap.IsSome "ordered verification admitted this pair"
+            hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
         test "short disposal idioms surface at the defaults" {
             let files =
                 [ for i in 1 .. 5 ->

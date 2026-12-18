@@ -293,7 +293,12 @@ type Place =
       Line: int
       EndLine: int }
 
-type Duplicate = { Distance: float; A: Place; B: Place }
+type Duplicate =
+    { Distance: float
+      /// Only set when ordered overlap admitted a pair above the distance limit.
+      OrderedOverlap: float option
+      A: Place
+      B: Place }
 
 type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
 

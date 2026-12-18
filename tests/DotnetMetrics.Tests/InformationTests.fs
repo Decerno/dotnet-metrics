@@ -56,6 +56,59 @@ let tests =
                 Check.equal (Compression.ncd 10 10 10) 0.0 ""
                 Check.equal (Compression.ncd 0 0 0) 0.0 ""
             }
+            test "the token index recovers reordered pairs and still applies compression" {
+                // Reverse two-token chunks so every trigram changes, while the
+                // same long identifiers still compress well together.
+                let names = [ for i in 1 .. 20 -> $"UpdateProductDetailsForStore{i}WithLatestInformationFromSupplier{101 - i}" ]
+                let reordered = names |> List.chunkBySize 2 |> List.rev |> List.concat
+                let definition path tokens : Compression.Unit =
+                    { Place = { Path = path; Name = "Update"; Line = 1; EndLine = 10 }
+                      Language = "csharp"
+                      Tokens = tokens @ tokens }
+                let a, b = definition "a.cs" names, definition "b.cs" reordered
+                let run overlap distance units =
+                    Compression.nearDuplicatesWithOverlap overlap units distance (fun _ -> 40)
+                Check.isEmpty (run 0.0 Compression.maxDistance [ a; b ]) "off"
+                let found = run 1.0 Compression.maxDistance [ b; a ]
+                Check.equal (found |> List.map (fun d -> d.A.Path, d.B.Path)) [ "a.cs", "b.cs" ] "full token overlap"
+                Check.isEmpty (run 1.0 0.0 [ a; b ]) "distance still matters"
+                Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Language = "vb" } ]) "supplemental search stays in-language"
+                Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Place = a.Place } ]) "contained"
+                Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Tokens = b.Tokens.Tail } ]) "minimum token count"
+            }
+            test "ordered verification preserves compression distance and explains additional matches" {
+                let body call = String.replicate 6 $"Save(product); {call}(product); "
+                let a, b = body "Notify", body "Publish"
+                let files =
+                    [ "a.cs", $"class A {{ void SaveAll(Product product) {{ {a} }} }}"
+                      "b.cs", $"class B {{ void SaveAll(Product product) {{ {b} }} }}" ]
+                let options minimum =
+                    let limits = Map [ "max-distance", 0.0; "min-token-overlap", 0.7; "min-ordered-overlap", minimum ]
+                    { Core.defaultOptions with Thresholds = Map [ "duplicates", limits ] }
+                Check.isEmpty (Core.analyzeFiles files (options 0.0)).Duplicates "compression alone"
+                let r = Core.analyzeFiles files (options 0.8)
+                Check.equal r.Duplicates.Length 1 "same pair from both sources"
+                let d = r.Duplicates.Head
+                Check.isTrue (d.Distance > 0.0 && d.OrderedOverlap.Value >= 0.8) "separate scores"
+                Check.stringContains (Json.render r) "ordered_overlap" "JSON"
+                Check.stringContains (Report.render r 10) (Report.orderedScore d) "Markdown"
+                Check.stringContains (Html.render r 10) (Report.orderedScore d) "HTML"
+                Check.isEmpty (Core.analyzeFiles files (options 1.0)).Duplicates "strict"
+                Check.isNonEmpty (Thresholds.problems (limit "duplicates" "min-ordered-overlap" 0.8)) "requires token candidates"
+            }
+            test "overlapping candidate sources leave one result per pair" {
+                let body = String.replicate 8 "SaveProduct(product); UpdateStock(product); "
+                let files = [ for i in 1 .. 3 -> $"S{i}.cs", $"class S{i} {{ void Save(Product product) {{ {body} }} }}" ]
+                let baseline = Core.analyzeFiles files Core.defaultOptions
+                let opts = { Core.defaultOptions with Thresholds = limit "duplicates" "min-token-overlap" 0.8 }
+                let indexed = Core.analyzeFiles files opts
+                Check.equal baseline.Duplicates.Length 3 "all three pairs"
+                Check.equal indexed.Duplicates baseline.Duplicates "no double counting"
+                Check.stringContains (Report.duplicatesIntro indexed.Thresholds false) "80%" "active threshold"
+                for invalid in [ -0.01; 1.01 ] do
+                    Check.equal (Thresholds.problems (limit "duplicates" "min-token-overlap" invalid))
+                        [ "duplicates.min-token-overlap should be between 0 and 1" ] ""
+            }
             test "near-duplicates pair copies, not containment" {
                 let body = [ for i in 1 .. 80 -> $"tok{i % 13}" ]
                 let unit path line endLine tokens = { Compression.Place = { Path = path; Name = $"f{line}"; Line = line; EndLine = endLine }; Compression.Language = "csharp"; Compression.Tokens = tokens }

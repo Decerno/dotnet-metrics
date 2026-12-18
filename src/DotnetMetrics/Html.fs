@@ -166,8 +166,13 @@ let private duplicatesSection (r: AnalysisResult) top =
         [ el "p" [ t (Report.duplicatesIntro r.Thresholds r.IncludeTests) ]
           (if r.Duplicates.IsEmpty then em "none"
            else
-               Many [ table sortable [ "Distance"; "Definition"; "Near-copy" ]
-                          [ for d in List.truncate top r.Duplicates -> [ El ("td", [ "data-value", string d.Distance ], [ t (Report.fixed2 d.Distance) ]); placeCell d.A; placeCell d.B ] ]
+               let ordered = Report.ordered r.Thresholds
+               Many [ table sortable ([ "Distance" ] @ (if ordered then [ "Ordered" ] else []) @ [ "Definition"; "Near-copy" ])
+                          [ for d in List.truncate top r.Duplicates ->
+                                [ El ("td", [ "data-value", string d.Distance ], [ t (Report.fixed2 d.Distance) ])
+                                  if ordered then textCell (Report.orderedScore d)
+                                  placeCell d.A
+                                  placeCell d.B ] ]
                       moreLine top r.Duplicates.Length ]) ]
 
 let private patternsSection id title intro (r: AnalysisResult) top (found: Abstraction list option) =

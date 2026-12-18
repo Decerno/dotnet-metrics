@@ -8,6 +8,7 @@
     <Compile Include="Support.fs" />
     <Compile Include="MeasureTests.fs" />
     <Compile Include="InformationTests.fs" />
+    <Compile Include="TokenIndexTests.fs" />
     <Compile Include="CloneTests.fs" />
     <Compile Include="CloneBaselineTests.fs" />
     <Compile Include="AbstractionTests.fs" />
