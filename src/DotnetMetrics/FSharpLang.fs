@@ -1005,6 +1005,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Line = r.StartLine
           Column = r.StartColumn + 1
           EndLine = r.EndLine
+          EndColumn = r.EndColumn + 1
           Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
           Params = paramCount b
           Private = isPrivate
@@ -1161,6 +1162,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Line = r.StartLine
           Column = r.StartColumn + 1
           EndLine = r.EndLine
+          EndColumn = r.EndColumn + 1
           Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
           Params = 0
           Private = false
@@ -1283,7 +1285,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Term = Terms.merge <!> g.Term <*> s.Term <|> g.Term <|> s.Term
                           References = g.References @ s.References } ]
                 | units -> units
-                |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine })
+                |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine; EndColumn = r.EndColumn + 1 })
             { empty with Units = property @ (accessors |> List.collect List.tail) }
         | SynMemberDefn.LetBindings (bindings = bs) -> letBindings ctx container true bs
         | SynMemberDefn.Interface (members = Some ms) ->

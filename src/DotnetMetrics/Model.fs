@@ -147,6 +147,7 @@ type ParsedUnit =
       Line: int
       Column: int
       EndLine: int
+      EndColumn: int
       /// Line ranges of named helpers inside it, measured as units of their own.
       Helpers: (int * int) list
       Params: int
@@ -192,6 +193,7 @@ type FunctionMetrics =
       Line: int
       Column: int
       EndLine: int
+      EndColumn: int
       Params: int
       Private: bool
       Pinned: bool
@@ -287,11 +289,18 @@ type UnusualFile =
       /// Test code, scored against the other test files.
       Test: bool }
 
+/// One-based source coordinates; the end column is just past the last character.
 type Place =
     { Path: string
       Name: string
       Line: int
-      EndLine: int }
+      Column: int
+      EndLine: int
+      EndColumn: int }
+
+module Place =
+    let ofFunction path (fn: FunctionMetrics) =
+        ({ Path = path; Name = fn.Name; Line = fn.Line; Column = fn.Column; EndLine = fn.EndLine; EndColumn = fn.EndColumn }: Place)
 
 type Duplicate =
     { Distance: float

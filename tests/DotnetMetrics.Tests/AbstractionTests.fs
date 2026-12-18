@@ -9,7 +9,7 @@ let private files = [ "src/A.cs", "class A { int M(int x) { return x + 1; } }\n"
 
 let private analyzed abstractions = Core.analyzeFiles files { Core.defaultOptions with Abstractions = abstractions }
 
-let private site name line = { Path = "src/A.cs"; Name = name; Line = line; EndLine = line + 2 }
+let private site name line = { Path = "src/A.cs"; Name = name; Line = line; Column = 1; EndLine = line + 2; EndColumn = 2 }
 
 let private found =
     { Pattern = "Guard(?a, nameof(?a))"
@@ -492,6 +492,17 @@ let tests =
             Check.isEmpty r.RepeatedBodies ""
             Check.isTrue r.Duplicates.Head.OrderedOverlap.IsSome "ordered verification admitted this pair"
             hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
+        test "same-line overloads are partners and can seed a shared run independently" {
+            let body = saveAndNotify.Replace ("\n", " ")
+            let files = [ "A.cs", $"class A {{ void Save(int k) {{ {body} }} void Save(long k) {{ {body} }} }}" ]
+            let r = Core.analyzeFiles files Core.defaultOptions
+            Check.equal r.Clones.Length 2 "disjoint same-line definitions"
+            Check.equal r.Duplicates.Length 1 "no false containment"
+            let limits = Map [ "clones", Map [ "min-shared-windows", 1000.0 ]; "duplicates", Map [ "min-tokens", 1000.0 ] ]
+            let onlyRepeated = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limits }
+            let run = onlyRepeated.SharedRuns.Value |> List.find (fun a -> a.Pattern.StartsWith "Repository.Save")
+            Check.equal (run.Uses, run.Sites |> List.distinct |> List.length) (2, 2) "both overloads reach the statement search"
         }
         test "short disposal idioms surface at the defaults" {
             let files =

@@ -217,10 +217,10 @@ let private shared a b =
 
 /// Each seed with its definitions as units, those the search holds both of.
 let internal located (units: (Place * Term) array) (seeds: Seed list) =
-    let at = Dictionary<struct (string * int * string), int> ()
-    units |> Array.iteri (fun u (p, _) -> at.TryAdd (struct (p.Path, p.Line, p.Name), u) |> ignore)
+    let at = Dictionary<Place, int> ()
+    units |> Array.iteri (fun u (p, _) -> at.TryAdd (p, u) |> ignore)
     [ for s in seeds do
-          match at.TryGetValue (struct (s.A.Path, s.A.Line, s.A.Name)), at.TryGetValue (struct (s.B.Path, s.B.Line, s.B.Name)) with
+          match at.TryGetValue s.A, at.TryGetValue s.B with
           | (true, a), (true, b) when a < b -> struct (a, s.ALines, b, s.BLines)
           | (true, a), (true, b) when b < a -> struct (b, s.BLines, a, s.ALines)
           | _ -> () ]
