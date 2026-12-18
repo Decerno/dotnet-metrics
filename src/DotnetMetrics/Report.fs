@@ -247,6 +247,23 @@ let renderAbstractions (r: AnalysisResult) top =
 let renderSharedRuns (r: AnalysisResult) top =
     "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable r top r.SharedRuns
 
+let repeatedIntro (limits: Limits) inTests =
+    let minTokens = fmt (Thresholds.get limits "repeated-bodies" "min-tokens")
+    "Definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common the body; "
+    + "two methods returning different strings can match. Most tokens repeated first. "
+    + "Keep one and call it from the others. " + copiesScope inTests $"{minTokens} body tokens"
+
+let renderRepeatedBodies (r: AnalysisResult) top =
+    let sites = sitesText (isTestPlace r)
+    "## Repeated bodies\n\n" + repeatedIntro r.Thresholds r.IncludeTests + "\n\n"
+    + (if r.RepeatedBodies.IsEmpty then "_none_\n"
+       else
+           "| Tokens | Copies | Definitions |\n|---|---|---|\n"
+           + (r.RepeatedBodies |> List.truncate top |> List.map (fun g ->
+                $"| {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
+           + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
+    + "\n"
+
 let private windows n = plural n "window"
 
 let clonesIntro (limits: Limits) inTests =
@@ -433,6 +450,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Shared statement runs", s.SharedRuns |> Option.map string |> Option.defaultValue "skipped"
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
+      "Repeated body groups", string s.RepeatedBodies
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
       "Lint findings", string s.Lints ]
@@ -504,6 +522,7 @@ let render (r: AnalysisResult) top =
     + renderUnusualFiles r
     + renderDuplicates r top
     + renderClones r top
+    + renderRepeatedBodies r top
     + renderAbstractions r top
     + renderSharedRuns r top
     + renderTests r top

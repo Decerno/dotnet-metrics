@@ -7,7 +7,7 @@ open System
 open System.IO
 open System.Text.Json
 
-let schemaVersion = 2
+let schemaVersion = 3
 
 /// A JSON value whose objects and arrays are written as they are walked, so
 /// a large report is never held whole.
@@ -78,6 +78,7 @@ let private summary (r: AnalysisResult) =
           "shared_runs", optInt s.SharedRuns
           "clones", int' s.Clones
           "clone_families", int' s.CloneFamilies
+          "repeated_bodies", int' s.RepeatedBodies
           "tests", int' s.Tests
           "test_files", int' s.TestFiles
           "similar_tests", int' s.SimilarTests
@@ -235,6 +236,10 @@ let private report (r: AnalysisResult) =
            arr (r.Duplicates |> Seq.map (fun d -> obj [ "distance", num d.Distance; "a", span d.A; "b", span d.B ])))
           "clones", arr (r.Clones |> Seq.map (clone (Report.isTestPlace r)))
           "clone_families", arr (r.CloneFamilies |> Seq.map (cloneFamily (Report.isTestPlace r)))
+          "repeated_bodies",
+          (let span = copySpan (Report.isTestPlace r)
+           arr (r.RepeatedBodies |> Seq.map (fun g ->
+               obj [ "language", str g.Language; "tokens", int' g.TokenCount; "definitions", arr (g.Definitions |> Seq.map span) ])))
           "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
           "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns
           "tests", tests r.Tests

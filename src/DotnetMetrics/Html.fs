@@ -189,6 +189,17 @@ let private abstractionsSection (r: AnalysisResult) top =
 let private sharedRunsSection (r: AnalysisResult) top =
     patternsSection "shared-runs" "Shared statement runs" (Report.sharedRunsIntro r.Thresholds) r top r.SharedRuns
 
+let private repeatedSection (r: AnalysisResult) top =
+    let sites = Report.sitesText (Report.isTestPlace r)
+    section "repeated-bodies" "Repeated bodies"
+        [ el "p" [ t (Report.repeatedIntro r.Thresholds r.IncludeTests) ]
+          (if r.RepeatedBodies.IsEmpty then em "none"
+           else
+               Many [ table sortable [ "Tokens"; "Copies"; "Definitions" ]
+                          [ for g in List.truncate top r.RepeatedBodies ->
+                                [ intCell g.TokenCount; intCell g.Definitions.Length; textCell (sites g.Definitions) ] ]
+                      moreLine top r.RepeatedBodies.Length ]) ]
+
 let private clonesSection (r: AnalysisResult) top =
     let isTest = Report.isTestPlace r
     let members (f: CloneFamily) =
@@ -312,6 +323,7 @@ let render (r: AnalysisResult) top =
                     unusualFilesSection r
                     duplicatesSection r top
                     clonesSection r top
+                    repeatedSection r top
                     abstractionsSection r top
                     sharedRunsSection r top
                     testsSection r top
