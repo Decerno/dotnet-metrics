@@ -1,11 +1,11 @@
-/// The runs of statements clone partners share, added to the graph as classes
+/// The runs of statements copy candidates share, added to the graph as classes
 /// of their own, so that they are anti-unified like any other code.
 module DotnetMetrics.StatementRuns
 
 open System.Collections.Generic
 open DotnetMetrics.TermGraph
 
-/// The lines a clone shares with one partner, in each of the two definitions.
+/// The lines shared by two definitions, or their full spans for whole-body matches.
 type Seed = { A: Place; ALines: LineRange list; B: Place; BLines: LineRange list }
 
 /// How much of a statement lies in the lines its clone shares.
@@ -45,7 +45,7 @@ let private statementsOf (t: Term) (ends: int array) (chained: HashSet<int>) seq
         for _ in 1 .. t.Children[node] do
             kids.Add k
             k <- ends[k]
-        if kids.Count = 2 && has TermFlags.Sequence t.Flags[kids[1]] then
+        if t.ChainedSequences && kids.Count = 2 && has TermFlags.Sequence t.Flags[kids[1]] then
             out.Add kids[0]
             node <- kids[1]
             chained.Add node |> ignore
@@ -119,20 +119,43 @@ let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (line
 
 // --- what two runs share --------------------------------------------------
 
-/// The longest stretch two runs hold alike around a statement both clones
-/// cover, as each has it.
-let private longestAlike (a: Statement array) (b: Statement array) =
+/// Keep separate matching stretches even if the longest one cannot move.
+/// Repeated keys can align at many offsets. On each side keep the longest
+/// match at each start, omitting intervals already contained in a longer one.
+let private alignedStretches (a: Statement array) (b: Statement array) =
     let alike i j = i < a.Length && j < b.Length && a[i].Key = b[j].Key
-    let mutable best = [||], [||]
-    for i in 0 .. a.Length - 1 do
-        for j in 0 .. b.Length - 1 do
+    let left = Array.zeroCreate<struct (int * int)> a.Length
+    let right = Array.zeroCreate<struct (int * int)> b.Length
+    for i in 0 .. a.Length - 2 do
+        for j in 0 .. b.Length - 2 do
             if alike i j && (i = 0 || j = 0 || not (alike (i - 1) (j - 1))) then
-                let mutable n = 1
-                while alike (i + n) (j + n) do n <- n + 1
-                if n > (fst best).Length
-                   && Seq.exists (fun k -> a[i + k].Cover <> Cover.None && b[j + k].Cover <> Cover.None) (seq { 0 .. n - 1 }) then
-                    best <- Array.sub a i n, Array.sub b j n
-    best
+                let mutable n = 0
+                let mutable covered = false
+                while alike (i + n) (j + n) do
+                    if a[i + n].Cover <> Cover.None && b[j + n].Cover <> Cover.None then covered <- true
+                    n <- n + 1
+                if n >= 2 && covered then
+                    let struct (x, _) = left[i]
+                    let struct (y, _) = right[j]
+                    if n > x then left[i] <- struct (n, j)
+                    if n > y then right[j] <- struct (n, i)
+    let intervals (matches: struct (int * int) array) flip =
+        let mutable past = 0
+        [ for i in 0 .. matches.Length - 1 do
+              let struct (n, j) = matches[i]
+              if n > 0 && i + n > past then
+                  past <- i + n
+                  if flip then struct (j, i, n) else struct (i, j, n) ]
+    intervals left false @ intervals right true |> List.distinct
+
+/// Equal sequences are common in repeated bodies. The full alignment
+/// contains every shifted match, so it needs only a linear scan.
+let private stretches (a: Statement array) (b: Statement array) =
+    if a.Length = b.Length
+       && Array.forall2 (fun x y -> x.Key = y.Key) a b
+       && Array.exists2 (fun x y -> x.Cover <> Cover.None && y.Cover <> Cover.None) a b then
+        [ struct (0, 0, a.Length) ]
+    else alignedStretches a b
 
 /// A statement of one run bound by what its match in the other needs too.
 let private both (a: Statement) (b: Statement) =
@@ -161,26 +184,34 @@ let private ranges (stretch: Statement array) =
 /// its length.
 let rec private movable (stretch: Statement array) low high : struct (int * int) list =
     let mutable start, length = 0, 1
-    for s in low .. high - 1 do
+    // Once the remainder cannot beat the best range, stop. A whole
+    // movable stretch (the common case) then costs just one pass.
+    let mutable s = low
+    while s + length < high do
         let mutable needed = s
         let mutable fits = true
-        for e in s .. high - 1 do
+        let mutable e = s
+        while fits && needed < high && e < high do
             let x = stretch[e]
             needed <- max needed (e + x.After)
-            fits <- fits && x.Before <= e - s && e - s <= x.MostBefore
+            fits <- x.Before <= e - s && e - s <= x.MostBefore
             if fits && needed <= e && e - s + 1 > length then
                 start <- s
                 length <- e - s + 1
+            e <- e + 1
+        s <- s + 1
     if length < 2 then []
     else struct (start, length) :: movable stretch low start @ movable stretch (start + length) high
 
-/// The runs two clone partners share, as each has them.
+/// The runs two copy candidates share, as each has them.
 let private shared a b =
-    let a, b = longestAlike a b
-    let stretch = Array.map2 both a b
-    [ for struct (low, high) in ranges stretch do yield! movable stretch low high ]
+    [ for struct (i, j, length) in stretches a b do
+          let stretch = Array.init length (fun k -> both a[i + k] b[j + k])
+          for struct (low, high) in ranges stretch do
+              for struct (start, n) in movable stretch low high do
+                  struct (i + start, j + start, n) ]
     |> List.distinct
-    |> List.map (fun (struct (s, n)) -> Array.sub a s n, Array.sub b s n)
+    |> List.map (fun (struct (i, j, n)) -> Array.sub a i n, Array.sub b j n)
 
 // --- in the graph ---------------------------------------------------------
 
@@ -190,8 +221,12 @@ let internal located (units: (Place * Term) array) (seeds: Seed list) =
     units |> Array.iteri (fun u (p, _) -> at.TryAdd (struct (p.Path, p.Line, p.Name), u) |> ignore)
     [ for s in seeds do
           match at.TryGetValue (struct (s.A.Path, s.A.Line, s.A.Name)), at.TryGetValue (struct (s.B.Path, s.B.Line, s.B.Name)) with
-          | (true, a), (true, b) -> struct (a, s.ALines, b, s.BLines)
+          | (true, a), (true, b) when a < b -> struct (a, s.ALines, b, s.BLines)
+          | (true, a), (true, b) when b < a -> struct (b, s.BLines, a, s.ALines)
           | _ -> () ]
+    // Clone partners can be listed in both directions. Keep a narrower
+    // window match as well as a whole-body match when their spans differ.
+    |> List.distinct
 
 let internal unitsIn seeds =
     HashSet<int> (seeds |> Seq.collect (fun (struct (a, _: LineRange list, b, _: LineRange list)) -> [ a; b ]))
@@ -247,7 +282,7 @@ let private extended (g: Graph) (runs: RunClass array) =
       Own = g.Own
       Statements = statements }
 
-/// The graph with a class for each run clone partners share, and the pairs of
+/// The graph with a class for each run copy candidates share, and the pairs of
 /// them to anti-unify.
 let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, int array>) minSize (units: (Place * Term) array) (read: string -> string) seeds =
     let ids = Dictionary<struct (int * int array * TermFlags array), RunClass> (KidsComparer ())
@@ -280,4 +315,4 @@ let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, i
                        for a, b in shared a b do
                            if a |> Array.sumBy (fun s -> g.Size[s.Class]) >= minSize then
                                struct (classOf ua a, classOf ub b) |]
-    extended g (classes.ToArray ()), pairs
+    extended g (classes.ToArray ()), Array.distinct pairs

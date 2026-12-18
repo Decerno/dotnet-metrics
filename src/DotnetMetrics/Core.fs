@@ -301,6 +301,21 @@ let private nearDuplicates limits candidates =
         (limit "max-distance")
         (fun language -> int (limit (if language = "fsharp" then "min-tokens-fsharp" else "min-tokens")))
 
+/// Window matches name particular lines. Whole-definition matches also
+/// reach short or low-entropy code. Pair a repeated body with one reference
+/// copy per group to avoid a quadratic expansion of common idioms.
+let private runSeeds (clones: Clone list) (duplicates: Duplicate list) (repeated: RepeatedBody list) =
+    let language (p: Place) = Language.ofPath p.Path |> Option.map _.Id
+    let span (p: Place) = [ { FromLine = p.Line; ToLine = p.EndLine } ]
+    let entire a b : StatementRuns.Seed = { A = a; ALines = span a; B = b; BLines = span b }
+    [ for c in clones do
+          for p in c.Partners do
+              yield ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: StatementRuns.Seed)
+      for d in duplicates do
+          if language d.A = language d.B then yield entire d.A d.B
+      for group in repeated do
+          for other in group.Definitions.Tail do yield entire group.Definitions.Head other ]
+
 let private withoutTerms (f: FileMetrics) =
     { f with Functions = f.Functions |> List.map (fun fn -> { fn with Term = None }) }
 
@@ -422,9 +437,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
-            let seeds =
-                [ for c in clones do
-                      for p in c.Partners -> ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: StatementRuns.Seed) ]
+            let seeds = runSeeds clones duplicates repeated
             Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files

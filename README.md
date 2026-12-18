@@ -27,7 +27,7 @@ first, and why.
 | Repeated bodies | `RepeatedBodies` | groups of definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common |
 | Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
-| Shared statement runs | `Abstractions`, the adapters | consecutive statements cloned methods share, as the pattern of one method that could hold them, in a list of their own: a run seldom saves as much as a small shape used everywhere |
+| Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
 | Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
 | Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
@@ -190,14 +190,23 @@ at most `max-arity` parameters and are used at least `min-uses` times; set it to
 `max-results` opportunities that save most. `--top` only limits how many of
 them Markdown and HTML show.
 
-The same limits hold for shared statement runs, `shared_runs` in JSON, which
-keep `max-results` of their own. A run is at least two consecutive statements
-that cloned methods share. It takes in a C# or VB local declaration or
-an F# `let` only when no code after it uses the local, and stops at a `return` or another
-jump, a bare `throw`, a constant, a `using` or `use`, and a statement that writes
-to a local from outside the run. A run can go past the lines clone detection
-reports, as long as the statements on both sides still match. The two lists are chosen separately, so the same code can
-be in both.
+Shared statement runs (`shared_runs` in JSON) use the same limits and have
+their own `max-results` allowance. The search compares consecutive statements
+in clone partners, near-duplicates and
+groups of repeated bodies. Each group uses a reference copy to avoid comparing
+every pair. A window match can extend past its reported lines. Whole-body
+matches also cover code too short or repetitive to pass the window filters.
+
+A run needs at least two statements. The search checks separate matching
+blocks even when the longest one cannot move. A C# or VB local declaration
+or F# `let` can move only if the run contains all subsequent uses. A jump,
+bare `throw`, constant, `using` or `use`, or write to an outside local can
+prevent extraction. C# runs respect nested block boundaries and stop at
+local function declarations.
+
+The repeated body, near-duplicate and clone reports are independent of these
+extraction rules. They remain available with `--no-abstractions`. A shared
+run may also appear in the abstraction opportunities.
 
 `clones` cuts each body into windows of `window-tokens` tokens, one starting
 at every token, and lists a definition when at least `min-density` of its

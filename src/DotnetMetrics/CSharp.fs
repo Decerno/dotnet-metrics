@@ -532,6 +532,9 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
         |> Set.ofSeq
     // bare throws with no catch of their own in the statement being built
     let mutable rethrows = 0
+    // A local function has its own term. Keep its position as a barrier and
+    // never offer an enclosing statement whose source would include its body.
+    let mutable helpers = 0
     // returns whether the subtree holds a jump, and whether it declares a local
     // code after it can use, lambdas aside
     let rec build (at: SyntaxNode) (n: SyntaxNode) : bool * bool =
@@ -552,12 +555,18 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             let node = b.Add (at.SpanStart, at.Span.Length)
             let mutable count = 0
             let before = rethrows
+            let helpersBefore = helpers
             let mutable jump = jumps.Contains (n.Kind ())
             let mutable leaks = n :? VariableDeclaratorSyntax || n :? SingleVariableDesignationSyntax
             for c in n.ChildNodesAndTokens () do
                 if c.IsNode then
                     let child = c.AsNode ()
-                    if not (child :? LocalFunctionStatementSyntax) then
+                    if child :? LocalFunctionStatementSyntax then
+                        helpers <- helpers + 1
+                        let barrier = b.Add (child.SpanStart, child.Span.Length)
+                        b.Finish (barrier, Terms.label (string SyntaxKind.LocalFunctionStatement), 0, TermFlags.None)
+                        count <- count + 1
+                    else
                         let j, d = build child child
                         count <- count + 1
                         if not (isLambda child) then
@@ -578,8 +587,10 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             let rethrows = rethrows > before
             let kind = n.Kind ()
             let leaks = leaks && not (scopes.Contains kind)
+            let containsHelper = helpers <> helpersBefore
             let root =
                 match n with
+                | _ when containsHelper -> false
                 | :? ExpressionSyntax -> hole <> TermFlags.None && not leaks
                 | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not rethrows && not leaks
                 | _ -> false
@@ -590,7 +601,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                 ||| (if kind = SyntaxKind.Block then TermFlags.Sequence else TermFlags.None)
             b.Finish (node, Terms.label (string words), count, flags)
             match n with
-            | :? StatementSyntax as s when leaks && not jump && not rethrows && movableDeclaration s ->
+            | :? StatementSyntax as s when leaks && not containsHelper && not jump && not rethrows && movableDeclaration s ->
                 let names = leftBehind s
                 if (Set.intersect names captured).IsEmpty then
                     let left = names |> Set.map (Terms.localText >> Terms.label)

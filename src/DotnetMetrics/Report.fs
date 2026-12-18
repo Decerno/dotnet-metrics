@@ -216,7 +216,7 @@ let abstractionsIntro (limits: Limits) inTests =
 let sharedRunsIntro (limits: Limits) =
     let a = Thresholds.get limits "abstractions"
     let minSize, maxArity = a "min-size", a "max-arity"
-    "Consecutive statements cloned code shares, as one method could hold them: patterns and savings read as in abstraction opportunities, and the same code can be in both. "
+    "Consecutive statements from clones, near-duplicates and repeated bodies that could form a shared method. Patterns and savings use the same scoring as abstraction opportunities. "
     + "A run takes in a declaration only when no code after it uses the local. "
     + $"Runs of at least two statements and {fmt minSize} nodes with at most {fmt maxArity} parameters."
 

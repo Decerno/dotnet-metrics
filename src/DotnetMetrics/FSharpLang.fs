@@ -973,7 +973,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         let top = b.Add (0, 0)
         build true body |> ignore
         b.Finish (top, Terms.label Terms.bodyText, 1, TermFlags.None)
-        Some b.Term
+        Some { b.Term with ChainedSequences = true }
     // a term is only for abstraction search: a tree it can't read costs that
     // definition its term, not the file its metrics
     with _ -> None

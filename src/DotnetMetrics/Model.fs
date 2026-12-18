@@ -124,7 +124,9 @@ type TermFlags =
 /// is its kind and the words it holds, as an index into Terms.labels; its
 /// children follow it.
 type Term =
-    { Labels: int array
+    { /// F# encodes successive statements as a chain of nested sequences.
+      ChainedSequences: bool
+      Labels: int array
       Children: int array
       Flags: TermFlags array
       /// Each node's span in the source, start and length.
@@ -454,7 +456,7 @@ type AnalysisResult =
       Duplicates: Duplicate list
       /// Most saving first; None when they were not looked for.
       Abstractions: Abstraction list option
-      /// Runs of statements clone partners share, most saving first; None when
+      /// Runs of statements copy candidates share, most saving first; None when
       /// abstractions were not looked for.
       SharedRuns: Abstraction list option
       Clones: Clone list

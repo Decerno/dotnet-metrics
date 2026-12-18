@@ -76,6 +76,11 @@ let private sharedRun after =
 
 let private startingVar found = found |> List.filter (fun (p: string) -> p.StartsWith "var ")
 
+let private saveAndNotify =
+    [ "Repository.Save"; "Queue.Notify"; "Dispatch.Update" ]
+    |> List.map (fun call -> $"{call}(k, Clock.Now, User.Current, Level.Info);")
+    |> String.concat "\n"
+
 [<Tests>]
 let tests =
     testList "abstractions" [
@@ -431,6 +436,61 @@ let tests =
                 doc.RootElement.GetProperty("abstractions").ValueKind
             Check.equal (abstractions []) JsonValueKind.Array "on by default"
             Check.equal (abstractions [ "--no-abstractions" ]) JsonValueKind.Null ""
+        }
+        test "a longer match writing to a parameter does not hide a separate movable run" {
+            let writes =
+                [ "Compute"; "Adjust"; "Change"; "Reset" ]
+                |> List.map (fun call -> $"k = {call}(k, Clock.Now, User.Current, Level.Info);")
+                |> String.concat "\n"
+            let method boundary = $"{writes}\n{boundary}(k);\n{saveAndNotify}"
+            let files = inCs [ "One", "int k", method "FirstBoundary"; "Two", "int k", method "SecondBoundary" ]
+            let r = Core.analyzeFiles files Core.defaultOptions
+            Check.isNonEmpty r.Clones "the entire copy is still detected"
+            hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
+        test "a trailing C# block is a separate scope, even after a single statement" {
+            let nested = $"{{ Log.Write(k, Clock.Now, User.Current, Level.Info);\n{{\n{saveAndNotify}\n}}\n}}"
+            let found = runPatterns (inCs [ "One", "int k", "Start(k);\n" + nested; "Two", "int k", "Stop(k);\n" + nested ])
+            hasPatternStarting "Repository.Save" found
+            for p in found do Check.isFalse (p.Contains "Log.Write") p
+        }
+        test "a local function separates runs and its source never leaks into the pattern" {
+            let method name = $"Log.Write(k, Clock.Now, User.Current, Level.Info);\nint {name}() => 123;\n{saveAndNotify}"
+            let found = runPatterns (inCs [ "One", "int k", method "OnlyInOne"; "Two", "int k", method "OnlyInTwo" ])
+            hasPatternStarting "Repository.Save" found
+            for p in found do Check.isFalse (p.Contains "OnlyIn" || p.Contains "Log.Write") p
+        }
+        test "repeated bodies seed runs without clone or near-duplicate matches" {
+            let files = inCs [ for name in [ "One"; "Two"; "Three" ] -> name, "int k", saveAndNotify ]
+            let limits = Map [ "clones", Map [ "min-shared-windows", 1000.0 ]; "duplicates", Map [ "min-tokens", 1000.0 ] ]
+            let options = { Core.defaultOptions with Thresholds = limits }
+            let r = Core.analyzeFiles files options
+            Check.isEmpty r.Clones ""
+            Check.isEmpty r.Duplicates ""
+            Check.equal r.RepeatedBodies.Length 1 ""
+            let run = r.SharedRuns.Value |> List.find (fun a -> a.Pattern.StartsWith "Repository.Save")
+            Check.equal (run.Uses, run.Sites.Length) (3, 3) "one occurrence per site"
+            let off = Core.analyzeFiles files { options with Abstractions = false }
+            Check.equal off.RepeatedBodies r.RepeatedBodies "report repetition independently of extraction"
+        }
+        test "near-duplicates seed runs even when the clone window never matches" {
+            let files = inCs [ "One", "int k", "Open(k);\n" + saveAndNotify; "Two", "int k", "Begin(k);\n" + saveAndNotify ]
+            let options = { Core.defaultOptions with Thresholds = limit "clones" "min-shared-windows" 1000.0 }
+            let r = Core.analyzeFiles files options
+            Check.isEmpty r.Clones ""
+            Check.isEmpty r.RepeatedBodies ""
+            Check.equal r.Duplicates.Length 1 ""
+            hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
+        test "short disposal idioms surface at the defaults" {
+            let files =
+                [ for i in 1 .. 5 ->
+                      $"C{i}.cs", cs $"C{i}" [ "Dispose", "", "Dispose(true);\n        GC.SuppressFinalize(this);" ] ]
+            let r = Core.analyzeFiles files Core.defaultOptions
+            Check.isEmpty r.Clones "shorter than a clone window"
+            Check.isEmpty r.Duplicates "below the near-duplicate threshold"
+            let run = one r.SharedRuns.Value
+            Check.equal (run.Pattern, run.Uses) ("Dispose(true); GC.SuppressFinalize(this);", 5) ""
         }
         test "a run clone partners share takes the declarations only it uses" {
             let a = sharedRuns (sharedRun (fun x -> $"Done({x});")) |> List.find (fun a -> a.Pattern.StartsWith "var ")

@@ -102,7 +102,8 @@ type Builder () =
                   struct (i, labels[i], starts[i], flags[i] &&& TermFlags.Binder <> TermFlags.None) ]
 
     member _.Term =
-        { Labels = labels.ToArray ()
+        { ChainedSequences = false
+          Labels = labels.ToArray ()
           Children = children.ToArray ()
           Flags = flags.ToArray ()
           Starts = starts.ToArray ()
@@ -112,7 +113,8 @@ type Builder () =
 /// property's accessors are.
 let merge (a: Term) (b: Term) =
     let join (root: 'x) (xs: 'x array) (ys: 'x array) = Array.concat [ [| root |]; xs[1..]; ys[1..] ]
-    { Labels = join a.Labels[0] a.Labels b.Labels
+    { ChainedSequences = a.ChainedSequences
+      Labels = join a.Labels[0] a.Labels b.Labels
       Children = join (a.Children[0] + b.Children[0]) a.Children b.Children
       Flags = join a.Flags[0] a.Flags b.Flags
       Starts = join a.Starts[0] a.Starts b.Starts
