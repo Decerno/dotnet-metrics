@@ -40,6 +40,7 @@
     <Compile Include="PatternText.fs" />
     <Compile Include="Abstractions.fs" />
     <Compile Include="Clones.fs" />
+    <Compile Include="RepeatedBodies.fs" />
     <Compile Include="TestSimilarity.fs" />
     <Compile Include="Paths.fs" />
     <Compile Include="TestProjects.fs" />

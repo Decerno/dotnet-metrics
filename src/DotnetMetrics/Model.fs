@@ -293,6 +293,8 @@ type Place =
 
 type Duplicate = { Distance: float; A: Place; B: Place }
 
+type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
+
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
 type Abstraction =
@@ -425,6 +427,7 @@ type Summary =
       SharedRuns: int option
       Clones: int
       CloneFamilies: int
+      RepeatedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int
@@ -457,6 +460,8 @@ type AnalysisResult =
       Clones: Clone list
       /// Most copied lines first.
       CloneFamilies: CloneFamily list
+      /// The most tokens repeated first.
+      RepeatedBodies: RepeatedBody list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
       Tests: TestInventory

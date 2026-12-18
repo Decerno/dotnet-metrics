@@ -129,7 +129,7 @@ let private matchedStarts (matches: Map<int64, int>) (windows: (int * int64) arr
               yield start
           | _ -> () ]
 
-let private byPlace (p: Place) = p.Path, p.Line, p.Name
+let byPlace (p: Place) = p.Path, p.Line, p.Name
 
 /// The Shannon entropy of tokens, a local standing for itself wherever it occurs.
 let tokenEntropy (tokens: BodyToken seq) =

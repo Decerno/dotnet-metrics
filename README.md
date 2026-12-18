@@ -24,6 +24,7 @@ first, and why.
 | Unusual changes | `Entropy`, `Git` | commits that changed the code's information content far more than usual |
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
+| Repeated bodies | `RepeatedBodies` | groups of definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common |
 | Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements cloned methods share, as the pattern of one method that could hold them, in a list of their own: a run seldom saves as much as a small shape used everywhere |
@@ -70,7 +71,8 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
 | `--no-abstractions` | | skip the search for abstraction opportunities and shared statement runs |
-| `--include-tests` | `includeTests` in the config, else off | take test code into near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
+| `--include-generated` | off | analyze generated files too, which are otherwise skipped (below) |
+| `--include-tests` | `includeTests` in the config, else off | take test code into repeated bodies, near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
 | `--config FILE` | `<dir>/.dotnet-metrics.json` | the config file |
 | `--baseline FILE` | | an earlier `--format json` report; the report then opens with what the queue gained and lost since |
@@ -97,7 +99,7 @@ class deriving from `Migration` that overrides `Up(MigrationBuilder ...)`, or a
 VB one that `Inherits Migration` and `Overrides Sub Up`. EF writes no header on
 those, only on their `.Designer` files and the model snapshot. File names match
 whatever their case. The summary says how many files each of these rules, and each
-`--exclude` or config `exclude` glob, left out. `bin/`, `obj/`, `packages/` and
+`--exclude` or config `exclude` glob, left out; `--include-generated` turns these rules off. `bin/`, `obj/`, `packages/` and
 hidden directories are skipped without a count.
 
 ### Configuration
@@ -126,8 +128,8 @@ Comments and trailing commas are allowed:
 Every problem in a config is reported at once, and a bad config stops the run.
 The globs and the threshold keys work as in jolt-metrics; `[A-Z]` and `[!A-Z]`
 match one character. Test code is measured but never queued, never called
-unused, and left out of near-duplicates, clones, abstractions and unusual
-files unless `includeTests` or `--include-tests` takes it in. Test code is every
+unused, and left out of repeated bodies, near-duplicates, clones, abstractions
+and unusual files unless `includeTests` or `--include-tests` takes it in. Test code is every
 file under a test project or a test path. A test project is a folder holding a
 `.csproj`, `.fsproj` or `.vbproj` that sets `<IsTestProject>true</IsTestProject>`,
 builds on `MSTest.Sdk`, or references `Microsoft.NET.Test.Sdk`, `xunit`,
@@ -144,8 +146,8 @@ A `testPaths` list replaces these defaults; test projects are found either way.
 The defaults go by folder name only, so they also catch production code in a
 folder that happens to be named like a test: `LoadTest`, `AbTest`, `SpeedTest`
 or `TestHarness` all match. Everything in such a folder counts as test code,
-so it's never queued, never called unused, and left out of near-duplicates,
-clones, abstractions and unusual files. If a report seems to be missing a
+so it's never queued, never called unused, and left out of repeated bodies,
+near-duplicates, clones, abstractions and unusual files. If a report seems to be missing a
 folder, check whether its name matches. To fix it, list your own test paths,
 which replace the defaults (test projects are still found from their project
 files):
@@ -174,6 +176,7 @@ the like are tests wherever they are.
 | `duplicates` | `{ "max-distance": 0.35, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
 | `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
+| `repeated-bodies` | `{ "min-tokens": 10 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
 `duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
@@ -271,6 +274,19 @@ The JSON report keeps `clones`, one entry per definition with its partners,
 and adds `clone_families`, each with its `language`, `copied_lines`, `pairs`
 and `definitions`, each with its `lines`; `summary.clone_families` counts them.
 SARIF doesn't report clones.
+
+The **Repeated bodies** section groups definitions whose whole bodies are the
+same once locals are numbered by first appearance and strings blanked, a
+group per body however many definitions share it. No window, density or
+entropy filter applies, so it finds copies too short to be clones, such as a
+helper pasted into each language adapter, and copies of code the clone filters
+leave out. Bodies under `repeated-bodies.min-tokens` body tokens (10) are left
+out: an empty override or a one-line getter repeats everywhere. Set it to 0 to
+list every repeated body. Since strings are blanked, two methods that compare
+with different strings can group. Groups are ranked by tokens a body times the
+copies beyond the first. JSON schema version 3 adds `repeated_bodies`, each
+with its `language`, `tokens` and `definitions`; `summary.repeated_bodies`
+counts them.
 
 #### Lint rules
 

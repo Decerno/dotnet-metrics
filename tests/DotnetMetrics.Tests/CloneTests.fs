@@ -274,6 +274,39 @@ let f x =
                     Check.isEmpty (analyze files).Clones case
             }
         ]
+        testList "repeated bodies" [
+            test "renamed copies group, and short bodies only when asked" {
+                let files =
+                    [ "short.cs", """class A {
+                        int Left(int x) { return x; }
+                        int Right(int renamed) { return renamed; }
+                        void Save(int x) { Store(x,x); }
+                        void SaveAgain(int y) { Store(y,y); }
+                        void Different(int a, int b) { Store(a,b); }
+                        void Empty() {}
+                        void OtherEmpty() {}
+                      }""" ]
+                Check.isEmpty (analyze files).RepeatedBodies "under the default 10 tokens"
+                let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 0.0 }
+                Check.isEmpty r.Clones "too short for windows"
+                Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "A.Save"; "A.SaveAgain" ]; [ "A.Left"; "A.Right" ] ] "empty bodies and inconsistent renames aside"
+                Check.equal r.Summary.RepeatedBodies 2 ""
+                Check.stringContains (Report.render r 10) "## Repeated bodies" ""
+                Check.stringContains (Html.render r 10) "Repeated bodies" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                Check.equal (doc.RootElement.GetProperty("repeated_bodies").GetArrayLength ()) 2 ""
+            }
+            test "a common forwarding body is one group, however many use it" {
+                let files = [ for i in 1 .. 60 -> $"S{i}.cs", $"class S{i} {{ void Save(int id) {{ repository.Save(id, DateTime.Now); }} }}" ]
+                let groups = (analyze files).RepeatedBodies
+                Check.equal (groups |> List.map _.Definitions.Length) [ 60 ] ""
+            }
+            test "min-tokens is a whole number" {
+                for bad in [ -1.0; 2.5 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "repeated-bodies" "min-tokens" bad)) (string bad)
+                Check.isEmpty (Thresholds.problems (limit "repeated-bodies" "min-tokens" 0.0)) ""
+            }
+        ]
         testList "detection" [
             test "renamed copies are clones of each other, line for line" {
                 let r = analyze [ "A.cs", csClass "A" "Customers"; "B.cs", csClass "B" "Orders" ]
