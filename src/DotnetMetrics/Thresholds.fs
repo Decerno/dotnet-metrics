@@ -18,6 +18,8 @@ let defaults: Limits =
           "unusual", Map [ "z", Entropy.zLimit ]
           "duplicates",
           Map [ "max-distance", Compression.maxDistance
+                "min-token-overlap", 0.0
+                "min-ordered-overlap", 0.0
                 "min-tokens", float Compression.minTokens
                 "min-tokens-fsharp", float Compression.minTokensFSharp ]
           "abstractions",
@@ -60,6 +62,8 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
         "unusual", Map [ "z", (positive, "a positive number") ]
         "duplicates",
         Map [ "max-distance", (share, "between 0 and 1")
+              "min-token-overlap", (share, "between 0 and 1")
+              "min-ordered-overlap", (share, "between 0 and 1")
               "min-tokens", (whole, "a whole number")
               "min-tokens-fsharp", (whole, "a whole number") ]
         "abstractions",
@@ -106,7 +110,9 @@ let private keyProblems rule (limits: Map<string, float>) =
               | Some _ -> () ]
 
 let private orderProblems merged =
-    [ for k in countRules @ [ "hotspot" ] do
+    [ if get merged "duplicates" "min-ordered-overlap" > 0.0 && get merged "duplicates" "min-token-overlap" = 0.0 then
+          yield "duplicates.min-ordered-overlap requires a positive duplicates.min-token-overlap"
+      for k in countRules @ [ "hotspot" ] do
           if get merged k "warning" > get merged k "critical" then
               yield $"{k}.warning should be at most its critical"
       if get merged "maintainability" "warning" < get merged "maintainability" "critical" then

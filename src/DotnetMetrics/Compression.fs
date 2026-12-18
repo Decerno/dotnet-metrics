@@ -7,7 +7,8 @@
 /// Two definitions are near-duplicates when their normalized compression
 /// distance (Li, Chen, Li, Ma and Vitanyi, 2004)
 ///   NCD(x, y) = (C(xy) - min(C(x), C(y))) / max(C(x), C(y))
-/// is at most maxDistance.
+/// is at most maxDistance. Optionally a token-index pair can also qualify
+/// by the fraction of tokens it preserves in order.
 ///
 /// Definitions under minTokens aren't compared. F# says the same in fewer
 /// tokens: sumProd, from Roy, Cordy and Koschke's editing scenarios,
@@ -43,28 +44,66 @@ type Unit =
 let within (a: Place) (b: Place) =
     a.Path = b.Path && a.Line <= b.Line && b.EndLine <= a.EndLine
 
-/// minN gives the fewest tokens a definition needs, by language.
-let nearDuplicates (units: Unit seq) maxD (minN: string -> int) : Duplicate list =
-    let candidates =
+/// Add same-language token matches to the trigram candidates. Use input
+/// indices for identity, since two definitions can start on the same line.
+let private withTokenPairs overlap (units: Unit array) (candidates: MinHash.Candidate<int * byte array> array) pairs =
+    let additional =
         units
-        |> Seq.filter (fun u -> List.length u.Tokens >= minN u.Language)
-        |> Array.ofSeq
-        |> Array.Parallel.map (fun u ->
+        |> Array.indexed
+        |> Array.groupBy (fun (_, u) -> u.Language)
+        |> Seq.collect (fun (_, group) ->
+            group
+            |> Array.map (fun (_, u) -> u.Tokens)
+            |> TokenIndex.similarPairs overlap
+            |> Seq.map (fun (i, j) -> candidates[fst group[i]], candidates[fst group[j]], true))
+    // Take indexed pairs first so a pair from both searches is still
+    // eligible for the ordered check when compression rejects it.
+    Seq.append additional (pairs |> Seq.map (fun (a, b) -> a, b, false))
+    |> Seq.distinctBy (fun (a, b, _) ->
+        let i, j = fst a.Item, fst b.Item
+        struct (min i j, max i j))
+    |> Array.ofSeq
+
+/// minN gives the fewest tokens a definition needs, by language.
+/// Zero overlap leaves the existing MinHash search alone.
+let verifyPairs overlap ordered (units: Unit seq) maxD (minN: string -> int) : Duplicate list =
+    let eligible = units |> Seq.filter (fun u -> List.length u.Tokens >= minN u.Language) |> Array.ofSeq
+    let candidates =
+        eligible
+        |> Array.Parallel.mapi (fun i u ->
             let bytes = Deflate.utf8 (tokenText u.Tokens)
             let signature, trigrams = MinHash.signatureAndTrigrams u.Tokens
-            { MinHash.Item = u.Place, bytes
+            { MinHash.Item = i, bytes
               MinHash.Size = Deflate.bytesCompressedSize bytes
               MinHash.Signature = signature
               MinHash.Trigrams = trigrams })
-    MinHash.similarPairs (fun (c: MinHash.Candidate<Place * byte array>) -> (fst c.Item).Path, (fst c.Item).Line) maxD minShared candidates
-    |> Array.ofList
-    |> Array.Parallel.map (fun (x, y) ->
-        let (px: Place, _), (py: Place, _) = x.Item, y.Item
+    let place (c: MinHash.Candidate<int * byte array>) = eligible[fst c.Item].Place
+    let key c = (place c).Path, (place c).Line
+    let pairs = MinHash.similarPairs key maxD minShared candidates
+    let tokens =
+        if ordered > 0.0 then eligible |> Array.map (fun u -> Array.ofList u.Tokens)
+        else [||]
+    let verify indexed x y =
+        let px, py = place x, place y
         if within px py || within py px then None
         else
-            let a, b = if compare (px.Path, px.Line) (py.Path, py.Line) > 0 then y, x else x, y
+            let a, b = if key x > key y then y, x else x, y
             let d = ncd (Deflate.joinedCompressedSize (snd a.Item) (snd b.Item)) a.Size b.Size
-            if d <= maxD then Some { Distance = d; A = fst a.Item; B = fst b.Item } else None)
+            let found score = { Distance = d; OrderedOverlap = score; A = place a; B = place b }
+            if d <= maxD then Some (found None)
+            elif indexed && ordered > 0.0 then
+                TokenIndex.orderedOverlap ordered tokens[fst a.Item] tokens[fst b.Item]
+                |> Option.map (Some >> found)
+            else None
+    (if overlap > 0.0 then
+         withTokenPairs overlap eligible candidates pairs
+         |> Array.Parallel.map (fun (a, b, indexed) -> verify indexed a b)
+     else
+         Array.ofList pairs |> Array.Parallel.map (fun (a, b) -> verify false a b))
     |> Array.choose id
     |> List.ofArray
     |> List.sortBy (fun (p: Duplicate) -> p.Distance, p.A.Path, p.A.Line, p.B.Path, p.B.Line)
+
+let nearDuplicatesWithOverlap overlap units maxD minN = verifyPairs overlap 0.0 units maxD minN
+
+let nearDuplicates units maxD minN = nearDuplicatesWithOverlap 0.0 units maxD minN

@@ -25,7 +25,7 @@ first, and why.
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Repeated bodies | `RepeatedBodies` | groups of definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common |
-| Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
+| Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
@@ -173,7 +173,7 @@ the like are tests wherever they are.
 | `efferent` | `{ "warning": 19, "critical": 39 }` |
 | `hotspot` | `{ "warning": 0.5, "critical": 0.8, "min-changes": 3, "changes-floor": 20, "complexity-floor": 100 }` |
 | `unusual` | `{ "z": 3.0 }` |
-| `duplicates` | `{ "max-distance": 0.35, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
+| `duplicates` | `{ "max-distance": 0.35, "min-token-overlap": 0, "min-ordered-overlap": 0, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
 | `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `repeated-bodies` | `{ "min-tokens": 10 }` |
@@ -183,6 +183,22 @@ the like are tests wherever they are.
 and `min-tokens-fsharp` in F#, which says the same in fewer tokens: the
 editing-scenario function takes 51 tokens in C#, 42 in VB and 38 in F#. A config
 that sets only `min-tokens` gets three quarters of it for F#.
+
+Pairs to compare come from MinHash over runs of three tokens, so a copy whose
+statements were reordered can be missed. A `min-token-overlap` above 0 also
+compares definitions of one language that share at least that share of the
+longer one's tokens in any order, found with a SourcererCC-style token index;
+a token four times on one side and twice on the other counts twice. Their
+compression distance still has to be under `max-distance`, unless
+`min-ordered-overlap` is above 0 too: then a pair the index proposes is also
+listed when that share of the longer one's tokens match in the same order,
+gaps allowed (their longest common subsequence). The Ordered column, and
+`ordered_overlap` in JSON, gives that share for the pairs it let in, and is
+empty or null for the rest; `min-ordered-overlap` needs `min-token-overlap`.
+On nopCommerce, 70% and 80% add 541 pairs to 10,210, nearly all boilerplate:
+constructors, table mappings, validators and list-model factories, copies too
+edited for compression to call them close. Both are off by default; a low
+`min-token-overlap` can be slow on repetitive code.
 
 `abstractions` looks for patterns of at least `min-size` syntax nodes that take
 at most `max-arity` parameters and are used at least `min-uses` times; set it to
