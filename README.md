@@ -528,14 +528,17 @@ skill's description changes, update its discovery entries as well.
 ### Benchmarks
 
 `benchmarks/run.sh` runs the analyzer with `--format json --no-git` on pinned
-commits of dotnet/fsharp, dotnet/aspnetcore and dotnet/efcore, and compares
+commits of dotnet/fsharp, dotnet/aspnetcore, dotnet/efcore,
+VirtoCommerce/vc-platform and nopSolutions/nopCommerce, and compares
 with `benchmarks/results.json`. It isn't run in CI. It needs `git`, `jq` and
 `/usr/bin/time`, and runs each analysis under a `systemd-run` memory cap
 (`BENCH_MEMORY_MAX`, default 4G) when it can.
 
 ```console
-benchmarks/run.sh                                   # all three, cloned into ~/.cache/dotnet-metrics-bench
+benchmarks/run.sh                                   # all five, cloned into ~/.cache/dotnet-metrics-bench
 benchmarks/run.sh aspnetcore=../aspnetcore          # an existing checkout at the pinned commit
+benchmarks/run.sh virtocommerce nopcommerce         # the two commerce projects, many similar
+                                                    # controllers, factories and plugins
 BENCH_EFCORE=../efcore benchmarks/run.sh efcore     # the same, through the environment
 benchmarks/run.sh --update aspnetcore               # record this run as the new results
 ```
