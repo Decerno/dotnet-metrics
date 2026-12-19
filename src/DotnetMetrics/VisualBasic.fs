@@ -16,17 +16,9 @@ open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.VisualBasic
 open Microsoft.CodeAnalysis.VisualBasic.Syntax
 open DotnetMetrics.Syntax
+open DotnetMetrics.Roslyn
 
 let private parseOptions = VisualBasicParseOptions (LanguageVersion.Latest, DocumentationMode.Parse)
-
-let private lineSpan (n: SyntaxNode) = n.SyntaxTree.GetLineSpan n.Span
-let private startLine (n: SyntaxNode) = (lineSpan n).StartLinePosition.Line + 1
-let private endLine (n: SyntaxNode) = (lineSpan n).EndLinePosition.Line + 1
-let private startColumn (n: SyntaxNode) = (lineSpan n).StartLinePosition.Character + 1
-
-/// The nodes under n, not descending into (nor yielding) those stop picks.
-let private within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
-    n.DescendantNodes (fun d -> d = n || not (stop d)) |> Seq.filter (stop >> not)
 
 // --- tokens ---------------------------------------------------------------
 
@@ -659,14 +651,14 @@ let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedU
             ps @ (m.Statements |> Seq.collect tokensOf |> List.ofSeq)
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
-    let tokensOfKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
-      EndColumn = (lineSpan n).EndLinePosition.Character + 1
+      EndColumn = endColumn n
       Helpers = []
       Params = paramCount n
       Private = isPrivate n
@@ -805,9 +797,7 @@ let private codeLine =
     )
 
 /// VB keywords are capitalized, so no plain lower-case word is one.
-let private looksLikeCode (text: string) =
-    let t = text.Trim ()
-    codeLine.IsMatch t && not (Lint.readsAsProse Set.empty t)
+let private looksLikeCode = Lint.looksLikeCode codeLine Set.empty
 
 /// The ' and REM comments alone on their lines (line, column, text after the delimiter).
 let private lineComments (root: SyntaxNode) =
@@ -822,7 +812,7 @@ let private lineComments (root: SyntaxNode) =
         if System.String.IsNullOrWhiteSpace before then Some (p.Line + 1, p.Character + 1, body (t.ToString ())) else None)
 
 let private lints path (root: SyntaxNode) =
-    let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+    let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.filter (isNull >> not) |> Option.map (fun c -> c, logicalCount c) with
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startLine c) (startColumn c) count
@@ -876,10 +866,6 @@ let private lints path (root: SyntaxNode) =
 
 let private commentKinds =
     set [ SyntaxKind.CommentTrivia; SyntaxKind.DocumentationCommentTrivia; SyntaxKind.DisabledTextTrivia ]
-
-let private spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
-    let s = tree.GetLineSpan span
-    [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
 
 /// The file at path; marks are the attributes that make a method a test.
 let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =

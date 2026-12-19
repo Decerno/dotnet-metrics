@@ -51,6 +51,7 @@
     <Compile Include="Baseline.fs" />
     <Compile Include="Lint.fs" />
     <Compile Include="Syntax.fs" />
+    <Compile Include="Roslyn.fs" />
     <Compile Include="RoslynTests.fs" />
     <Compile Include="CSharp.fs" />
     <Compile Include="VisualBasic.fs" />

@@ -7,8 +7,6 @@ open DotnetMetrics.Tests.Support
 
 let private analyze files = Core.analyzeFiles files Core.defaultOptions
 
-let private caseNamed (r: AnalysisResult) (id: string) = r.Tests.Cases |> List.find (fun c -> c.Id = id)
-
 let private production =
     "src/Order.cs",
     """namespace Shop;

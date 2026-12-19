@@ -111,3 +111,9 @@ let unreadableFile (path: string) : System.IDisposable =
     else
         File.CreateSymbolicLink (path, path + ".missing") |> ignore
         { new System.IDisposable with member _.Dispose () = () }
+
+/// The test case with this id.
+let caseNamed (r: AnalysisResult) (id: string) = r.Tests.Cases |> List.find (fun c -> c.Id = id)
+
+/// The (line, column) of each finding of a rule.
+let findings rule (r: AnalysisResult) = r.Lints |> List.filter (fun l -> l.Rule = rule) |> List.map (fun l -> l.Line, l.Column)

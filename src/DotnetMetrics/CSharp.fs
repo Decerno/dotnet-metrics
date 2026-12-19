@@ -14,16 +14,9 @@ open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
 open DotnetMetrics.Syntax
+open DotnetMetrics.Roslyn
 
 let private parseOptions = CSharpParseOptions (LanguageVersion.Preview, DocumentationMode.Parse)
-
-let private startLine (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).StartLinePosition.Line + 1
-let private endLine (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).EndLinePosition.Line + 1
-let private startColumn (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).StartLinePosition.Character + 1
-
-/// The nodes under n, not descending into (nor yielding) those stop picks.
-let private within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
-    n.DescendantNodes (fun d -> d = n || not (stop d)) |> Seq.filter (stop >> not)
 
 // --- tokens ---------------------------------------------------------------
 
@@ -634,14 +627,14 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
         |> List.filter (isNull >> not)
         |> List.collect (tokensOf helperSpans)
     let ls = locals n
-    let tokensOfKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
-      EndColumn = n.SyntaxTree.GetLineSpan(n.Span).EndLinePosition.Character + 1
+      EndColumn = endColumn n
       Helpers = helpers |> List.map (fun h -> startLine h, endLine h)
       Params = paramCount n
       Private = isPrivate n
@@ -773,9 +766,7 @@ let private keywords =
 let private codeLine =
     System.Text.RegularExpressions.Regex (@"^(?:[{}].*|.*[{}]|.*[(=\[.].*;|(?:return|break|continue|throw|yield|goto)\b.*;|[A-Za-z_@][\w.<>]*\s*\(.*\)|(?:if|while|for|foreach|switch|using|lock|catch)\s*\(.*\)|else|try|do)$")
 
-let private looksLikeCode (text: string) =
-    let t = text.Trim ()
-    codeLine.IsMatch t && not (Lint.readsAsProse keywords t)
+let private looksLikeCode = Lint.looksLikeCode codeLine keywords
 
 /// The // comments alone on their lines (line, column, text after the slashes).
 let private lineComments (root: SyntaxNode) =
@@ -788,7 +779,7 @@ let private lineComments (root: SyntaxNode) =
         if System.String.IsNullOrWhiteSpace before then Some (p.Line + 1, p.Character + 1, t.ToString().TrimStart '/') else None)
 
 let private lints path (root: SyntaxNode) =
-    let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+    let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.map (fun c -> c, logicalCount c) with
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startLine c) (startColumn c) count
@@ -840,10 +831,6 @@ let private commentKinds =
           SyntaxKind.SingleLineDocumentationCommentTrivia
           SyntaxKind.MultiLineDocumentationCommentTrivia
           SyntaxKind.DisabledTextTrivia ]
-
-let private spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
-    let s = tree.GetLineSpan span
-    [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
 
 /// The file at path; marks are the attributes that make a method a test.
 let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
