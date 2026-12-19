@@ -99,19 +99,19 @@ let private worthwhile (g: Graph) value minUses ids (shapes: Shaped array) =
         else None)
 
 /// The pattern as class c, one of its matches, reads where it first occurs.
-let private shownAt (g: Graph) (units: (Place * Term) array) (read: string -> string) (p: Pattern) c =
+let private shownAt (g: Graph) (units: (Place * Term) array) (read: string -> string) syntaxOf (p: Pattern) c =
     let struct (u, node) = g.First[c]
     let place, term = units[u]
     let roots =
         match p with
         | PNode (_, kids) when isRun g c -> Array.map2 (fun kid at -> struct (kid, at)) kids g.Statements[c]
         | _ -> [| struct (p, node) |]
-    PatternText.render place.Path term (read place.Path) roots
+    PatternText.render (syntaxOf place.Path) term (read place.Path) roots
 
 /// The abstractions worth extracting from definitions: seeds says which lines
 /// copy candidates share. read gives a path's source, to show each pattern as
 /// written.
-let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Place * Term) array) (read: string -> string) : Found =
+let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Place * Term) array) (read: string -> string) (syntaxOf: string -> PatternSyntax) : Found =
     let seeds = StatementRuns.located units seeds
     let own, nodeClasses = graphOf search.MinSize (Array.map snd units) (StatementRuns.unitsIn seeds)
     let labelHash = labelHashes ()
@@ -133,7 +133,7 @@ let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Pla
             { Pattern =
                 // a file can change on disk after it was measured: then another use shows the pattern
                 live
-                |> Seq.tryPick (fun c -> try Some (shownAt g units read s.Shaped.Pattern c) with _ -> None)
+                |> Seq.tryPick (fun c -> try Some (shownAt g units read syntaxOf s.Shaped.Pattern c) with _ -> None)
                 |> Option.defaultValue sourceChanged
               Size = s.Shaped.Size
               Arity = s.Shaped.Arity

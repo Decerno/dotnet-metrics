@@ -27,8 +27,6 @@ let private commentaryVB =
         RegexOptions.Compiled ||| RegexOptions.Multiline ||| RegexOptions.IgnoreCase
     )
 
-let private isVisualBasic (path: string) = path.EndsWith (".vb", StringComparison.OrdinalIgnoreCase)
-
 /// Spaces a dropped comment can leave: before a closer, or more than one.
 let private loose = Regex (@"(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", RegexOptions.Compiled)
 
@@ -36,11 +34,11 @@ let private loose = Regex (@"(?<before>[ \t]+(?=[,)\];]))|(?<run>[ \t]{2,})", Re
 /// no source text holds.
 let private literalMark = '\u0001'
 
-/// Mark where a VB statement starts, the first of its block or a later one:
-/// on one line, a colon parts it from the one before.
+/// Mark where a VB or F# statement starts, the first of its block or a later
+/// one: on one line, a separator parts it from the one before.
 let private firstMark, private laterMark = '\u0002', '\u0003'
 
-let private statementPlace = Regex ($"[ \t]*:?[ \t]*{laterMark}|{firstMark}", RegexOptions.Compiled)
+let private statementPlace = Regex ($"[ \t]*[:;]?[ \t]*{laterMark}|{firstMark}", RegexOptions.Compiled)
 
 let private literalPlace = Regex ($"{literalMark}([0-9]+){literalMark}", RegexOptions.Compiled)
 
@@ -48,7 +46,12 @@ let private literalPlace = Regex ($"{literalMark}([0-9]+){literalMark}", RegexOp
 /// and its indentation go where code continues across it, as before .Append,
 /// ?. or after (, else become one space. Literals keep their text, a line
 /// break inside one written \n.
-let private oneLine (commentary: Regex) (text: string) =
+let private oneLine syntax (text: string) =
+    let commentary, separator =
+        match syntax with
+        | VisualBasic -> commentaryVB, " : "
+        | FSharp -> commentary, "; "
+        | Braces -> commentary, " "
     let literals = List<string> ()
     let bare =
         commentary.Replace (text, fun m ->
@@ -59,7 +62,7 @@ let private oneLine (commentary: Regex) (text: string) =
     let marked = Regex.Replace (bare, @"[ \t]*\r?\n\s*", "\n")
     let joined = Regex.Replace(marked, @"(?<=[(\[])\n|(?<![,{])\n(?=[.,)\]]|\?\.)", "").Replace('\n', ' ').Trim ()
     let tight = loose.Replace (joined, fun m -> if m.Groups["before"].Success then "" else " ")
-    let parted = statementPlace.Replace (tight, fun m -> if m.Value.EndsWith laterMark then " : " else "")
+    let parted = statementPlace.Replace (tight, fun m -> if m.Value.EndsWith laterMark then separator else "")
     literalPlace.Replace (parted, fun m -> literals[int m.Groups[1].Value])
 
 /// Where each statement under the roots starts, and its mark.
@@ -73,10 +76,10 @@ let private statementMarks (term: Term) (ends: int array) (roots: int array) =
                       struct (term.Starts[child], (if k = 1 then firstMark else laterMark))
                       child <- ends[child] ]
 
-/// The pattern as the code of one of its uses, in the file at path, reads, its
+/// The pattern as the code of one of its uses, in a file of syntax, reads, its
 /// variables ?a, ?b and so on: each root pattern at its node, a run's elements
 /// one after another.
-let render (path: string) (term: Term) (source: string) (roots: struct (Pattern * int) array) =
+let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) array) =
     let ends = Terms.ends term
     let holes = List<struct (int * int * int)> ()
     let rec walk p i =
@@ -96,7 +99,10 @@ let render (path: string) (term: Term) (source: string) (roots: struct (Pattern 
     let start = holes |> Seq.fold (fun m (struct (s, _, _)) -> min m s) term.Starts[first]
     let stop = holes |> Seq.fold (fun m (struct (s, l, _)) -> max m (s + l)) (term.Starts[last] + term.Lengths[last])
     let marks =
-        if isVisualBasic path then statementMarks term ends (roots |> Array.map (fun (struct (_, at)) -> at)) else []
+        match syntax with
+        | Braces -> []
+        | VisualBasic
+        | FSharp -> statementMarks term ends (roots |> Array.map (fun (struct (_, at)) -> at))
     let inserts =
         Seq.append
             (marks |> Seq.map (fun (struct (s, mark)) -> struct (s, 0, ValueNone, string mark)))
@@ -118,4 +124,4 @@ let render (path: string) (term: Term) (source: string) (roots: struct (Pattern 
             text.Append(source, from, s - from).Append shown |> ignore
             from <- s + l
     text.Append (source, from, stop - from) |> ignore
-    oneLine (if isVisualBasic path then commentaryVB else commentary) (string text)
+    oneLine syntax (string text)

@@ -554,7 +554,7 @@ let tests =
             let definition name ps before source after =
                 $"let {name} {ps} =\n    {before}\n    let parts = split ',' Options.Trim {source}\n    let total = sum parts Culture.Invariant Mode.Strict\n    log \"total\" total parts Level.Info\n    audit total Clock.Now User.Current Level.Info\n    {after}\n\n"
             hasPatternStarting
-                "let ?a = split ',' Options.Trim (?b) let ?c = sum ?a"
+                "let ?a = split ',' Options.Trim (?b); let ?c = sum ?a"
                 (runPatterns (inFs [ definition "one" "text k" "start k" "text" "finish k"; definition "two" "order b" "stop b 3" "(first order)" "finish b 4" ]))
         }
         test "a run takes a statement that differs on a line of its own" {
@@ -604,7 +604,7 @@ let tests =
             let definition name ps source before after =
                 $"let {name} {ps} =\n    {before}\n    let parts = split {source} ',' Options.Trim\n    let total = sum parts Culture.Invariant Mode.Strict\n    log \"total\" total parts Level.Info\n    audit total Clock.Now User.Current Level.Info\n    {after}\n\n"
             let files after = inFs [ definition "one" "text k" "text" "start k" (after "k"); definition "two" "order b" "(first order)" "stop b 3" (after "b 4") ]
-            hasPatternStarting "let ?a = split (?b) ',' Options.Trim let ?c = sum ?a" (runPatterns (files (fun x -> $"finish {x}")))
+            hasPatternStarting "let ?a = split (?b) ',' Options.Trim; let ?c = sum ?a" (runPatterns (files (fun x -> $"finish {x}")))
             let used = runPatterns (files (fun x -> if x = "k" then "finish parts k" else "stop b parts 4"))
             Check.isEmpty (used |> List.filter (fun p -> p.StartsWith "let ?a = split")) (String.concat "\n" used)
         }
@@ -673,6 +673,24 @@ let tests =
             Check.isNonEmpty found ""
             for p in found do
                 Check.isFalse (p.Contains "F =" || p.StartsWith "?a =") p
+        }
+        test "F#: a run's statements are parted by ;" {
+            let body (lead: string) (tail: string) =
+                [ lead
+                  "sb.AppendLine(\"name: \" + Names.First) |> ignore"
+                  "sb.AppendLine(\"kind: \" + Kinds.Default) |> ignore"
+                  "sb.AppendLine(\"size: \" + Sizes.Large) |> ignore"
+                  tail ]
+                |> List.map (fun l -> "    " + l + "\n")
+                |> String.concat ""
+            let files =
+                inFs [ "let one (sb: System.Text.StringBuilder) (k: int) =\n" + body "openIt k" "done' k" + "\n"
+                       "let two (sb: System.Text.StringBuilder) (b: bool) =\n" + body "if b then halt ()" "finish b 3" ]
+            let a = one (sharedRuns files)
+            Check.equal
+                a.Pattern
+                "?a.AppendLine(\"name: \" + Names.First) |> ignore; ?a.AppendLine(\"kind: \" + Kinds.Default) |> ignore; ?a.AppendLine(\"size: \" + Sizes.Large) |> ignore"
+                ""
         }
         test "VB: a run takes the declarations only it uses" {
             let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
