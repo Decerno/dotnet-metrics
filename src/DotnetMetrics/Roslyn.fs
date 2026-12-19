@@ -22,3 +22,13 @@ let spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
 
 /// A lint finding where n starts.
 let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+
+/// Where the names under n that says name something other than a value start.
+let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =
+    n.DescendantNodes ()
+    |> Seq.choose (function
+        | :? 't as name when says name ->
+            let p = name.GetLocation().GetLineSpan().StartLinePosition
+            Some (p.Line + 1, p.Character + 1)
+        | _ -> None)
+    |> Set.ofSeq

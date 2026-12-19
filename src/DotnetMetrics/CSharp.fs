@@ -88,6 +88,14 @@ let private declaredName (n: SyntaxNode) =
 let private locals (n: SyntaxNode) =
     n.DescendantNodesAndSelf () |> Seq.choose declaredName |> Seq.filter ((<>) "") |> Set.ofSeq
 
+/// An identifier naming a parameter, a member of a new object or a type.
+let private namesOther (id: IdentifierNameSyntax) =
+    match id.Parent with
+    | :? NameColonSyntax
+    | :? NameEqualsSyntax -> true
+    | :? AssignmentExpressionSyntax as a -> obj.ReferenceEquals (a.Left, id) && a.Parent :? InitializerExpressionSyntax
+    | _ -> SyntaxFacts.IsInTypeOnlyContext id
+
 // --- decisions and flow ---------------------------------------------------
 
 let private decision (n: SyntaxNode) =
@@ -646,7 +654,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (bodyCode helperSpans n)
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
