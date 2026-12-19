@@ -706,6 +706,15 @@ let tests =
                 "?a.AppendLine(\"name: \" + Names.First) |> ignore; ?a.AppendLine(\"kind: \" + Kinds.Default) |> ignore; ?a.AppendLine(\"size: \" + Sizes.Large) |> ignore"
                 ""
         }
+        test "two copies of a long run of alike blocks pair in linear time" {
+            let blocks = String.concat "" [ for i in 0 .. 999 -> $"        if (x == {i}) {{ Log.Write(x, {i}); Store.Save(x + {i}); }}\n" ]
+            let methods = [ "One", "int x", blocks; "Two", "int x", blocks ]
+            let clock = System.Diagnostics.Stopwatch.StartNew ()
+            let r = Core.analyzeFiles (inCs methods) Core.defaultOptions
+            Check.isLessThan clock.Elapsed.TotalSeconds 10.0 "every block against every other took 30 s"
+            Check.equal (one r.SharedRuns.Value).Uses 2 "the whole run"
+            Check.isTrue (r.Abstractions.Value |> List.exists (fun a -> a.Pattern = "if (?a == ?b) { Log.Write(?a, ?b); Store.Save(?a + ?b); }")) "the blocks generalized"
+        }
         test "VB: a run takes the declarations only it uses" {
             let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
             Check.equal
