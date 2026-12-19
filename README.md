@@ -193,8 +193,9 @@ compression distance still has to be under `max-distance`, unless
 `min-ordered-overlap` is above 0 too: then a pair the index proposes is also
 listed when that share of the longer one's tokens match in the same order,
 gaps allowed (their longest common subsequence). The Ordered column, and
-`ordered_overlap` in JSON, gives that share for the pairs it let in, and is
-empty or null for the rest; `min-ordered-overlap` needs `min-token-overlap`.
+`ordered_overlap` in JSON, added in schema version 4, gives that share for the
+pairs it let in, and is empty or null for the rest; `min-ordered-overlap`
+needs `min-token-overlap`.
 On nopCommerce, 70% and 80% add 541 pairs to 10,210, nearly all boilerplate:
 constructors, table mappings, validators and list-model factories, copies too
 edited for compression to call them close. Both are off by default; a low
@@ -318,9 +319,9 @@ record label, and a type are not locals, so `Make(count: count)` and
 VB bodies match whatever their case. A C# block of one `return e;` or `e;`
 reads as the arrow body `=> e`. Groups are ranked by tokens a body times the
 copies beyond the first. Two overloads on one line are told apart by column:
-their names in every copy report then end in `[column N]`. JSON schema version 4 has
-`repeated_bodies`, each with its `language`, `tokens` and `definitions`;
-`summary.repeated_bodies` counts them.
+their names in every copy report then end in `[column N]`. JSON schema
+version 3 added `repeated_bodies`, each with its `language`, `tokens` and
+`definitions`; `summary.repeated_bodies` counts them.
 
 #### Lint rules
 
