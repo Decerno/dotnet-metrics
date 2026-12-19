@@ -216,14 +216,13 @@ let private movable (stretch: Statement array) low high : struct (int * int) lis
     List.ofSeq found
 
 /// The runs two copy candidates share, as each has them.
-let private shared a b =
+let private sharedAt a b =
     [ for struct (i, j, length) in stretches a b do
           let stretch = Array.init length (fun k -> both a[i + k] b[j + k])
           for struct (low, high) in ranges stretch do
               for struct (start, n) in movable stretch low high do
                   struct (i + start, j + start, n) ]
     |> List.distinct
-    |> List.map (fun (struct (i, j, n)) -> Array.sub a i n, Array.sub b j n)
 
 // --- in the graph ---------------------------------------------------------
 
@@ -320,11 +319,34 @@ let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, i
             let place, term = units[u]
             // a file changed since it was measured has no runs to offer
             try runsAround term nodeClasses[u] rigid (fun offset -> lineAt (starts place.Path) offset) lines with _ -> [])
+    // What two runs share depends on their statements' rigid keys and needs,
+    // not on where they are: runs alike in that are compared once.
+    let alike =
+        remembered (fun (struct (u, lines)) ->
+            let flags = (snd units[u]).Flags
+            runs (struct (u, lines))
+            |> List.groupBy (Array.map (fun s -> struct (s.Key, s.Cover, s.After, s.Before, s.MostBefore, slotOf flags[s.Node])))
+            |> List.map (fun (keys, same) -> HashSet (keys |> Array.map (fun (struct (k, _, _, _, _, _)) -> k) |> Array.pairwise), same)
+            |> Array.ofList)
+    let classesOf u (same: Statement array list) i n =
+        same |> List.map (fun run -> classOf u (Array.sub run i n)) |> List.distinct |> Array.ofList
+    // Each class meets its twin, if the other side has one, and a few others
+    // to generalize with, as candidate pairs do: all of them against all
+    // would be quadratic in a long run of alike blocks.
+    let partners (ca: int array) (cb: int array) =
+        let inB = HashSet<int> cb
+        [| for c in ca do if inB.Contains c then struct (c, c)
+           for x in 0 .. max ca.Length cb.Length - 1 do
+               for k in 0 .. min AntiUnification.window cb.Length - 1 do
+                   struct (ca[x % ca.Length], cb[(x + k) % cb.Length]) |]
     let pairs =
         [| for struct (ua, linesA, ub, linesB) in seeds do
-               for a in runs (struct (ua, linesA)) do
-                   for b in runs (struct (ub, linesB)) do
-                       for a, b in shared a b do
-                           if a |> Array.sumBy (fun s -> g.Size[s.Class]) >= minSize then
-                               struct (classOf ua a, classOf ub b) |]
+               for keysA, sameA in alike (struct (ua, linesA)) do
+                   for keysB, sameB in alike (struct (ub, linesB)) do
+                       // a shared stretch holds two statements in a row alike
+                       if keysA.Overlaps keysB then
+                           let a, b = sameA.Head, sameB.Head
+                           for struct (i, j, n) in sharedAt a b do
+                               if Array.sumBy (fun s -> g.Size[s.Class]) (Array.sub a i n) >= minSize then
+                                   yield! partners (classesOf ua sameA i n) (classesOf ub sameB j n) |]
     extended g (classes.ToArray ()), Array.distinct pairs
