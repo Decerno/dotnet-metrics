@@ -533,24 +533,29 @@ type Store(input: IStore, other: IStore) =
                 use doc = JsonDocument.Parse (Json.render r)
                 Check.equal (doc.RootElement.GetProperty("repeated_bodies").GetArrayLength ()) 2 ""
             }
-            test "accessors and resets of one name are not copies" {
-                let accessors i =
+            test "accessors and resets of one name are not copies, renamed or not" {
+                let accessors i field =
                     $"""class T{i} {{
-                        int _value; string _n;
-                        public int F => _value;
-                        public int G() {{ return this._value; }}
-                        public string N {{ get {{ return _n; }} set {{ _n = value; }} }}
-                        public void Reset() {{ _value = 0; }}
+                        int {field}; string _n{i};
+                        public int F => {field};
+                        public int G() {{ return this.{field}; }}
+                        public string N {{ get {{ return _n{i}; }} set {{ _n{i} = value; }} }}
+                        public void Reset() {{ {field} = 0; }}
                     }}"""
                 let real i = $"class R{i} {{ int Sum(int[] xs) {{ var total = 0; foreach (var x in xs) {{ total += x * 2; }} return total; }} }}"
-                let files = [ for i in 1 .. 30 -> $"T{i}.cs", accessors i ] @ [ "R1.cs", real 1; "R2.cs", real 2 ]
+                let files =
+                    [ for i in 1 .. 30 -> $"T{i}.cs", accessors i "_value" ]
+                    @ [ for i in 1 .. 30 -> $"U{i}.cs", accessors (100 + i) $"_f{i}" ]
+                    @ [ "R1.cs", real 1; "R2.cs", real 2 ]
                 let r = analyze files
                 Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "R1.Sum"; "R2.Sum" ] ] ""
                 let used = analyze [ for i in 1 .. 2 -> $"S{i}.cs", $"class S{i} {{ int _a; int A() {{ return _a * 2; }} int B() {{ return Load(_a); }} }}" ]
                 Check.equal used.RepeatedBodies.Length 2 "an operation or call on a name still counts"
-                let vb = analyze [ for i in 1 .. 3 -> $"V{i}.vb", $"Class V{i}\n    Private _v As Integer\n    Property P As Integer\n        Get\n            Return Me._v\n        End Get\n        Set(value As Integer)\n            _v = value\n        End Set\n    End Property\nEnd Class" ]
+                let renamed = analyze [ "S.cs", "class S { int _a, _b; int A() { return _a * 2; } int B() { return _b * 2; } }" ]
+                Check.isTrue (List.exactlyOne renamed.RepeatedBodies).FieldsRenamed "an operation on a field still counts"
+                let vb = analyze [ for i in 1 .. 3 -> $"V{i}.vb", $"Class V{i}\n    Private _v{i} As Integer\n    Property P As Integer\n        Get\n            Return Me._v{i}\n        End Get\n        Set(value As Integer)\n            _v{i} = value\n        End Set\n    End Property\nEnd Class" ]
                 Check.isEmpty vb.RepeatedBodies "VB"
-                let fs = analyze [ for i in 1 .. 3 -> $"F{i}.fs", $"module F{i}\ntype T(v: int) =\n    let mutable w = 0\n    member _.V = v\n    member _.Reset() = w <- 0\n" ]
+                let fs = analyze [ for i in 1 .. 3 -> $"F{i}.fs", $"module F{i}\ntype T(v{i}: int) =\n    let mutable w{i} = 0\n    member _.V = v{i}\n    member _.Reset() = w{i} <- 0\n" ]
                 Check.isEmpty fs.RepeatedBodies "F#"
                 let applied = analyze [ for i in 1 .. 2 -> $"G{i}.fs", $"module G{i}\ntype T() =\n    member _.Log(x: int) = printfn \"%%d\" x\n" ]
                 Check.equal applied.RepeatedBodies.Length 1 "an F# application still counts"

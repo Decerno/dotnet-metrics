@@ -358,9 +358,9 @@ Members on other objects retain their names.
 This is a syntax check. It cannot see inherited members declared in another
 file or members declared in another part of a partial type.
 
-Both comparisons include short and common bodies. Empty bodies are skipped.
-Exact groups leave out bodies that only read, write or return one name, such
-as `int F => _f;` or `void Reset() { _f = 0; }`, however many types repeat
+Both comparisons include short and common bodies. Empty bodies are skipped,
+and so are bodies that only read, write or return one name, such as
+`int F => _f;` or `void Reset() { _f = 0; }`, however many types repeat
 them: a call, a member access other than through `this`, `Me` or `MyClass`,
 or an operator other than one assignment makes a body count.
 `repeated-bodies.min-tokens` sets the minimum body length for both. Groups

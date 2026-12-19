@@ -264,9 +264,9 @@ let renderSharedRuns (r: AnalysisResult) top =
 
 let repeatedIntro (limits: Limits) inTests =
     let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"
-    "Exact groups match after renaming locals and blanking strings, bar bodies that only read, write or return one name; "
-    + "two methods returning different strings can match. Field-renamed groups also number fields declared on the containing type. "
-    + "Groups can overlap. Most tokens repeated first. "
+    "Exact groups match after renaming locals and blanking strings; two methods returning different strings can match. "
+    + "Field-renamed groups also number fields declared on the containing type. "
+    + "Neither counts bodies that only read, write or return one name. Groups can overlap. Most tokens repeated first. "
     + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
        elif inTests then "Test code included, marked (test); empty bodies aside."
        else "Tests aside, and empty bodies.")

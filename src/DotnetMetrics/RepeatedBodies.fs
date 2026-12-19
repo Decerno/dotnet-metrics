@@ -1,6 +1,6 @@
-/// Whole-body copies, however short or common, bar exact copies that only
-/// read, write or return one name. Field renaming is an additional comparison
-/// and never supplies seeds for statement runs.
+/// Whole-body copies, however short or common, bar those that only read,
+/// write or return one name. Field renaming is an additional comparison and
+/// never supplies seeds for statement runs.
 module DotnetMetrics.RepeatedBodies
 
 open System.Collections.Generic
@@ -109,7 +109,7 @@ let private exactGroups (bodies: Body seq) =
 
 let private fieldGroups minimum (existing: HashSet<Place>) (bodies: Body seq) =
     bodies
-    |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field))
+    |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field) && not (trivial b))
     |> Seq.choose (fun b ->
         let key, count, names = fieldKey b
         if count < minimum then None else Some ((b.Language, key, count), (b, names)))
