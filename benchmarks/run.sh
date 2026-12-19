@@ -120,7 +120,10 @@ counts='{
   excluded: .left_out.excluded,
   duplicates: .summary.duplicates,
   clones: .summary.clones,
-  clone_families: .summary.clone_families
+  clone_families: .summary.clone_families,
+  repeated_bodies: .summary.repeated_bodies,
+  abstractions: .summary.abstractions,
+  shared_runs: .summary.shared_runs
 }'
 
 declare -A repo=()
