@@ -79,6 +79,7 @@ let private summary (r: AnalysisResult) =
           "clones", int' s.Clones
           "clone_families", int' s.CloneFamilies
           "repeated_bodies", int' s.RepeatedBodies
+          "qualifiers_differ_bodies", int' s.QualifiersDifferBodies
           "field_renamed_bodies", int' s.FieldRenamedBodies
           "tests", int' s.Tests
           "test_files", int' s.TestFiles
@@ -240,7 +241,7 @@ let private report (r: AnalysisResult) =
           "repeated_bodies",
           (let span = copySpan (Report.isTestPlace r)
            arr (r.RepeatedBodies |> Seq.map (fun g ->
-               obj [ "language", str g.Language; "tokens", int' g.TokenCount; "fields_renamed", bool' g.FieldsRenamed
+               obj [ "language", str g.Language; "tokens", int' g.TokenCount; "match", str (Report.bodyMatchKey g.Match)
                      "definitions", arr (g.Definitions |> Seq.map span) ])))
           "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
           "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns

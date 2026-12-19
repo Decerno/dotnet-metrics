@@ -320,10 +320,10 @@ and `definitions`, each with its `lines`; `summary.clone_families` counts them.
 SARIF doesn't report clones.
 
 The **Repeated bodies** section compares complete bodies in the same language.
-It lists two kinds of groups, which can overlap. No window, density or
-entropy filter applies, so it finds copies too short to be clones, such as a
-helper pasted into each language adapter or a forwarding call, and copies of
-code the clone filters leave out.
+It lists three kinds of groups. A fields-renamed group can overlap an exact
+one. No window, density or entropy filter applies, so it finds copies too
+short to be clones, such as a helper pasted into each language adapter or a
+forwarding call, and copies of code the clone filters leave out.
 
 - **Exact** numbers locals by first appearance and blanks strings. Two methods
   that compare different string constants can match. A name after a dot, a
@@ -337,6 +337,10 @@ code the clone filters leave out.
   arguments. An F# member's self identifier is a local. VB bodies match
   whatever their case. A C# block of one `return e;` or `e;` reads as the
   arrow body `=> e`.
+- **Qualifiers differ** matches the same fields reached with and without
+  `this.`, `Me.` or a self identifier: `return this.x * 3;` and
+  `return x * 3;`, in one type or in two types that both declare `x`. It
+  takes in the exact copies among them, which are not listed again.
 - **Fields renamed** also numbers fields of the containing type in a separate
   sequence. For example, `orders.DeleteAsync(o)` and `items.DeleteAsync(i)`
   both become `#0.DeleteAsync($0)` when the receivers are declared fields.
@@ -351,9 +355,7 @@ parameters, class `let` bindings and properties. A local name takes priority
 over an unqualified field. The field comparison skips `this.`, `Me.`,
 `MyClass.` and F# self identifiers, the member's or the type's `as self`, on
 declared fields. Named arguments, initializer members, record labels and
-types are not fields. Within one type, otherwise unmatched
-uses of the same field with and without a qualifier count as an exact
-match. Across types, a field-renamed group requires different field names.
+types are not fields.
 Members on other objects retain their names.
 This is a syntax check. It cannot see inherited members declared in another
 file or members declared in another part of a partial type.
@@ -363,16 +365,17 @@ and so are bodies that only read, write or return one name, such as
 `int F => _f;` or `void Reset() { _f = 0; }`, however many types repeat
 them: a call, a member access other than through `this`, `Me` or `MyClass`,
 or an operator other than one assignment makes a body count.
-`repeated-bodies.min-tokens` sets the minimum body length for both. Groups
+`repeated-bodies.min-tokens` sets the minimum body length for all three. Groups
 are ranked by tokens per body times copies beyond the first. Same-line
 overload names end in `[column N]`. Only the original exact comparison
 seeds the shared statement search. Field renaming has no effect on clone windows or
 near-duplicate detection.
 
 JSON schema version 3 added `repeated_bodies`, each with its `language`,
-`tokens` and `definitions`; version 5 adds `fields_renamed` to each entry.
-`summary.repeated_bodies` counts exact groups.
-`summary.field_renamed_bodies` counts the additional groups.
+`tokens` and `definitions`; version 5 adds `match` to each entry: `exact`,
+`qualifiers_differ` or `fields_renamed`. `summary.repeated_bodies` counts
+exact groups, `summary.qualifiers_differ_bodies` and
+`summary.field_renamed_bodies` the others.
 
 #### Lint rules
 

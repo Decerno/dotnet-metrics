@@ -93,10 +93,12 @@ let private fieldKey (body: Body) =
         i <- i + 1
     String.concat "\u0000" normalized, normalized.Count, List.ofSeq names
 
-let private group language count renamed sites =
+let private rank (g: RepeatedBody) = -(int64 (g.Definitions.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Definitions.Head
+
+let private group language count kind sites =
     let places = sites |> Seq.distinct |> Seq.sortBy Clones.byPlace |> List.ofSeq
     if places.Length < 2 then None
-    else Some { Language = language; TokenCount = count; FieldsRenamed = renamed; Definitions = places }
+    else Some { Language = language; TokenCount = count; Match = kind; Definitions = places }
 
 /// Each exact group, and whether its body is trivial.
 let private exactGroups (bodies: Body seq) =
@@ -104,42 +106,46 @@ let private exactGroups (bodies: Body seq) =
     |> Seq.groupBy (fun b -> b.Language, exactKey b)
     |> Seq.choose (fun ((language, _), copies) ->
         let first = Seq.head copies
-        group language first.Tokens.Length false (copies |> Seq.map _.Place) |> Option.map (fun g -> g, trivial first))
+        group language first.Tokens.Length Exact (copies |> Seq.map _.Place) |> Option.map (fun g -> g, trivial first))
     |> Seq.toArray
 
-let private fieldGroups minimum (existing: HashSet<Place>) (bodies: Body seq) =
+type private Site = { Body: Body; Names: string list; Exact: string }
+
+let private fieldGroups minimum (bodies: Body seq) =
     bodies
     |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field) && not (trivial b))
     |> Seq.choose (fun b ->
         let key, count, names = fieldKey b
-        if count < minimum then None else Some ((b.Language, key, count), (b, names)))
+        if count < minimum then None else Some ((b.Language, key, count), { Body = b; Names = names; Exact = exactKey b }))
     |> Seq.groupBy fst
-    |> Seq.choose (fun ((language, _, count), copies) ->
-        let sites = copies |> Seq.map snd
-        let first, firstNames = Seq.head sites
-        let renamed = sites |> Seq.exists (fun (_, names) -> names <> firstNames)
-        // Within a type, this.x and x spell the same declaration. Join
-        // otherwise unmatched spellings only there. Across types a single
-        // tuple has no field variation and the original exact key applies.
-        let spellingOnly =
-            not renamed
-            && sites |> Seq.exists (fun (b, _) -> b.Tokens.Length > count)
-            && sites |> Seq.forall (fun (b, _) ->
-                b.Place.Path = first.Place.Path && b.Container = first.Container && not (existing.Contains b.Place))
-        if renamed || spellingOnly then
-            group language count renamed (sites |> Seq.map (fun (b, _) -> b.Place))
-        else None)
+    |> Seq.collect (fun ((language, _, count), copies) ->
+        copies
+        |> Seq.map snd
+        |> List.ofSeq
+        |> List.singleton
+        |> List.choose (fun sites ->
+            let first = sites.Head
+            if sites |> List.forall (fun s -> s.Exact = first.Exact) then None
+            else
+                let kind = if sites |> List.forall (fun s -> s.Names = first.Names) then QualifiersDiffer else FieldsRenamed
+                group language count kind (sites |> List.map _.Body.Place)))
+    |> Seq.toArray
 
 /// Groups of two or more definitions of one language sharing a body of at
-/// least minTokens, both kinds ranked by the tokens repeated beyond the first
+/// least minTokens, all kinds ranked by the tokens repeated beyond the first
 /// copy: those to report, then every exact group, the trivial too, which
-/// still seed the statement run search.
+/// still seed the statement run search. An exact group within a
+/// QualifiersDiffer group is reported as part of it.
 let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
     let minimum = max 1 minTokens
     let bodies = bodies |> Seq.filter (fun b -> b.Tokens.Length >= minimum) |> Seq.toArray
     let exact = exactGroups bodies
-    let existing = HashSet<Place> (exact |> Seq.collect (fst >> _.Definitions))
-    let rank (g: RepeatedBody) = -(int64 (g.Definitions.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Definitions.Head
-    let reported = exact |> Seq.filter (snd >> not) |> Seq.map fst
-    let groups = Seq.append reported (fieldGroups minimum existing bodies) |> Seq.sortBy rank |> List.ofSeq
+    let byField = fieldGroups minimum bodies
+    let qualified = byField |> Array.filter (fun g -> g.Match = QualifiersDiffer) |> Array.map (fun g -> HashSet<Place> g.Definitions)
+    let within (g: RepeatedBody) = qualified |> Array.exists (fun q -> g.Definitions |> List.forall q.Contains)
+    let reported =
+        exact
+        |> Seq.filter (fun (g, isTrivial) -> not isTrivial && not (within g))
+        |> Seq.map fst
+    let groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
     groups, (exact |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq)

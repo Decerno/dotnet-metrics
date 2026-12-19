@@ -289,7 +289,7 @@ let f x =
                         Task E(Item key) => primary.DeleteAsync(key);
                     }""" ]
                 let r = analyze files
-                let exact, renamed = r.RepeatedBodies |> List.partition (fun g -> not g.FieldsRenamed)
+                let exact, renamed = r.RepeatedBodies |> List.partition (fun g -> g.Match = Exact)
                 Check.equal (List.exactlyOne exact).Definitions.Length 2 "original copies retained"
                 let g = List.exactlyOne renamed
                 Check.equal (g.TokenCount, g.Definitions.Length) (6, 5) "field, property and primary constructor"
@@ -301,20 +301,43 @@ let f x =
                 let summary = doc.RootElement.GetProperty("summary")
                 Check.equal (summary.GetProperty("repeated_bodies").GetInt32 ()) 1 ""
                 Check.equal (summary.GetProperty("field_renamed_bodies").GetInt32 ()) 1 ""
-                let flags =
+                let matches =
                     doc.RootElement.GetProperty("repeated_bodies").EnumerateArray ()
-                    |> Seq.map (fun entry -> entry.GetProperty("fields_renamed").GetBoolean ()) |> List.ofSeq
-                Check.equal flags [ true; false ] "rank by repeated tokens"
+                    |> Seq.map (fun entry -> entry.GetProperty("match").GetString ()) |> List.ofSeq
+                Check.equal matches [ "fields_renamed"; "exact" ] "rank by repeated tokens"
                 let high = { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 7.0 }
                 Check.isEmpty (Core.analyzeFiles files high).RepeatedBodies "minimum covers both searches"
             }
-            test "explicit and implicit access to the same field give only an exact group" {
+            test "explicit and implicit access to the same field differ only in qualifiers" {
                 let r = analyze [ "Store.cs", """class Store {
                     IStore port;
                     void A(int x) { this.port.Save(x); }
                     void B(int y) { port.Save(y); }
                 }""" ]
-                Check.isFalse (List.exactlyOne r.RepeatedBodies).FieldsRenamed "same field"
+                Check.equal (List.exactlyOne r.RepeatedBodies).Match QualifiersDiffer "same field"
+            }
+            test "a qualified copy joins the exact copies of its type, and counts apart from them" {
+                let r = analyze [ "P.cs", """class P {
+                    int x;
+                    int A() { return this.x * 3 + 7; }
+                    int B() { return x * 3 + 7; }
+                    int C() { return x * 3 + 7; }
+                }""" ]
+                let g = List.exactlyOne r.RepeatedBodies
+                Check.equal (g.Match, g.Definitions |> List.map _.Name) (QualifiersDiffer, [ "P.A"; "P.B"; "P.C" ]) ""
+                Check.equal (r.Summary.RepeatedBodies, r.Summary.QualifiersDifferBodies, r.Summary.FieldRenamedBodies) (0, 1, 0) ""
+                Check.stringContains (Report.render r 10) "| Qualifiers differ |" ""
+                Check.stringContains (Report.render r 10) "Qualifier-differing body groups | 1" ""
+                Check.stringContains (Html.render r 10) "Qualifiers differ" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                Check.equal (doc.RootElement.GetProperty("repeated_bodies").[0].GetProperty("match").GetString ()) "qualifiers_differ" ""
+                Check.equal (doc.RootElement.GetProperty("summary").GetProperty("qualifiers_differ_bodies").GetInt32 ()) 1 ""
+            }
+            test "the same field name with and without a qualifier matches across types" {
+                let r = analyze [ "AB.cs", """class A { int x; int Get() { return this.x * 3 + 7; } }
+                    class B { int x; int Get() { return x * 3 + 7; } }""" ]
+                let g = List.exactlyOne r.RepeatedBodies
+                Check.equal (g.Match, g.Definitions |> List.map _.Name) (QualifiersDiffer, [ "A.Get"; "B.Get" ]) ""
             }
             test "a member named like a parameter is not the parameter" {
                 let r = analyze [ "Store.cs", """class Store {
@@ -323,7 +346,7 @@ let f x =
                     void B(IStore b) { this.b = b; this.Log(b); }
                 }""" ]
                 let g = List.exactlyOne r.RepeatedBodies
-                Check.isTrue g.FieldsRenamed "no exact copy"
+                Check.equal g.Match FieldsRenamed "no exact copy"
                 Check.equal g.TokenCount 11 "field and parameter get independent slots"
             }
             test "an initializer's members, named arguments and types are not fields" {
@@ -383,7 +406,7 @@ type Store(low: int, high: int) =
     End Sub
 End Class"""
                 let vb = analyze [ "Store.vb", vbSource ]
-                Check.isTrue (List.exactlyOne vb.RepeatedBodies).FieldsRenamed "VB"
+                Check.equal (List.exactlyOne vb.RepeatedBodies).Match FieldsRenamed "VB"
                 let fsSource = """module M
 type Store(first: IStore) as self =
     member val Second = first
@@ -391,7 +414,7 @@ type Store(first: IStore) as self =
     member _.B(key) = first.Save(key)
 """
                 let fs = analyze [ "Store.fs", fsSource ]
-                Check.isTrue (List.exactlyOne fs.RepeatedBodies).FieldsRenamed "F#"
+                Check.equal (List.exactlyOne fs.RepeatedBodies).Match FieldsRenamed "F#"
             }
             test "a self qualifier is marked, apart from the field it qualifies" {
                 let f = Core.analyzeSource "Store.cs" "class Store { int x; int Run() { Log(); return this.x; } }"
@@ -407,7 +430,7 @@ type Store(first: IStore) as self =
                     void D(int x, int y) { a.Save(x); a.Flush(y); }
                 }""" ]
                 let group = List.exactlyOne r.RepeatedBodies
-                Check.isTrue group.FieldsRenamed ""
+                Check.equal group.Match FieldsRenamed ""
                 Check.equal (group.Definitions |> List.map _.Name) [ "Store.A"; "Store.B" ] ""
             }
             test "static names, other objects' members and different operations remain concrete" {
@@ -455,7 +478,7 @@ type Store(first: IStore) as self =
     End Sub
 End Class"""
                 let r = analyze [ "Store.vb", source ]
-                let g = r.RepeatedBodies |> List.filter _.FieldsRenamed |> List.exactlyOne
+                let g = r.RepeatedBodies |> List.filter (fun g -> g.Match = FieldsRenamed) |> List.exactlyOne
                 Check.equal (g.Definitions |> List.map _.Name) [ "Store.A"; "Store.B"; "Store.C" ] ""
             }
             test "F# constructor parameters, class lets and properties are fields" {
@@ -470,7 +493,7 @@ type Store(input: IStore, other: IStore) =
     member self.D(z) = self.Target.Save(z)
 """
                 let r = analyze [ "Store.fs", source ]
-                let g = r.RepeatedBodies |> List.find (fun g -> g.FieldsRenamed && g.TokenCount = 6)
+                let g = r.RepeatedBodies |> List.find (fun g -> g.Match = FieldsRenamed && g.TokenCount = 6)
                 Check.equal (g.Definitions |> List.map _.Name) [ "M.Store.A"; "M.Store.B"; "M.Store.C"; "M.Store.D" ] ""
             }
             test "test and generated file selection applies to renamed fields" {
@@ -480,7 +503,7 @@ type Store(input: IStore, other: IStore) =
                 for tests, generated, copies in [ true, false, 2; false, true, 2; true, true, 3 ] do
                     let r = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = tests; IncludeGenerated = generated }
                     let g = List.exactlyOne r.RepeatedBodies
-                    Check.isTrue g.FieldsRenamed ""
+                    Check.equal g.Match FieldsRenamed ""
                     Check.equal g.Definitions.Length copies ""
             }
             test "same-line overloads keep separate sites in repeated bodies and copy reports" {
@@ -552,7 +575,7 @@ type Store(input: IStore, other: IStore) =
                 let used = analyze [ for i in 1 .. 2 -> $"S{i}.cs", $"class S{i} {{ int _a; int A() {{ return _a * 2; }} int B() {{ return Load(_a); }} }}" ]
                 Check.equal used.RepeatedBodies.Length 2 "an operation or call on a name still counts"
                 let renamed = analyze [ "S.cs", "class S { int _a, _b; int A() { return _a * 2; } int B() { return _b * 2; } }" ]
-                Check.isTrue (List.exactlyOne renamed.RepeatedBodies).FieldsRenamed "an operation on a field still counts"
+                Check.equal (List.exactlyOne renamed.RepeatedBodies).Match FieldsRenamed "an operation on a field still counts"
                 let vb = analyze [ for i in 1 .. 3 -> $"V{i}.vb", $"Class V{i}\n    Private _v{i} As Integer\n    Property P As Integer\n        Get\n            Return Me._v{i}\n        End Get\n        Set(value As Integer)\n            _v{i} = value\n        End Set\n    End Property\nEnd Class" ]
                 Check.isEmpty vb.RepeatedBodies "VB"
                 let fs = analyze [ for i in 1 .. 3 -> $"F{i}.fs", $"module F{i}\ntype T(v{i}: int) =\n    let mutable w{i} = 0\n    member _.V = v{i}\n    member _.Reset() = w{i} <- 0\n" ]
@@ -779,7 +802,7 @@ let d size = Lib.Factory.Make (size = size)
     End Function
 End Class"""
                 let g = List.exactlyOne (analyze [ "Acc.vb", source ]).RepeatedBodies
-                Check.isFalse g.FieldsRenamed "exact"
+                Check.equal g.Match Exact "exact"
                 Check.equal g.Definitions.Length 2 ""
             }
         ]

@@ -371,7 +371,15 @@ type PatternSyntax =
     /// Statements on one line are parted by ;.
     | FSharp
 
-type RepeatedBody = { Language: string; TokenCount: int; FieldsRenamed: bool; Definitions: Place list }
+/// How the bodies of a repeated-body group match, locals renamed in each.
+type BodyMatch =
+    | Exact
+    /// The same fields, some reached through this, Me or a self identifier.
+    | QualifiersDiffer
+    /// Fields of the containing type renamed too.
+    | FieldsRenamed
+
+type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
@@ -505,7 +513,9 @@ type Summary =
       SharedRuns: int option
       Clones: int
       CloneFamilies: int
+      /// Repeated-body groups by how their bodies match.
       RepeatedBodies: int
+      QualifiersDifferBodies: int
       FieldRenamedBodies: int
       Tests: int
       TestFiles: int

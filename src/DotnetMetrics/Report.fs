@@ -265,8 +265,9 @@ let renderSharedRuns (r: AnalysisResult) top =
 let repeatedIntro (limits: Limits) inTests =
     let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"
     "Exact groups match after renaming locals and blanking strings; two methods returning different strings can match. "
+    + "Qualifiers-differ groups also match a field with and without this or Me. "
     + "Field-renamed groups also number fields declared on the containing type. "
-    + "Neither counts bodies that only read, write or return one name. Groups can overlap. Most tokens repeated first. "
+    + "None counts bodies that only read, write or return one name. Groups can overlap. Most tokens repeated first. "
     + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
        elif inTests then "Test code included, marked (test); empty bodies aside."
        else "Tests aside, and empty bodies.")
@@ -279,7 +280,17 @@ let languageName =
     | "vb" -> "VB"
     | id -> id
 
-let bodyMatch (g: RepeatedBody) = if g.FieldsRenamed then "Fields renamed" else "Exact"
+let bodyMatch (g: RepeatedBody) =
+    match g.Match with
+    | Exact -> "Exact"
+    | QualifiersDiffer -> "Qualifiers differ"
+    | FieldsRenamed -> "Fields renamed"
+
+let bodyMatchKey =
+    function
+    | Exact -> "exact"
+    | QualifiersDiffer -> "qualifiers_differ"
+    | FieldsRenamed -> "fields_renamed"
 
 let renderRepeatedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)
@@ -479,6 +490,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
       "Exact repeated body groups", string s.RepeatedBodies
+      "Qualifier-differing body groups", string s.QualifiersDifferBodies
       "Field-renamed body groups", string s.FieldRenamedBodies
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
