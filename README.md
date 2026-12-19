@@ -24,7 +24,7 @@ first, and why.
 | Unusual changes | `Entropy`, `Git` | commits that changed the code's information content far more than usual |
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
-| Repeated bodies | `RepeatedBodies` | groups of definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common |
+| Repeated bodies | `RepeatedBodies` | whole bodies repeated after renaming locals, with a second comparison that also renames declared fields |
 | Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
@@ -319,32 +319,58 @@ and adds `clone_families`, each with its `language`, `copied_lines`, `pairs`
 and `definitions`, each with its `lines`; `summary.clone_families` counts them.
 SARIF doesn't report clones.
 
-The **Repeated bodies** section groups definitions whose whole bodies are the
-same once locals are numbered by first appearance and strings blanked, a
-group per body however many definitions share it. No window, density or
+The **Repeated bodies** section compares complete bodies in the same language.
+It lists two kinds of groups, which can overlap. No window, density or
 entropy filter applies, so it finds copies too short to be clones, such as a
 helper pasted into each language adapter or a forwarding call, and copies of
-code the clone filters leave out. Every nonempty body counts but
-those that only read, write or return one name, such as `int F => _f;` or
-`void Reset() { _f = 0; }`, however many types repeat them: a call, a member
-access other than through `this`, `Me` or `MyClass`, or an operator other
-than one assignment makes a body count. `repeated-bodies.min-tokens` leaves
-out bodies under that many body tokens.
-Since strings are blanked, two methods that compare with different strings
-can group. A name after a dot, a named argument, an initializer's member or
-record label, and a type are not locals, so `Make(count: count)` and
-`Make(size: size)` stay distinct. In F#, `name` in `f (name = v)` is a
-named argument when `f` is a method on a value, a class the file declares
-with such a constructor parameter or settable property, or a union case with
-such a field; when `f` is a value the file binds or a function FSharp.Core
-opens, as in `ignore(x = 1)`, it is a comparison. A callee the file doesn't
-declare is taken to name its arguments. An F# member's self identifier is a local.
-VB bodies match whatever their case. A C# block of one `return e;` or `e;`
-reads as the arrow body `=> e`. Groups are ranked by tokens a body times the
-copies beyond the first. Two overloads on one line are told apart by column:
-their names in every copy report then end in `[column N]`. JSON schema
-version 3 added `repeated_bodies`, each with its `language`, `tokens` and
-`definitions`; `summary.repeated_bodies` counts them.
+code the clone filters leave out.
+
+- **Exact** numbers locals by first appearance and blanks strings. Two methods
+  that compare different string constants can match. A name after a dot, a
+  named argument, an initializer's member or record label, and a type are not
+  locals, so `Make(count: count)` and `Make(size: size)` stay distinct. In
+  F#, `name` in `f (name = v)` is a named argument when `f` is a method on a
+  value, a class the file declares with such a constructor parameter or
+  settable property, or a union case with such a field; when `f` is a value
+  the file binds or a function FSharp.Core opens, as in `ignore(x = 1)`, it
+  is a comparison. A callee the file doesn't declare is taken to name its
+  arguments. An F# member's self identifier is a local. VB bodies match
+  whatever their case. A C# block of one `return e;` or `e;` reads as the
+  arrow body `=> e`.
+- **Fields renamed** also numbers fields of the containing type in a separate
+  sequence. For example, `orders.DeleteAsync(o)` and `items.DeleteAsync(i)`
+  both become `#0.DeleteAsync($0)` when the receivers are declared fields.
+  A group requires at least two different sequences of field names. Using
+  one field twice stays distinct from using two fields. `Save` and `Load`
+  stay distinct, too.
+
+The field comparison uses declarations visible in the enclosing type.
+It recognizes C# fields, properties and primary constructor parameters,
+VB fields and properties (case-insensitive), and F# primary constructor
+parameters, class `let` bindings and properties. A local name takes priority
+over an unqualified field. The field comparison skips `this.`, `Me.` and F#
+self qualifiers on declared fields. Within one type, otherwise unmatched
+uses of the same field with and without a qualifier count as an exact
+match. Across types, a field-renamed group requires different field names.
+Members on other objects retain their names.
+This is a syntax check. It cannot see inherited members declared in another
+file or members declared in another part of a partial type.
+
+Both comparisons include short and common bodies. Empty bodies are skipped.
+Exact groups leave out bodies that only read, write or return one name, such
+as `int F => _f;` or `void Reset() { _f = 0; }`, however many types repeat
+them: a call, a member access other than through `this`, `Me` or `MyClass`,
+or an operator other than one assignment makes a body count.
+`repeated-bodies.min-tokens` sets the minimum body length for both. Groups
+are ranked by tokens per body times copies beyond the first. Same-line
+overload names end in `[column N]`. Only the original exact comparison
+seeds the shared statement search. Field renaming has no effect on clone windows or
+near-duplicate detection.
+
+JSON schema version 3 added `repeated_bodies`, each with its `language`,
+`tokens` and `definitions`; version 5 adds `fields_renamed` to each entry.
+`summary.repeated_bodies` counts exact groups.
+`summary.field_renamed_bodies` counts the additional groups.
 
 #### Lint rules
 

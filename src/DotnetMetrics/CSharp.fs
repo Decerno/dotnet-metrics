@@ -96,6 +96,19 @@ let private namesOther (id: IdentifierNameSyntax) =
     | :? AssignmentExpressionSyntax as a -> obj.ReferenceEquals (a.Left, id) && a.Parent :? InitializerExpressionSyntax
     | _ -> SyntaxFacts.IsInTypeOnlyContext id
 
+let private fields (t: TypeDeclarationSyntax) =
+    seq {
+        if not (isNull t.ParameterList) then
+            for p in t.ParameterList.Parameters do yield p.Identifier.Text
+        for memberNode in t.Members do
+            match memberNode with
+            | :? FieldDeclarationSyntax as f ->
+                for v in f.Declaration.Variables do yield v.Identifier.Text
+            | :? PropertyDeclarationSyntax as p -> yield p.Identifier.Text
+            | _ -> ()
+    }
+    |> Set.ofSeq
+
 // --- decisions and flow ---------------------------------------------------
 
 let private decision (n: SyntaxNode) =
@@ -691,7 +704,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     Canonical.apply rewrites b.Term
 
 
-let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -728,7 +741,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (fieldsOf n) "this" false (bodyCode helperSpans n)
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
@@ -953,7 +966,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) marks)
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

@@ -108,7 +108,7 @@ let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved.none path source
 
-let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families repeated (tests: TestInventory) lints : Summary =
+let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families repeated fieldRenamed (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Test)
     { Files = files.Length
@@ -130,6 +130,7 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
       Clones = clones
       CloneFamilies = families
       RepeatedBodies = repeated
+      FieldRenamedBodies = fieldRenamed
       Tests = tests.Cases.Length
       TestFiles = tests.Cases |> List.distinctBy _.Place.Path |> List.length
       SimilarTests = tests.Similar.Length
@@ -305,6 +306,7 @@ let private repeatedBodies limits candidates =
     RepeatedBodies.find (int (Thresholds.get limits "repeated-bodies" "min-tokens"))
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { RepeatedBodies.Place = place
+                RepeatedBodies.Container = fn.Container
                 RepeatedBodies.Language = f.Language
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
                 RepeatedBodies.Tokens = fn.BodyTokens } ]
@@ -424,6 +426,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.IncludeTests files
     let repeated, repeatedSeeds = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
+    let fieldRenamed = repeated |> List.sumBy (fun g -> if g.FieldsRenamed then 1 else 0)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
     let found =
@@ -457,7 +460,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated.Length tests lints.Length
+      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length (repeated.Length - fieldRenamed) fieldRenamed tests lints.Length
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf

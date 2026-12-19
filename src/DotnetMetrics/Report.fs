@@ -264,9 +264,9 @@ let renderSharedRuns (r: AnalysisResult) top =
 
 let repeatedIntro (limits: Limits) inTests =
     let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"
-    "Definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common the body, "
-    + "bar those that only read, write or return one name; two methods returning different strings can match. Most tokens repeated first. "
-    + "Keep one and call it from the others. "
+    "Exact groups match after renaming locals and blanking strings, bar bodies that only read, write or return one name; "
+    + "two methods returning different strings can match. Field-renamed groups also number fields declared on the containing type. "
+    + "Groups can overlap. Most tokens repeated first. "
     + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
        elif inTests then "Test code included, marked (test); empty bodies aside."
        else "Tests aside, and empty bodies.")
@@ -279,14 +279,16 @@ let languageName =
     | "vb" -> "VB"
     | id -> id
 
+let bodyMatch (g: RepeatedBody) = if g.FieldsRenamed then "Fields renamed" else "Exact"
+
 let renderRepeatedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)
     "## Repeated bodies\n\n" + repeatedIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if r.RepeatedBodies.IsEmpty then "_none_\n"
        else
-           "| Language | Tokens | Copies | Definitions |\n|---|---|---|---|\n"
+           "| Match | Language | Tokens | Copies | Definitions |\n|---|---|---|---|---|\n"
            + (r.RepeatedBodies |> List.truncate top |> List.map (fun g ->
-                $"| {languageName g.Language} | {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
+                $"| {bodyMatch g} | {languageName g.Language} | {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
            + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
@@ -476,7 +478,8 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Shared statement runs", s.SharedRuns |> Option.map string |> Option.defaultValue "skipped"
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
-      "Repeated body groups", string s.RepeatedBodies
+      "Exact repeated body groups", string s.RepeatedBodies
+      "Field-renamed body groups", string s.FieldRenamedBodies
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
       "Lint findings", string s.Lints ]

@@ -96,6 +96,21 @@ let private locals (n: SyntaxNode) =
 let private namesOther (id: IdentifierNameSyntax) =
     id.Parent :? NameColonEqualsSyntax || SyntaxFacts.IsInTypeOnlyContext id
 
+let private lower (name: string) = name.ToLowerInvariant ()
+
+let private fields (t: TypeBlockSyntax) =
+    seq {
+        for memberNode in t.Members do
+            match memberNode with
+            | :? FieldDeclarationSyntax as f ->
+                for d in f.Declarators do
+                    for v in d.Names do yield lower v.Identifier.ValueText
+            | :? PropertyStatementSyntax as p -> yield lower p.Identifier.ValueText
+            | :? PropertyBlockSyntax as p -> yield lower p.PropertyStatement.Identifier.ValueText
+            | _ -> ()
+    }
+    |> Set.ofSeq
+
 // --- decisions and flow ---------------------------------------------------
 
 let private decision (n: SyntaxNode) =
@@ -333,8 +348,6 @@ let private bodyCode (n: SyntaxNode) =
     | _ -> Seq.empty
 
 // --- terms ----------------------------------------------------------------
-
-let private lower (name: string) = name.ToLowerInvariant ()
 
 /// A method of the file as a call reads it: how many arguments it takes, and
 /// its ByRef parameters' positions and names, lowered.
@@ -840,7 +853,7 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
-let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -852,6 +865,7 @@ let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedU
             ps @ (m.Statements |> Seq.collect tokensOf |> List.ofSeq)
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
+    let ls = locals n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
@@ -870,13 +884,13 @@ let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedU
       Decisions = decisions noHelpers n
       Flow = flow noHelpers n
       Lloc = lloc n
-      Tokens = normalize (locals n) code
-      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (bodyCode n |> Seq.map lowerNames)
-      Term = Some (termOf calls (locals n) n)
+      Tokens = normalize ls code
+      BodyTokens = bodyTokens structure (Set.map lower ls) (labels namesOther n) (fieldsOf n) "me" true (bodyCode n |> Seq.map lowerNames)
+      Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
-        references (locals n) (ts |> List.filter (own >> not))
+        references ls (ts |> List.filter (own >> not))
       TestFacts = if kind = "test" then Some (RoslynTests.facts tests marks n attrs name (paramCount n > 0)) else None }
 
 // --- lint -----------------------------------------------------------------
@@ -1106,7 +1120,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) marks { Declared = byRefs nodes; Resolved = resolved })
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

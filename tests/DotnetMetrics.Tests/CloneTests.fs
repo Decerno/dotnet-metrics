@@ -20,7 +20,7 @@ let private range a b = { FromLine = a; ToLine = b }
 let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }
 
 /// A token standing for a line of code that names something.
-let private token line text = { Line = line; Text = text; Local = false; Structure = false }
+let private token line text = { Line = line; Text = text; Local = false; LocalUse = false; Field = false; Structure = false }
 
 /// A unit whose body lines are texts, one a line from firstLine on, each line
 /// one token, so that a window of 4 is four lines.
@@ -175,7 +175,7 @@ let tests =
         ]
         testList "windows" [
             let tokens (spec: (int * string) list) =
-                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Local = text.StartsWith "$"; Structure = text.StartsWith "$" }) |> Array.ofList
+                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Local = text.StartsWith "$"; LocalUse = text.StartsWith "$"; Field = false; Structure = text.StartsWith "$" }) |> Array.ofList
             test "every run of window tokens is a window, over the lines it spans" {
                 let ts = tokens [ 3, "a"; 5, "b"; 5, "c"; 7, "d"; 9, "e" ]
                 Check.equal (Clones.keys 4 ts).Length 2 ""
@@ -198,7 +198,7 @@ let tests =
         ]
         testList "structure" [
             test "a window of structure where it occurs counts there for nothing, even when it carries elsewhere" {
-                let tok line text local = { Line = line; Text = text; Local = local; Structure = true }
+                let tok line text local = { Line = line; Text = text; Local = local; LocalUse = local; Field = false; Structure = true }
                 let unit path tokens : Clones.Unit = { Place = place path 1 10; Language = "cs"; Tokens = tokens }
                 let call path = unit path [| tok 2 "return" false; tok 2 "f" true; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
                 let tuple = unit "c.cs" [| tok 2 "return" false; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
@@ -229,7 +229,7 @@ let tests =
                 let carry spec =
                     spec
                     |> List.map (fun (text: string) ->
-                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Local = text.StartsWith "$"; Structure = text.StartsWith "$" || text.EndsWith "!" })
+                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Local = text.StartsWith "$"; LocalUse = text.StartsWith "$"; Field = false; Structure = text.StartsWith "$" || text.EndsWith "!" })
                     |> Array.ofList
                     |> Clones.carriers 3
                     |> List.ofArray
@@ -275,6 +275,141 @@ let f x =
             }
         ]
         testList "repeated bodies" [
+            test "fields have their own slots, and new groups can overlap exact copies" {
+                let files =
+                    [ "Store.cs", """class Store(IStore primary) {
+                        IStore port, spare;
+                        IStore Output { get; }
+                        Task A(Item x) => port.DeleteAsync(x);
+                        Task B(Item y) => port.DeleteAsync(y);
+                        Task C(Item x) => this.spare.DeleteAsync(x);
+                        Task D(Item z) => Output.DeleteAsync(z);
+                        Task E(Item key) => primary.DeleteAsync(key);
+                    }""" ]
+                let r = analyze files
+                let exact, renamed = r.RepeatedBodies |> List.partition (fun g -> not g.FieldsRenamed)
+                Check.equal (List.exactlyOne exact).Definitions.Length 2 "original copies retained"
+                let g = List.exactlyOne renamed
+                Check.equal (g.TokenCount, g.Definitions.Length) (6, 5) "field, property and primary constructor"
+                Check.equal (r.Summary.RepeatedBodies, r.Summary.FieldRenamedBodies) (1, 1) ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "Fields renamed" ""
+                    Check.stringContains report "Exact" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let summary = doc.RootElement.GetProperty("summary")
+                Check.equal (summary.GetProperty("repeated_bodies").GetInt32 ()) 1 ""
+                Check.equal (summary.GetProperty("field_renamed_bodies").GetInt32 ()) 1 ""
+                let flags =
+                    doc.RootElement.GetProperty("repeated_bodies").EnumerateArray ()
+                    |> Seq.map (fun entry -> entry.GetProperty("fields_renamed").GetBoolean ()) |> List.ofSeq
+                Check.equal flags [ true; false ] "rank by repeated tokens"
+                let high = { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 7.0 }
+                Check.isEmpty (Core.analyzeFiles files high).RepeatedBodies "minimum covers both searches"
+            }
+            test "explicit and implicit access to the same field give only an exact group" {
+                let r = analyze [ "Store.cs", """class Store {
+                    IStore port;
+                    void A(int x) { this.port.Save(x); }
+                    void B(int y) { port.Save(y); }
+                }""" ]
+                Check.isFalse (List.exactlyOne r.RepeatedBodies).FieldsRenamed "same field"
+            }
+            test "a member named like a parameter is not the parameter" {
+                let r = analyze [ "Store.cs", """class Store {
+                    IStore a, b;
+                    void A(IStore a) { this.a = a; this.Log(a); }
+                    void B(IStore b) { this.b = b; this.Log(b); }
+                }""" ]
+                let g = List.exactlyOne r.RepeatedBodies
+                Check.isTrue g.FieldsRenamed "no exact copy"
+                Check.equal g.TokenCount 11 "field and parameter get independent slots"
+            }
+            test "field reuse and local reuse must both agree" {
+                let r = analyze [ "Store.cs", """class Store {
+                    IStore a, b;
+                    void A(int x) { a.Save(x); a.Flush(x); }
+                    void B(int x) { b.Save(x); b.Flush(x); }
+                    void C(int x) { a.Save(x); b.Flush(x); }
+                    void D(int x, int y) { a.Save(x); a.Flush(y); }
+                }""" ]
+                let group = List.exactlyOne r.RepeatedBodies
+                Check.isTrue group.FieldsRenamed ""
+                Check.equal (group.Definitions |> List.map _.Name) [ "Store.A"; "Store.B" ] ""
+            }
+            test "static names, other objects' members and different operations remain concrete" {
+                let r = analyze [ "Store.cs", """class Store {
+                    IStore a, b;
+                    void A(int x) { Console.WriteLine(x); }
+                    void B(int y) { Debug.WriteLine(y); }
+                    void C(int Save) { a.Save(Save); }
+                    void D(int Load) { b.Load(Load); }
+                    void E(int x) { other.a.Write(x); }
+                    void F(int x) { other.b.Write(x); }
+                    void Missing1(int x) { _ordersRepository.Delete(x); }
+                    void Missing2(int x) { _itemsRepository.Delete(x); }
+                    class Nested {
+                        void G(int x) { a.Log(x); }
+                        void H(int y) { b.Log(y); }
+                    }
+                }""" ]
+                Check.isEmpty r.RepeatedBodies ""
+            }
+            test "local shadowing keeps an unqualified reference local and this selects the field" {
+                let f = Core.analyzeSource "Store.cs" """class Store {
+                    IStore port;
+                    void Run(IStore port) { port.Save(this.port); }
+                }"""
+                let tokens = f.Functions.Head.BodyTokens |> Array.filter (fun t -> t.Text = "port")
+                Check.isTrue tokens[0].Local "shadowing parameter"
+                Check.isFalse tokens[0].Field ""
+                Check.isTrue tokens[1].Field "explicit instance"
+            }
+            test "VB field and property names ignore case, including Me and shadowing" {
+                let source = """Class Store
+    Private first, second As IStore
+    Public Property Output As IStore
+    Sub A(key As Integer)
+        Me.FIRST.Save(key)
+    End Sub
+    Sub B(id As Integer)
+        second.Save(ID)
+    End Sub
+    Sub C(key As Integer)
+        output.SAVE(key)
+    End Sub
+    Sub D(first As IStore, key As Integer)
+        FIRST.Save(key)
+    End Sub
+End Class"""
+                let r = analyze [ "Store.vb", source ]
+                let g = r.RepeatedBodies |> List.filter _.FieldsRenamed |> List.exactlyOne
+                Check.equal (g.Definitions |> List.map _.Name) [ "Store.A"; "Store.B"; "Store.C" ] ""
+            }
+            test "F# constructor parameters, class lets and properties are fields" {
+                let source = """module M
+type Store(input: IStore, other: IStore) =
+    let port = other
+    member val Output = input with get, set
+    member _.Target = other
+    member _.A(x) = input.Save(x)
+    member _.B(key) = port.Save(key)
+    member this.C(y) = this.Output.Save(y)
+    member self.D(z) = self.Target.Save(z)
+"""
+                let r = analyze [ "Store.fs", source ]
+                let g = r.RepeatedBodies |> List.find (fun g -> g.FieldsRenamed && g.TokenCount = 6)
+                Check.equal (g.Definitions |> List.map _.Name) [ "M.Store.A"; "M.Store.B"; "M.Store.C"; "M.Store.D" ] ""
+            }
+            test "test and generated file selection applies to renamed fields" {
+                let source cls = $"class {cls} {{ IStore port{cls}; void Run() {{ port{cls}.Save(); }} }}"
+                let files = [ "A.cs", source "A"; "tests/B.cs", source "B"; "C.g.cs", source "C" ]
+                Check.isEmpty (analyze files).RepeatedBodies ""
+                for tests, generated, copies in [ true, false, 2; false, true, 2; true, true, 3 ] do
+                    let r = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = tests; IncludeGenerated = generated }
+                    let g = List.exactlyOne r.RepeatedBodies
+                    Check.isTrue g.FieldsRenamed ""
+                    Check.equal g.Definitions.Length copies ""
+            }
             test "same-line overloads keep separate sites in repeated bodies and copy reports" {
                 let first = "void Save(int id) { repository.Save(id); }"
                 let second = "void Save(long key) { repository.Save(key); }"

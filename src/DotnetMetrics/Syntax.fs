@@ -71,19 +71,29 @@ let private qualifiers = set [ "."; "?." ]
 /// marked for each window to number, and locals and what the language calls
 /// structure marked as such. A name after a qualifier, or at one of labels
 /// (a named argument, an initializer's member, a type), is never a local.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (tokens: Token seq) : BodyToken array =
+/// Only a declared field may absorb a self qualifier, and only when comparing
+/// repeated bodies.
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (fields: Set<string>) self ignoreCase (tokens: Token seq) : BodyToken array =
+    let nameOf (name: string) = if ignoreCase then name.ToLowerInvariant () else name
+    let localNames = if ignoreCase then Set.map nameOf locals else locals
     let ts = literals tokens |> Array.ofList
     ts
     |> Array.mapi (fun i t ->
-        match t.Kind with
-        | StringLiteral -> { BodyToken.Line = t.Line; Text = "\"\""; Local = false; Structure = true }
-        | _ ->
-            let local =
-                t.Kind = Identifier
-                && locals.Contains t.Text
-                && not (i > 0 && qualifiers.Contains ts[i - 1].Text)
-                && not (labels.Contains (t.Line, t.Column))
-            { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t })
+        let previous = if i > 0 then ts[i - 1].Text else ""
+        let qualifier = if i > 1 then ts[i - 2].Text else ""
+        let identifier = t.Kind = Identifier && not (labels.Contains (t.Line, t.Column))
+        let name = if identifier then nameOf t.Text else t.Text
+        let local = identifier && locals.Contains t.Text && not (qualifiers.Contains previous)
+        let qualified = previous = "." || previous = "?." || previous = "->" || previous = "::"
+        let own = previous = "." && qualifier <> "" && nameOf qualifier = self
+        let localUse = not qualified && (local || (ignoreCase && identifier && localNames.Contains name))
+        let field = identifier && fields.Contains name && (own || (not qualified && not localUse))
+        { BodyToken.Line = t.Line
+          Text = if t.Kind = StringLiteral then "\"\"" else System.String.Intern t.Text
+          Local = local
+          LocalUse = localUse
+          Field = field
+          Structure = local || t.Kind = StringLiteral || structure t })
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 

@@ -158,8 +158,11 @@ type Term =
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
 /// separator, as its language reads them, saying nothing copied alone.
+/// The field comparison alone uses Field and LocalUse. LocalUse excludes
+/// member names and follows VB casing rules. Local preserves the original
+/// spelling-based comparison for exact groups and clone windows.
 [<Struct>]
-type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool }
+type BodyToken = { Line: int; Text: string; Local: bool; LocalUse: bool; Field: bool; Structure: bool }
 
 /// One definition as a language adapter reads it.
 type ParsedUnit =
@@ -361,7 +364,7 @@ type PatternSyntax =
     /// Statements on one line are parted by ;.
     | FSharp
 
-type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
+type RepeatedBody = { Language: string; TokenCount: int; FieldsRenamed: bool; Definitions: Place list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
@@ -496,6 +499,7 @@ type Summary =
       Clones: int
       CloneFamilies: int
       RepeatedBodies: int
+      FieldRenamedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int
