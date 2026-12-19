@@ -304,9 +304,13 @@ The **Repeated bodies** section groups definitions whose whole bodies are the
 same once locals are numbered by first appearance and strings blanked, a
 group per body however many definitions share it. No window, density or
 entropy filter applies, so it finds copies too short to be clones, such as a
-helper pasted into each language adapter, a forwarding call or a getter, and
-copies of code the clone filters leave out. Every nonempty body counts;
-`repeated-bodies.min-tokens` leaves out bodies under that many body tokens.
+helper pasted into each language adapter or a forwarding call, and copies of
+code the clone filters leave out. Every nonempty body counts but
+those that only read, write or return one name, such as `int F => _f;` or
+`void Reset() { _f = 0; }`, however many types repeat them: a call, a member
+access other than through `this`, `Me` or `MyClass`, or an operator other
+than one assignment makes a body count. `repeated-bodies.min-tokens` leaves
+out bodies under that many body tokens.
 Since strings are blanked, two methods that compare with different strings
 can group. A name after a dot, a named argument, an initializer's member or
 record label, and a type are not locals, so `Make(count: count)` and
