@@ -357,10 +357,17 @@ let private bodyNodes (n: SyntaxNode) : SyntaxNode list =
     | :? BasePropertyDeclarationSyntax as p -> accessors p.AccessorList
     | _ -> []
 
-/// The spans of a definition's body: inside its braces, or its arrow's expression.
+/// The spans of a definition's body: inside its braces, or its arrow's
+/// expression. A block of one return or expression statement reads as the
+/// arrow it could be.
 let private bodySpans (n: SyntaxNode) : Text.TextSpan list =
     bodyNodes n
     |> List.map (function
+        | :? BlockSyntax as block when block.Statements.Count = 1 ->
+            match block.Statements[0] with
+            | :? ReturnStatementSyntax as r when not (isNull r.Expression) -> r.Expression.Span
+            | :? ExpressionStatementSyntax as e -> e.Expression.Span
+            | _ -> Text.TextSpan.FromBounds (block.OpenBraceToken.Span.End, block.CloseBraceToken.SpanStart)
         | :? BlockSyntax as block -> Text.TextSpan.FromBounds (block.OpenBraceToken.Span.End, block.CloseBraceToken.SpanStart)
         | expression -> expression.Span)
 

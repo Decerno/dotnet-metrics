@@ -169,7 +169,7 @@ let tests =
             }
             test "C# arrow bodies and accessors are bodies too" {
                 let source = "class A {\n  int P {\n    get {\n      return 1;\n    }\n  }\n  int M() =>\n    2;\n}\n"
-                Check.equal (bodyOf "A.cs" "P" source) [ 4, "return 1 ;" ] "accessor"
+                Check.equal (bodyOf "A.cs" "P" source) [ 4, "1" ] "an accessor of one return reads as its arrow"
                 Check.equal (bodyOf "A.cs" "M" source) [ 8, "2" ] "arrow"
             }
         ]
@@ -343,6 +343,16 @@ let f x =
                 Check.isEmpty fs.RepeatedBodies "F#"
                 let applied = analyze [ for i in 1 .. 2 -> $"G{i}.fs", $"module G{i}\ntype T() =\n    member _.Log(x: int) = printfn \"%%d\" x\n" ]
                 Check.equal applied.RepeatedBodies.Length 1 "an F# application still counts"
+            }
+            test "a C# arrow body matches the block of one statement it stands for" {
+                let r = analyze [ "Calc.cs", """class Calc {
+                    int A(int a) { return Compute(a, 1); }
+                    int B(int b) => Compute(b, 1);
+                    void C(int c) { Log(c, 2); }
+                    void D(int d) => Log(d, 2);
+                    int E(int e) { var f = e; return Compute(f, 1); }
+                }""" ]
+                Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "Calc.A"; "Calc.B" ]; [ "Calc.C"; "Calc.D" ] ] ""
             }
             test "a common forwarding body is one group, however many use it" {
                 let files = [ for i in 1 .. 60 -> $"S{i}.cs", $"class S{i} {{ void Save(int id) {{ repository.Save(id, DateTime.Now); }} }}" ]
