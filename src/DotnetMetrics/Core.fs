@@ -443,8 +443,9 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
+            let patternSyntax path = (Language.ofPath path).Value.Patterns
             let seeds = runSeeds clones duplicates repeatedSeeds
-            Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged))
+            Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged patternSyntax))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
     let similar = Thresholds.get limits "similar-tests"

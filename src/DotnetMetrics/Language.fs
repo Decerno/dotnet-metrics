@@ -5,13 +5,14 @@ module DotnetMetrics.Language
 type Adapter =
     { Id: string
       Extensions: Set<string>
+      Patterns: PatternSyntax
       /// Given the attributes that mark tests, a file's path and its source.
       Parse: Set<string> -> string -> string -> ParsedFile }
 
 let private languages =
-    [ { Id = "csharp"; Extensions = set [ "cs" ]; Parse = CSharp.parse }
-      { Id = "vb"; Extensions = set [ "vb" ]; Parse = VisualBasic.parse }
-      { Id = "fsharp"; Extensions = set [ "fs"; "fsx" ]; Parse = FSharpLang.parse } ]
+    [ { Id = "csharp"; Extensions = set [ "cs" ]; Patterns = Braces; Parse = CSharp.parse }
+      { Id = "vb"; Extensions = set [ "vb" ]; Patterns = PatternSyntax.VisualBasic; Parse = VisualBasic.parse }
+      { Id = "fsharp"; Extensions = set [ "fs"; "fsx" ]; Patterns = PatternSyntax.FSharp; Parse = FSharpLang.parse } ]
 
 let private extension (path: string) =
     let name = path.Split('/') |> Array.last

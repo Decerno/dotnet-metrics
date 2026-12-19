@@ -309,6 +309,15 @@ type Duplicate =
       A: Place
       B: Place }
 
+/// How a language parts statements and writes comments, as pattern text shows code.
+type PatternSyntax =
+    /// Statements end with ;.
+    | Braces
+    /// Statements on one line are parted by :.
+    | VisualBasic
+    /// Statements on one line are parted by ;.
+    | FSharp
+
 type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
