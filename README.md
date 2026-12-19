@@ -24,8 +24,10 @@ first, and why.
 | Unusual changes | `Entropy`, `Git` | commits that changed the code's information content far more than usual |
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
-| Near-duplicates | `Compression`, `MinHash` | pairs of methods whose normalized compression distance says one is nearly a copy of the other |
-| Abstraction opportunities | `Abstractions`, the C# and F# adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
+| Repeated bodies | `RepeatedBodies` | groups of definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common |
+| Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
+| Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
+| Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
 | Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
 | Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
@@ -68,8 +70,9 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--commits N` | 500 | how many recent commits to check for unusual changes |
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
-| `--no-abstractions` | | skip the search for abstraction opportunities |
-| `--include-tests` | `includeTests` in the config, else off | take test code into near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
+| `--no-abstractions` | | skip the search for abstraction opportunities and shared statement runs |
+| `--include-generated` | off | analyze generated files too, which are otherwise skipped (below) |
+| `--include-tests` | `includeTests` in the config, else off | take test code into repeated bodies, near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
 | `--config FILE` | `<dir>/.dotnet-metrics.json` | the config file |
 | `--baseline FILE` | | an earlier `--format json` report; the report then opens with what the queue gained and lost since |
@@ -96,7 +99,7 @@ class deriving from `Migration` that overrides `Up(MigrationBuilder ...)`, or a
 VB one that `Inherits Migration` and `Overrides Sub Up`. EF writes no header on
 those, only on their `.Designer` files and the model snapshot. File names match
 whatever their case. The summary says how many files each of these rules, and each
-`--exclude` or config `exclude` glob, left out. `bin/`, `obj/`, `packages/` and
+`--exclude` or config `exclude` glob, left out; `--include-generated` turns these rules off. `bin/`, `obj/`, `packages/` and
 hidden directories are skipped without a count.
 
 ### Configuration
@@ -125,8 +128,8 @@ Comments and trailing commas are allowed:
 Every problem in a config is reported at once, and a bad config stops the run.
 The globs and the threshold keys work as in jolt-metrics; `[A-Z]` and `[!A-Z]`
 match one character. Test code is measured but never queued, never called
-unused, and left out of near-duplicates, clones, abstractions and unusual
-files unless `includeTests` or `--include-tests` takes it in. Test code is every
+unused, and left out of repeated bodies, near-duplicates, clones, abstractions
+and unusual files unless `includeTests` or `--include-tests` takes it in. Test code is every
 file under a test project or a test path. A test project is a folder holding a
 `.csproj`, `.fsproj` or `.vbproj` that sets `<IsTestProject>true</IsTestProject>`,
 builds on `MSTest.Sdk`, or references `Microsoft.NET.Test.Sdk`, `xunit`,
@@ -143,8 +146,8 @@ A `testPaths` list replaces these defaults; test projects are found either way.
 The defaults go by folder name only, so they also catch production code in a
 folder that happens to be named like a test: `LoadTest`, `AbTest`, `SpeedTest`
 or `TestHarness` all match. Everything in such a folder counts as test code,
-so it's never queued, never called unused, and left out of near-duplicates,
-clones, abstractions and unusual files. If a report seems to be missing a
+so it's never queued, never called unused, and left out of repeated bodies,
+near-duplicates, clones, abstractions and unusual files. If a report seems to be missing a
 folder, check whether its name matches. To fix it, list your own test paths,
 which replace the defaults (test projects are still found from their project
 files):
@@ -170,9 +173,10 @@ the like are tests wherever they are.
 | `efferent` | `{ "warning": 19, "critical": 39 }` |
 | `hotspot` | `{ "warning": 0.5, "critical": 0.8, "min-changes": 3, "changes-floor": 20, "complexity-floor": 100 }` |
 | `unusual` | `{ "z": 3.0 }` |
-| `duplicates` | `{ "max-distance": 0.35, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
+| `duplicates` | `{ "max-distance": 0.35, "min-token-overlap": 0, "min-ordered-overlap": 0, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
 | `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
+| `repeated-bodies` | `{ "min-tokens": 0 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
 `duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
@@ -180,11 +184,45 @@ and `min-tokens-fsharp` in F#, which says the same in fewer tokens: the
 editing-scenario function takes 51 tokens in C#, 42 in VB and 38 in F#. A config
 that sets only `min-tokens` gets three quarters of it for F#.
 
+Pairs to compare come from MinHash over runs of three tokens, so a copy whose
+statements were reordered can be missed. A `min-token-overlap` above 0 also
+compares definitions of one language that share at least that share of the
+longer one's tokens in any order, found with a SourcererCC-style token index;
+a token four times on one side and twice on the other counts twice. Their
+compression distance still has to be under `max-distance`, unless
+`min-ordered-overlap` is above 0 too: then a pair the index proposes is also
+listed when that share of the longer one's tokens match in the same order,
+gaps allowed (their longest common subsequence). The Ordered column, and
+`ordered_overlap` in JSON, gives that share for the pairs it let in, and is
+empty or null for the rest; `min-ordered-overlap` needs `min-token-overlap`.
+On nopCommerce, 70% and 80% add 541 pairs to 10,210, nearly all boilerplate:
+constructors, table mappings, validators and list-model factories, copies too
+edited for compression to call them close. Both are off by default; a low
+`min-token-overlap` can be slow on repetitive code.
+
 `abstractions` looks for patterns of at least `min-size` syntax nodes that take
 at most `max-arity` parameters and are used at least `min-uses` times; set it to
 3 to list only what the rule of three would extract. The report keeps the
 `max-results` opportunities that save most. `--top` only limits how many of
 them Markdown and HTML show.
+
+Shared statement runs (`shared_runs` in JSON) use the same limits and have
+their own `max-results` allowance. The search compares consecutive statements
+in clone partners, near-duplicates and
+groups of repeated bodies. Each group uses a reference copy to avoid comparing
+every pair. A window match can extend past its reported lines. Whole-body
+matches also cover code too short or repetitive to pass the window filters.
+
+A run needs at least two statements. The search checks separate matching
+blocks even when the longest one cannot move. A C# or VB local declaration
+or F# `let` can move only if the run contains all subsequent uses. A jump,
+bare `throw`, constant, `using` or `use`, or write to an outside local can
+prevent extraction. C# runs respect nested block boundaries and stop at
+local function declarations.
+
+The repeated body, near-duplicate and clone reports are independent of these
+extraction rules. They remain available with `--no-abstractions`. A shared
+run may also appear in the abstraction opportunities.
 
 `clones` cuts each body into windows of `window-tokens` tokens, one starting
 at every token, and lists a definition when at least `min-density` of its
@@ -261,6 +299,20 @@ The JSON report keeps `clones`, one entry per definition with its partners,
 and adds `clone_families`, each with its `language`, `copied_lines`, `pairs`
 and `definitions`, each with its `lines`; `summary.clone_families` counts them.
 SARIF doesn't report clones.
+
+The **Repeated bodies** section groups definitions whose whole bodies are the
+same once locals are numbered by first appearance and strings blanked, a
+group per body however many definitions share it. No window, density or
+entropy filter applies, so it finds copies too short to be clones, such as a
+helper pasted into each language adapter, a forwarding call or a getter, and
+copies of code the clone filters leave out. Every nonempty body counts;
+`repeated-bodies.min-tokens` leaves out bodies under that many body tokens.
+Since strings are blanked, two methods that compare with different strings
+can group. Groups are ranked by tokens a body times the copies beyond the
+first. Two overloads on one line are told apart by column: their names in
+every copy report then end in `[column N]`. JSON schema version 4 has
+`repeated_bodies`, each with its `language`, `tokens` and `definitions`;
+`summary.repeated_bodies` counts them.
 
 #### Lint rules
 
@@ -447,10 +499,16 @@ reference from a VB file matches `Helper` whether it is written `helper` or
 `HELPER`, and so do its type names and `Imports`. C# and F# references match
 only as written.
 
+VB marks a `ByRef` parameter only where it is declared. The abstraction search
+takes an argument as written to when a method of that name in the same file takes
+it `ByRef`, or when it is the last one of a `Try…` method, such as
+`Integer.TryParse`. Any other call is read as if it left its arguments alone, so
+check a pattern that passes a variable to a `ByRef` parameter declared in another
+file. In a pattern, `:` parts the statements that stood on lines of their own.
+Patterns never mix languages.
+
 ## Not ported
 
-- Abstraction opportunities (jolt's e-graph pass) are found in C# and F#: VB
-  definitions are not searched yet.
 - EDN output is gone. The JSON report is the full machine-readable output and
   what `--baseline` reads.
 - Unused `using`/`open` detection: it needs a semantic model to be right.
@@ -487,14 +545,17 @@ skill's description changes, update its discovery entries as well.
 ### Benchmarks
 
 `benchmarks/run.sh` runs the analyzer with `--format json --no-git` on pinned
-commits of dotnet/fsharp, dotnet/aspnetcore and dotnet/efcore, and compares
+commits of dotnet/fsharp, dotnet/aspnetcore, dotnet/efcore,
+VirtoCommerce/vc-platform and nopSolutions/nopCommerce, and compares
 with `benchmarks/results.json`. It isn't run in CI. It needs `git`, `jq` and
 `/usr/bin/time`, and runs each analysis under a `systemd-run` memory cap
 (`BENCH_MEMORY_MAX`, default 4G) when it can.
 
 ```console
-benchmarks/run.sh                                   # all three, cloned into ~/.cache/dotnet-metrics-bench
+benchmarks/run.sh                                   # all five, cloned into ~/.cache/dotnet-metrics-bench
 benchmarks/run.sh aspnetcore=../aspnetcore          # an existing checkout at the pinned commit
+benchmarks/run.sh virtocommerce nopcommerce         # the two commerce projects, many similar
+                                                    # controllers, factories and plugins
 BENCH_EFCORE=../efcore benchmarks/run.sh efcore     # the same, through the environment
 benchmarks/run.sh --update aspnetcore               # record this run as the new results
 ```

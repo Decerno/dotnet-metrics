@@ -16,17 +16,9 @@ open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.VisualBasic
 open Microsoft.CodeAnalysis.VisualBasic.Syntax
 open DotnetMetrics.Syntax
+open DotnetMetrics.Roslyn
 
 let private parseOptions = VisualBasicParseOptions (LanguageVersion.Latest, DocumentationMode.Parse)
-
-let private lineSpan (n: SyntaxNode) = n.SyntaxTree.GetLineSpan n.Span
-let private startLine (n: SyntaxNode) = (lineSpan n).StartLinePosition.Line + 1
-let private endLine (n: SyntaxNode) = (lineSpan n).EndLinePosition.Line + 1
-let private startColumn (n: SyntaxNode) = (lineSpan n).StartLinePosition.Character + 1
-
-/// The nodes under n, not descending into (nor yielding) those stop picks.
-let private within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
-    n.DescendantNodes (fun d -> d = n || not (stop d)) |> Seq.filter (stop >> not)
 
 // --- tokens ---------------------------------------------------------------
 
@@ -336,7 +328,318 @@ let private bodyCode (n: SyntaxNode) =
     | :? EventBlockSyntax as e -> e.Accessors |> Seq.collect statements
     | _ -> Seq.empty
 
-let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+// --- terms ----------------------------------------------------------------
+
+let private lower (name: string) = name.ToLowerInvariant ()
+
+/// The ByRef parameters of a file's methods, by the method's name, lowered:
+/// each one's position and name. VB marks them only where they are declared.
+type private ByRefs = Map<string, Set<int * string>>
+
+let private byRefs (nodes: SyntaxNode list) : ByRefs =
+    nodes
+    |> List.collect (fun n ->
+        let name =
+            match n with
+            | :? MethodStatementSyntax as m -> m.Identifier.ValueText
+            | :? DeclareStatementSyntax as d -> d.Identifier.ValueText
+            | _ -> ""
+        match n with
+        | :? MethodBaseSyntax as m when name <> "" && not (isNull m.ParameterList) ->
+            m.ParameterList.Parameters
+            |> Seq.indexed
+            |> Seq.filter (fun (_, p) -> p.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.ByRefKeyword))
+            |> Seq.map (fun (i, p) -> lower name, (i, lower p.Identifier.Identifier.ValueText))
+            |> List.ofSeq
+        | _ -> [])
+    |> List.groupBy fst
+    |> List.map (fun (name, ps) -> name, ps |> List.map snd |> Set.ofList)
+    |> Map.ofList
+
+/// Can the call write to a? So it does when a method of that name in the file
+/// takes it ByRef, and for the last argument of a Try method, as of TryParse.
+let private writtenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
+    match a.Parent.Parent with
+    | :? MidExpressionSyntax -> true
+    | :? InvocationExpressionSyntax as call ->
+        let name =
+            match call.Expression with
+            | :? MemberAccessExpressionSyntax as m -> lower m.Name.Identifier.ValueText
+            | :? SimpleNameSyntax as s -> lower s.Identifier.ValueText
+            | _ -> ""
+        let arguments = call.ArgumentList.Arguments
+        (name.StartsWith ("try", System.StringComparison.Ordinal) && obj.ReferenceEquals (a, arguments.Last ()))
+        || (match refs.TryFind name with
+            | None -> false
+            | Some ps when a.IsNamed -> ps |> Set.exists (fun (_, p) -> p = lower a.NameColonEquals.Name.Identifier.ValueText)
+            | Some ps -> ps |> Set.exists (fun (i, _) -> i < arguments.Count && obj.ReferenceEquals (arguments[i], a)))
+    | _ -> false
+
+let private isConstant (d: LocalDeclarationStatementSyntax) = d.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.ConstKeyword)
+
+/// Could a parameter stand where e stands: is it a value, not a name, a type,
+/// a constant, something written to or a statement? A variable x can in x(i),
+/// an element of it.
+let private valuePosition (refs: ByRefs) (isLocal: SyntaxNode -> bool) (e: SyntaxNode) =
+    let isnt (other: SyntaxNode) = not (obj.ReferenceEquals (other, e))
+    match e with
+    | :? PredefinedTypeSyntax
+    | :? ArrayTypeSyntax
+    | :? NullableTypeSyntax
+    | :? QualifiedNameSyntax
+    | :? GlobalNameSyntax
+    | :? GenericNameSyntax
+    | :? MyBaseExpressionSyntax
+    | :? MyClassExpressionSyntax -> false
+    | :? XmlNodeSyntax when (e.Parent :? XmlNodeSyntax || e.Parent :? XmlMemberAccessExpressionSyntax) -> false
+    | :? ExpressionSyntax as x when not (SyntaxFacts.IsInNamespaceOrTypeContext x) ->
+        match e.Parent with
+        | :? MemberAccessExpressionSyntax as m -> isnt m.Name
+        | :? XmlMemberAccessExpressionSyntax as m -> isnt m.Name
+        | :? ConditionalAccessExpressionSyntax as c -> isnt c.WhenNotNull
+        | :? InvocationExpressionSyntax as i -> isnt i.Expression || isLocal e
+        | :? AssignmentStatementSyntax as a -> isnt a.Left
+        | :? SimpleArgumentSyntax as a -> not (writtenTo refs a)
+        | :? ForStatementSyntax as f -> isnt f.ControlVariable
+        | :? ForEachStatementSyntax as f -> isnt f.ControlVariable
+        | :? RedimClauseSyntax as r -> isnt r.Expression
+        | :? AddRemoveHandlerStatementSyntax as h -> isnt h.EventExpression
+        | :? NamedFieldInitializerSyntax as f -> isnt f.Name
+        | :? EqualsValueSyntax as v ->
+            match v.Parent.Parent with
+            | :? LocalDeclarationStatementSyntax as d -> not (isConstant d)
+            | _ -> true
+        // left unnamed beside others, it names its variable
+        | :? ExpressionRangeVariableSyntax as r -> not (isNull r.NameEquals) || (r.Parent.ChildNodes () |> Seq.truncate 2 |> Seq.length) = 1
+        | :? ExpressionStatementSyntax
+        | :? CallStatementSyntax
+        | :? NextStatementSyntax
+        | :? EraseStatementSyntax
+        | :? RaiseEventStatementSyntax
+        | :? CatchStatementSyntax
+        | :? NameOfExpressionSyntax
+        | :? NameColonEqualsSyntax
+        | :? VariableNameEqualsSyntax
+        | :? InferredFieldInitializerSyntax
+        | :? AsNewClauseSyntax
+        | :? ObjectCollectionInitializerSyntax
+        | :? QualifiedNameSyntax -> false
+        | :? CollectionInitializerSyntax -> not (e :? CollectionInitializerSyntax)
+        | p -> not (p.IsKind SyntaxKind.AddressOfExpression)
+    | _ -> false
+
+/// Is n a name other code gives the member it stands for, never a local?
+let private memberName (n: SyntaxNode) =
+    match n.Parent with
+    | :? MemberAccessExpressionSyntax as m -> obj.ReferenceEquals (m.Name, n)
+    | :? NamedFieldInitializerSyntax as f -> obj.ReferenceEquals (f.Name, n)
+    | :? RaiseEventStatementSyntax
+    | :? NameColonEqualsSyntax
+    | :? QualifiedNameSyntax -> true
+    | _ -> false
+
+/// Does n only make sense where it is, as a jump does?
+let private isJump (n: SyntaxNode) =
+    match n with
+    | :? ReturnStatementSyntax
+    | :? ExitStatementSyntax
+    | :? ContinueStatementSyntax
+    | :? GoToStatementSyntax
+    | :? LabelStatementSyntax
+    | :? YieldStatementSyntax
+    | :? ResumeStatementSyntax
+    | :? OnErrorGoToStatementSyntax
+    | :? OnErrorResumeNextStatementSyntax -> true
+    // a Static local keeps its value only where it is
+    | :? LocalDeclarationStatementSyntax as d -> d.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.StaticKeyword)
+    | _ -> false
+
+/// A block's opening line, such as If c Then, and syntax as slight.
+let private isWrapper (n: SyntaxNode) =
+    match n with
+    | :? ExpressionStatementSyntax
+    | :? ArgumentListSyntax
+    | :? SimpleArgumentSyntax
+    | :? EqualsValueSyntax
+    | :? ElseBlockSyntax
+    | :? SingleLineElseClauseSyntax -> true
+    | :? StatementSyntax -> not (n :? ExecutableStatementSyntax)
+    | _ -> false
+
+/// A token's word in its node's label, if it says something: keywords and
+/// names in one case, as VB reads them.
+let private word (t: SyntaxToken) =
+    let k = t.Kind ()
+    if t.Span.Length = 0 || ignoredTokens.Contains k || SyntaxFacts.IsPunctuation k then None
+    elif k = SyntaxKind.ThenKeyword || k = SyntaxKind.ByValKeyword then None
+    elif k = SyntaxKind.IdentifierToken then Some (lower t.ValueText)
+    elif stringKinds.Contains k || k = SyntaxKind.CharacterLiteralToken then Some t.ValueText
+    elif SyntaxFacts.IsKeywordKind k || literalKinds.Contains k then Some (lower t.Text)
+    else Some t.ValueText
+
+/// The bodies of a definition: its statements, or its accessors'.
+let private bodies (n: SyntaxNode) =
+    match n with
+    | :? MethodBlockBaseSyntax as m -> [ m.Statements ]
+    | :? PropertyBlockSyntax as p -> [ for a in p.Accessors -> a.Statements ]
+    | :? EventBlockSyntax as e -> [ for a in e.Accessors -> a.Statements ]
+    | _ -> []
+
+/// The name a definition's code gives its result by, as in Total = 0, if it has one.
+let private resultName (n: SyntaxNode) =
+    match header n with
+    | :? MethodStatementSyntax as m when m.IsKind SyntaxKind.FunctionStatement -> Some (lower m.Identifier.ValueText)
+    | :? PropertyStatementSyntax as p -> Some (lower p.Identifier.ValueText)
+    | _ -> None
+
+/// A definition's body as a term: parentheses, Me. and Call seen through,
+/// locals as locals in any case, each block's statements under a node of their own.
+let private termOf (refs: ByRefs) (locals: Set<string>) (n: SyntaxNode) =
+    let b = Terms.Builder ()
+    let locals = Set.map lower locals
+    let result = resultName n
+    // what a For without As loops over is declared by it, unless it is here
+    let declared =
+        n.DescendantNodes ()
+        |> Seq.choose (function :? ModifiedIdentifierSyntax as m -> Some (lower m.Identifier.ValueText) | _ -> None)
+        |> Set.ofSeq
+    let isLocal (n: SyntaxNode) =
+        match n with
+        | :? IdentifierNameSyntax as i when not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) ->
+            let name = lower i.Identifier.ValueText
+            locals.Contains name
+            || (Some name = result && not (match n.Parent with :? InvocationExpressionSyntax as call -> obj.ReferenceEquals (call.Expression, n) | _ -> false))
+        | _ -> false
+    let declares (i: IdentifierNameSyntax) =
+        match i.Parent with
+        | :? ForStatementSyntax as f -> obj.ReferenceEquals (f.ControlVariable, i) && not (declared.Contains (lower i.Identifier.ValueText))
+        | :? ForEachStatementSyntax as f -> obj.ReferenceEquals (f.ControlVariable, i) && not (declared.Contains (lower i.Identifier.ValueText))
+        | :? CatchStatementSyntax as c -> obj.ReferenceEquals (c.IdentifierName, i) && not (isNull c.AsClause)
+        | _ -> false
+    let label (kind: string) = "vb:" + kind
+    let leaf (t: SyntaxToken) flags =
+        let node = b.Add (t.SpanStart, t.Span.Length)
+        b.Finish (node, Terms.label (Terms.localText (lower t.ValueText)), 0, TermFlags.Local ||| flags)
+    // in the statement being built: bare throws with no catch of their own,
+    // and members of a With's target, as .Name, with no With of their own
+    let mutable rethrows = 0
+    let mutable targets = 0
+    // returns whether the subtree holds a jump, lambdas aside
+    let rec build (at: SyntaxNode) (n: SyntaxNode) : bool =
+        LargeStack.guard ()
+        let hole = if valuePosition refs isLocal at then TermFlags.Hole else TermFlags.None
+        match n with
+        | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
+        | :? CallStatementSyntax as c ->
+            let node = b.Add (at.SpanStart, at.Span.Length)
+            let before = targets
+            build c.Invocation c.Invocation |> ignore
+            let root = if targets > before then TermFlags.None else TermFlags.Root
+            b.Finish (node, Terms.label (label (string SyntaxKind.ExpressionStatement)), 1, root ||| TermFlags.Wrapper)
+            false
+        | :? MemberAccessExpressionSyntax as m when (m.Expression :? MeExpressionSyntax) && (m.Name :? IdentifierNameSyntax) ->
+            let node = b.Add (at.SpanStart, at.Span.Length)
+            b.Finish (node, Terms.label (Terms.labelOf (label (string SyntaxKind.IdentifierName)) (lower m.Name.Identifier.ValueText)), 0, hole)
+            false
+        | :? IdentifierNameSyntax as i when isLocal n ->
+            leaf i.Identifier (if declares i then TermFlags.Binder else hole)
+            false
+        | :? ModifiedIdentifierSyntax as m when isNull m.ArrayBounds && m.ArrayRankSpecifiers.Count = 0 && not (m.Nullable.IsKind SyntaxKind.QuestionToken) ->
+            leaf m.Identifier TermFlags.Binder
+            false
+        | _ ->
+            let node = b.Add (at.SpanStart, at.Span.Length)
+            let throwsBefore, targetsBefore = rethrows, targets
+            // the part of a With or ?. the rest reads its target from
+            let target: SyntaxNode =
+                match n with
+                | :? WithBlockSyntax as w -> w.WithStatement
+                | :? ConditionalAccessExpressionSyntax as c -> c.Expression
+                | _ -> null
+            match n with
+            | :? MemberAccessExpressionSyntax as m when isNull m.Expression -> targets <- targets + 1
+            | :? XmlMemberAccessExpressionSyntax as m when isNull m.Base -> targets <- targets + 1
+            | :? ConditionalAccessExpressionSyntax as c when isNull c.Expression -> targets <- targets + 1
+            | :? ThrowStatementSyntax as t when isNull t.Expression -> rethrows <- rethrows + 1
+            | _ -> ()
+            let mutable targetsLeft = targets
+            let words = System.Text.StringBuilder (label (string (n.Kind ())))
+            let mutable count = 0
+            let mutable jump = isJump n
+            let mutable statements: StatementSyntax list = []
+            let close () =
+                if not statements.IsEmpty then
+                    jump <- block (List.rev statements) || jump
+                    count <- count + 1
+                    statements <- []
+            for c in n.ChildNodesAndTokens () do
+                if c.IsNode then
+                    match c.AsNode () with
+                    | :? ExecutableStatementSyntax as s -> statements <- s :: statements
+                    | :? EmptyStatementSyntax
+                    | :? EndBlockStatementSyntax -> ()
+                    | child ->
+                        close ()
+                        let j = build child child
+                        count <- count + 1
+                        jump <- jump || (j && not (child :? LambdaExpressionSyntax))
+                        if obj.ReferenceEquals (child, target) then targetsLeft <- targets
+                else
+                    let t = c.AsToken ()
+                    match n with
+                    | :? ModifiedIdentifierSyntax when t.IsKind SyntaxKind.IdentifierToken ->
+                        leaf t TermFlags.Binder
+                        count <- count + 1
+                    | _ -> word t |> Option.iter (fun w -> words.Append(' ').Append w |> ignore)
+            close ()
+            match n with
+            | :? WithBlockSyntax
+            | :? ConditionalAccessExpressionSyntax -> targets <- targetsLeft
+            | :? ObjectMemberInitializerSyntax -> targets <- targetsBefore
+            | :? CatchBlockSyntax -> rethrows <- throwsBefore
+            | _ -> ()
+            let movable = not jump && rethrows = throwsBefore && targets = targetsBefore
+            // what reads a With's target can't be passed to a method holding the With
+            let hole = if targets = targetsBefore then hole else TermFlags.None
+            let kind =
+                match n with
+                | :? LocalDeclarationStatementSyntax as d ->
+                    if movable && not (isConstant d) then TermFlags.Declares else TermFlags.None
+                | :? ExecutableStatementSyntax -> if movable then TermFlags.Root else TermFlags.None
+                | _ -> if hole <> TermFlags.None then TermFlags.Root else TermFlags.None
+            b.Finish (node, Terms.label (string words), count, hole ||| kind ||| (if isWrapper n then TermFlags.Wrapper else TermFlags.None))
+            match n with
+            | :? LocalDeclarationStatementSyntax as d when kind <> TermFlags.None ->
+                let left =
+                    d.Declarators
+                    |> Seq.collect _.Names
+                    |> Seq.map (fun m -> Terms.label (Terms.localText (lower m.Identifier.ValueText)))
+                    |> Set.ofSeq
+                for struct (i, local, _, binder) in b.Locals node do
+                    if binder && left.Contains local then b.Mark (i, TermFlags.Outlives)
+            | _ -> ()
+            jump
+    and block (statements: StatementSyntax seq) =
+        let node = b.Add (0, 0)
+        let mutable count = 0
+        let mutable jump = false
+        let mutable first, past = 0, 0
+        for s in statements do
+            if not (s :? EmptyStatementSyntax) then
+                if count = 0 then first <- s.SpanStart
+                past <- s.Span.End
+                jump <- build s s || jump
+                count <- count + 1
+        b.Span (node, first, past - first)
+        b.Finish (node, Terms.label (label (string Terms.MadeUp.Block)), count, TermFlags.Sequence)
+        jump
+    let top = b.Add (0, 0)
+    let bodies = bodies n
+    for statements in bodies do block statements |> ignore
+    b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
+    b.Term
+
+let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -348,13 +651,14 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
             ps @ (m.Statements |> Seq.collect tokensOf |> List.ofSeq)
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
-    let tokensOfKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
+      EndColumn = endColumn n
       Helpers = []
       Params = paramCount n
       Private = isPrivate n
@@ -367,7 +671,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Lloc = lloc n
       Tokens = normalize (locals n) code
       BodyTokens = bodyTokens structure (locals n) (bodyCode n)
-      Term = None
+      Term = Some (termOf refs (locals n) n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
@@ -493,9 +797,7 @@ let private codeLine =
     )
 
 /// VB keywords are capitalized, so no plain lower-case word is one.
-let private looksLikeCode (text: string) =
-    let t = text.Trim ()
-    codeLine.IsMatch t && not (Lint.readsAsProse Set.empty t)
+let private looksLikeCode = Lint.looksLikeCode codeLine Set.empty
 
 /// The ' and REM comments alone on their lines (line, column, text after the delimiter).
 let private lineComments (root: SyntaxNode) =
@@ -510,7 +812,7 @@ let private lineComments (root: SyntaxNode) =
         if System.String.IsNullOrWhiteSpace before then Some (p.Line + 1, p.Character + 1, body (t.ToString ())) else None)
 
 let private lints path (root: SyntaxNode) =
-    let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+    let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.filter (isNull >> not) |> Option.map (fun c -> c, logicalCount c) with
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startLine c) (startColumn c) count
@@ -565,10 +867,6 @@ let private lints path (root: SyntaxNode) =
 let private commentKinds =
     set [ SyntaxKind.CommentTrivia; SyntaxKind.DocumentationCommentTrivia; SyntaxKind.DisabledTextTrivia ]
 
-let private spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
-    let s = tree.GetLineSpan span
-    [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
-
 /// The file at path; marks are the attributes that make a method a test.
 let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
     let tree = VisualBasicSyntaxTree.ParseText (source, parseOptions, path)
@@ -606,7 +904,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks (byRefs nodes))
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

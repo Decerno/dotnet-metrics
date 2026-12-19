@@ -179,6 +179,12 @@ let duplicatesIntro (limits: Limits) inTests =
     let maxDText = maxD.ToString CultureInfo.InvariantCulture
     "Pairs of definitions that are near-copies: once locals are renamed and strings blanked, compressing the two together takes little more than compressing either alone. "
     + $"The distance is their normalized compression distance, 0 for the same code; pairs at or under {maxDText} are listed, closest first. "
+    + (match d "min-token-overlap", d "min-ordered-overlap" with
+       | 0.0, _ -> ""
+       | overlap, 0.0 -> $"Pairs sharing {fmt (overlap * 100.0)}%% of the longer one's tokens, in any order, are compared too. "
+       | overlap, ordered ->
+           $"Pairs sharing {fmt (overlap * 100.0)}%% of the longer one's tokens, in any order, are compared too, "
+           + $"and listed whatever their distance when {fmt (ordered * 100.0)}%% of them are in the same order; the Ordered column gives that share. ")
     + "Extract what they share, or keep one. " + copiesScope inTests $"{fmt minT} tokens ({fmt minF} in F#)"
 
 let place (p: Place) = $"{code p.Name} ({p.Path}:{p.Line}-{p.EndLine})"
@@ -188,18 +194,27 @@ let isTestPlace (r: AnalysisResult) =
     let tests =
         set [ for f in r.Files do
                   for fn in f.Functions do
-                      if fn.Kind = "test" then yield f.Path, fn.Line, fn.Name ]
-    fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Name)
+                      if fn.Kind = "test" then yield f.Path, fn.Line, fn.Column ]
+    fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Column)
 
 let private markedPlace isTest (p: Place) = place p + (if isTest p then testMark else "")
 
+/// The share of tokens an ordered check found in order, or nothing.
+let orderedScore (d: Duplicate) =
+    d.OrderedOverlap |> Option.map (fun x -> fmt (100.0 * x) + "%") |> Option.defaultValue ""
+
+/// Whether near-duplicates show the Ordered column.
+let ordered (limits: Limits) = Thresholds.get limits "duplicates" "min-ordered-overlap" > 0.0
+
 let renderDuplicates (r: AnalysisResult) top =
+    let ordered = ordered r.Thresholds
     "## Near-duplicates\n\n" + duplicatesIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if r.Duplicates.IsEmpty then "_none_\n"
        else
-           "| Distance | Definition | Near-copy |\n|---|---|---|\n"
+           (if ordered then "| Distance | Ordered | Definition | Near-copy |\n|---|---|---|---|\n" else "| Distance | Definition | Near-copy |\n|---|---|---|\n")
            + (let place = markedPlace (isTestPlace r)
-              r.Duplicates |> List.truncate top |> List.map (fun d -> $"| {fixed2 d.Distance} | {cell (place d.A)} | {cell (place d.B)} |\n") |> lines)
+              let score d = if ordered then $" {orderedScore d} |" else ""
+              r.Duplicates |> List.truncate top |> List.map (fun d -> $"| {fixed2 d.Distance} |{score d} {cell (place d.A)} | {cell (place d.B)} |\n") |> lines)
            + if r.Duplicates.Length > top then $"\n{r.Duplicates.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
@@ -213,6 +228,13 @@ let abstractionsIntro (limits: Limits) inTests =
     + (if inTests then "Test code included, marked (test); " else "Tests aside; ")
     + $"patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters, used at least {fmt minUses} times."
 
+let sharedRunsIntro (limits: Limits) =
+    let a = Thresholds.get limits "abstractions"
+    let minSize, maxArity = a "min-size", a "max-arity"
+    "Consecutive statements from clones, near-duplicates and repeated bodies that could form a shared method. Patterns and savings use the same scoring as abstraction opportunities. "
+    + "A run takes in a declaration only when no code after it uses the local. "
+    + $"Runs of at least two statements and {fmt minSize} nodes with at most {fmt maxArity} parameters."
+
 let sitesShown = 3
 
 /// The first definitions an abstraction is used in, then how many more.
@@ -220,9 +242,8 @@ let sitesText isTest (sites: Place list) =
     let shown = sites |> List.truncate sitesShown |> List.map (fun p -> $"{p.Name} ({p.Path}:{p.Line})" + if isTest p then testMark else "")
     String.concat ", " shown + if sites.Length > sitesShown then $" and {sites.Length - sitesShown} more" else ""
 
-let renderAbstractions (r: AnalysisResult) top =
-    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (match r.Abstractions with
+let private patternTable (r: AnalysisResult) top (found: Abstraction list option) =
+    (match found with
        | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
        | Some [] -> "_none_\n"
        | Some found ->
@@ -233,6 +254,32 @@ let renderAbstractions (r: AnalysisResult) top =
               |> List.map (fun a -> $"| {a.Saving} | {a.Uses} | {a.Arity} | {cell (code a.Pattern)} | {cell (sitesText isTest a.Sites)} |\n")
               |> lines)
            + if found.Length > top then $"\n{found.Length - top} more in the JSON output.\n" else "")
+    + "\n"
+
+let renderAbstractions (r: AnalysisResult) top =
+    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n" + patternTable r top r.Abstractions
+
+let renderSharedRuns (r: AnalysisResult) top =
+    "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable r top r.SharedRuns
+
+let repeatedIntro (limits: Limits) inTests =
+    let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"
+    "Definitions whose whole bodies are the same once locals are renamed and strings blanked, however short or common the body; "
+    + "two methods returning different strings can match. Most tokens repeated first. "
+    + "Keep one and call it from the others. "
+    + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
+       elif inTests then "Test code included, marked (test)."
+       else "Tests aside.")
+
+let renderRepeatedBodies (r: AnalysisResult) top =
+    let sites = sitesText (isTestPlace r)
+    "## Repeated bodies\n\n" + repeatedIntro r.Thresholds r.IncludeTests + "\n\n"
+    + (if r.RepeatedBodies.IsEmpty then "_none_\n"
+       else
+           "| Tokens | Copies | Definitions |\n|---|---|---|\n"
+           + (r.RepeatedBodies |> List.truncate top |> List.map (fun g ->
+                $"| {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
+           + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
 let private windows n = plural n "window"
@@ -418,8 +465,10 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Average redundancy per file", fmtOpt s.AvgRedundancy
       "Near-duplicate pairs", string s.Duplicates
       "Abstraction opportunities", s.Abstractions |> Option.map string |> Option.defaultValue "skipped"
+      "Shared statement runs", s.SharedRuns |> Option.map string |> Option.defaultValue "skipped"
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
+      "Repeated body groups", string s.RepeatedBodies
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
       "Lint findings", string s.Lints ]
@@ -491,7 +540,9 @@ let render (r: AnalysisResult) top =
     + renderUnusualFiles r
     + renderDuplicates r top
     + renderClones r top
+    + renderRepeatedBodies r top
     + renderAbstractions r top
+    + renderSharedRuns r top
     + renderTests r top
     + renderCleanup r.Cleanup
     + renderLints r.Lints

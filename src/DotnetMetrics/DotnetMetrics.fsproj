@@ -31,9 +31,17 @@
     <Compile Include="Deflate.fs" />
     <Compile Include="Fnv.fs" />
     <Compile Include="MinHash.fs" />
+    <Compile Include="TokenIndex.fs" />
     <Compile Include="Compression.fs" />
+    <Compile Include="TermGraph.fs" />
+    <Compile Include="AntiUnification.fs" />
+    <Compile Include="StatementRuns.fs" />
+    <Compile Include="PatternUses.fs" />
+    <Compile Include="Grammar.fs" />
+    <Compile Include="PatternText.fs" />
     <Compile Include="Abstractions.fs" />
     <Compile Include="Clones.fs" />
+    <Compile Include="RepeatedBodies.fs" />
     <Compile Include="TestSimilarity.fs" />
     <Compile Include="Paths.fs" />
     <Compile Include="TestProjects.fs" />
@@ -43,6 +51,7 @@
     <Compile Include="Baseline.fs" />
     <Compile Include="Lint.fs" />
     <Compile Include="Syntax.fs" />
+    <Compile Include="Roslyn.fs" />
     <Compile Include="RoslynTests.fs" />
     <Compile Include="CSharp.fs" />
     <Compile Include="VisualBasic.fs" />

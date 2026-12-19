@@ -9,7 +9,7 @@ let private files = [ "src/A.cs", "class A { int M(int x) { return x + 1; } }\n"
 
 let private analyzed abstractions = Core.analyzeFiles files { Core.defaultOptions with Abstractions = abstractions }
 
-let private site name line = { Path = "src/A.cs"; Name = name; Line = line; EndLine = line + 2 }
+let private site name line = { Path = "src/A.cs"; Name = name; Line = line; Column = 1; EndLine = line + 2; EndColumn = 2 }
 
 let private found =
     { Pattern = "Guard(?a, nameof(?a))"
@@ -33,6 +33,10 @@ let private search (limits: Limits) files =
 
 let private patterns limits files = search limits files |> List.map _.Pattern
 
+let private sharedRuns files = (Core.analyzeFiles files Core.defaultOptions).SharedRuns |> Option.defaultValue []
+
+let private runPatterns files = sharedRuns files |> List.map _.Pattern
+
 /// The one opportunity found; any other count fails the test.
 let private one (found: Abstraction list) =
     match found with
@@ -43,10 +47,44 @@ let private one (found: Abstraction list) =
 let private inCs methods = [ "src/A.cs", cs "A" methods ]
 
 /// An F# file of module A's definitions.
+/// Limits under which any two definitions pair, and any pattern counts.
+let private anyCopy =
+    Map [ "abstractions", Map [ "min-size", 1.0 ]
+          "duplicates", Map [ "min-tokens-fsharp", 1.0; "max-distance", 1.0 ] ]
+
 let private inFs definitions = [ "src/A.fs", "module A\n\n" + String.concat "" definitions ]
+
+/// A VB file of class A's methods, each a Sub with the given parameters and lines.
+let private inVb (methods: (string * string * string list) list) =
+    let ms = methods |> List.map (fun (m, ps, body) -> $"    Sub {m}({ps})\n" + String.concat "" [ for l in body -> $"        {l}\n" ] + "    End Sub\n")
+    [ "src/A.vb", "Class A\n" + String.concat "" ms + "End Class\n" ]
+
+/// Two VB methods that share a run, each with its own lines around it.
+let private sharedVbRun after =
+    let run source =
+        [ $"Dim parts = {source}.Split(\",\"c, Options.Trim)"
+          "Dim total = Sum(parts, Culture.Invariant, Mode.Strict)"
+          "Log.Write(\"total\", total, parts.Length, Level.Info)"
+          "Audit.Record(total, Clock.Now, User.Current, Level.Info)" ]
+    inVb [ "One", "text As String, k As Integer", [ "Open(k)" ] @ run "text" @ [ after "k" ]
+           "Two", "order As Order, b As Boolean", [ "If b Then Halt()" ] @ run "order.Lines.First" @ [ after "b"; "Close(b, 3)" ] ]
 
 let private hasPatternStarting (prefix: string) (found: string list) =
     Check.isTrue (found |> List.exists (fun p -> p.StartsWith prefix)) (String.concat "\n" found)
+
+/// Two C# methods of class A that share a run and go on differently after it.
+let private sharedRun after =
+    let run source =
+        $"var parts = {source}.Split(',', Options.Trim);\n        var total = Sum(parts, Culture.Invariant, Mode.Strict);\n        Log.Write(\"total\", total, parts.Length, Level.Info);\n        Audit.Record(total, Clock.Now, User.Current, Level.Info);\n        "
+    inCs [ "One", "string text, int k", "Open(k);\n        " + run "text" + after "k"
+           "Two", "Order order, bool b", "if (b) Stop();\n        " + run "order.Lines.First" + after "b" + "\n        Close(b, 3);" ]
+
+let private startingVar found = found |> List.filter (fun (p: string) -> p.StartsWith "var ")
+
+let private saveAndNotify =
+    [ "Repository.Save"; "Queue.Notify"; "Dispatch.Update" ]
+    |> List.map (fun call -> $"{call}(k, Clock.Now, User.Current, Level.Info);")
+    |> String.concat "\n"
 
 [<Tests>]
 let tests =
@@ -403,5 +441,277 @@ let tests =
                 doc.RootElement.GetProperty("abstractions").ValueKind
             Check.equal (abstractions []) JsonValueKind.Array "on by default"
             Check.equal (abstractions [ "--no-abstractions" ]) JsonValueKind.Null ""
+        }
+        test "a longer match writing to a parameter does not hide a separate movable run" {
+            let writes =
+                [ "Compute"; "Adjust"; "Change"; "Reset" ]
+                |> List.map (fun call -> $"k = {call}(k, Clock.Now, User.Current, Level.Info);")
+                |> String.concat "\n"
+            let method boundary = $"{writes}\n{boundary}(k);\n{saveAndNotify}"
+            let files = inCs [ "One", "int k", method "FirstBoundary"; "Two", "int k", method "SecondBoundary" ]
+            let r = Core.analyzeFiles files Core.defaultOptions
+            Check.isNonEmpty r.Clones "the entire copy is still detected"
+            hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
+        test "a trailing C# block is a separate scope, even after a single statement" {
+            let nested = $"{{ Log.Write(k, Clock.Now, User.Current, Level.Info);\n{{\n{saveAndNotify}\n}}\n}}"
+            let found = runPatterns (inCs [ "One", "int k", "Start(k);\n" + nested; "Two", "int k", "Stop(k);\n" + nested ])
+            hasPatternStarting "Repository.Save" found
+            for p in found do Check.isFalse (p.Contains "Log.Write") p
+        }
+        test "a local function separates runs and its source never leaks into the pattern" {
+            let method name = $"Log.Write(k, Clock.Now, User.Current, Level.Info);\nint {name}() => 123;\n{saveAndNotify}"
+            let found = runPatterns (inCs [ "One", "int k", method "OnlyInOne"; "Two", "int k", method "OnlyInTwo" ])
+            hasPatternStarting "Repository.Save" found
+            for p in found do Check.isFalse (p.Contains "OnlyIn" || p.Contains "Log.Write") p
+        }
+        test "repeated bodies seed runs without clone or near-duplicate matches" {
+            let files = inCs [ for name in [ "One"; "Two"; "Three" ] -> name, "int k", saveAndNotify ]
+            let limits = Map [ "clones", Map [ "min-shared-windows", 1000.0 ]; "duplicates", Map [ "min-tokens", 1000.0 ] ]
+            let options = { Core.defaultOptions with Thresholds = limits }
+            let r = Core.analyzeFiles files options
+            Check.isEmpty r.Clones ""
+            Check.isEmpty r.Duplicates ""
+            Check.equal r.RepeatedBodies.Length 1 ""
+            let run = r.SharedRuns.Value |> List.find (fun a -> a.Pattern.StartsWith "Repository.Save")
+            Check.equal (run.Uses, run.Sites.Length) (3, 3) "one occurrence per site"
+            let off = Core.analyzeFiles files { options with Abstractions = false }
+            Check.equal off.RepeatedBodies r.RepeatedBodies "report repetition independently of extraction"
+        }
+        test "near-duplicates seed runs even when the clone window never matches" {
+            let files = inCs [ "One", "int k", "Open(k);\n" + saveAndNotify; "Two", "int k", "Begin(k);\n" + saveAndNotify ]
+            let options = { Core.defaultOptions with Thresholds = limit "clones" "min-shared-windows" 1000.0 }
+            let r = Core.analyzeFiles files options
+            Check.isEmpty r.Clones ""
+            Check.isEmpty r.RepeatedBodies ""
+            Check.equal r.Duplicates.Length 1 ""
+            hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
+        test "ordered token matches can supply the only shared-run candidate" {
+            let files = inCs [ "One", "int k", "Start(k);\n" + saveAndNotify; "Two", "int k", "Begin(k);\n" + saveAndNotify ]
+            let limits =
+                Map [ "clones", Map [ "min-shared-windows", 1000.0 ]
+                      "duplicates", Map [ "max-distance", 0.0; "min-token-overlap", 0.7; "min-ordered-overlap", 0.8 ] ]
+            let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limits }
+            Check.isEmpty r.Clones ""
+            Check.isEmpty r.RepeatedBodies ""
+            Check.isTrue r.Duplicates.Head.OrderedOverlap.IsSome "ordered verification admitted this pair"
+            hasPatternStarting "Repository.Save" (r.SharedRuns.Value |> List.map _.Pattern)
+        }
+        test "same-line overloads are partners and can seed a shared run independently" {
+            let body = saveAndNotify.Replace ("\n", " ")
+            let files = [ "A.cs", $"class A {{ void Save(int k) {{ {body} }} void Save(long k) {{ {body} }} }}" ]
+            let r = Core.analyzeFiles files Core.defaultOptions
+            Check.equal r.Clones.Length 2 "disjoint same-line definitions"
+            Check.equal r.Duplicates.Length 1 "no false containment"
+            let limits = Map [ "clones", Map [ "min-shared-windows", 1000.0 ]; "duplicates", Map [ "min-tokens", 1000.0 ] ]
+            let onlyRepeated = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limits }
+            let run = onlyRepeated.SharedRuns.Value |> List.find (fun a -> a.Pattern.StartsWith "Repository.Save")
+            Check.equal (run.Uses, run.Sites |> List.distinct |> List.length) (2, 2) "both overloads reach the statement search"
+        }
+        test "short disposal idioms surface at the defaults" {
+            let files =
+                [ for i in 1 .. 5 ->
+                      $"C{i}.cs", cs $"C{i}" [ "Dispose", "", "Dispose(true);\n        GC.SuppressFinalize(this);" ] ]
+            let r = Core.analyzeFiles files Core.defaultOptions
+            Check.isEmpty r.Clones "shorter than a clone window"
+            Check.isEmpty r.Duplicates "below the near-duplicate threshold"
+            let run = one r.SharedRuns.Value
+            Check.equal (run.Pattern, run.Uses) ("Dispose(true); GC.SuppressFinalize(this);", 5) ""
+        }
+        test "a run clone partners share takes the declarations only it uses" {
+            let a = sharedRuns (sharedRun (fun x -> $"Done({x});")) |> List.find (fun a -> a.Pattern.StartsWith "var ")
+            Check.equal
+                a.Pattern
+                "var ?a = ?b.Split(',', Options.Trim); var ?c = Sum(?a, Culture.Invariant, Mode.Strict); Log.Write(\"total\", ?c, ?a.Length, Level.Info); Audit.Record(?c, Clock.Now, User.Current, Level.Info); Done(?d);"
+                ""
+            Check.equal (a.Uses, a.Arity) (2, 2) "the declared locals are no parameters"
+        }
+        test "a run leaves out a declaration code after it uses" {
+            let found = runPatterns (sharedRun (fun x -> if x = "k" then "Done(parts);" else "Stop(b, parts);"))
+            Check.isEmpty (found |> List.filter (fun p -> p.Contains ".Split" && p.Contains "Log")) (String.concat "\n" found)
+            hasPatternStarting "var ?a = Sum(?b, " found
+        }
+        test "a run leaves out a declaration a local function captures" {
+            let found = runPatterns (sharedRun (fun x -> $"Done({x}, F());\n        int F() {{ return parts.Length; }}"))
+            Check.isEmpty (found |> List.filter (fun p -> p.Contains ".Split" && p.Contains "Log")) (String.concat "\n" found)
+            hasPatternStarting "var ?a = Sum(?b, " found
+        }
+        test "a run leaves out constants and using declarations" {
+            for keyword in [ "const"; "using" ] do
+                let files = sharedRun (fun x -> $"Done({x});") |> List.map (fun (p, text: string) -> p, text.Replace ("var total", keyword + " var total"))
+                let found = runPatterns files
+                Check.isEmpty (startingVar found) (String.concat "\n" found)
+        }
+        test "a run keeps nested blocks that declare the same name" {
+            let nested = "if (Ready.Now) { var part = Load(Level.Info, Mode.Strict); Keep(part, Clock.Now); }"
+            let run = nested + "\n        " + nested.Replace ("Load", "Fetch")
+            let files = inCs [ "One", "int k", $"Open(k);\n        {run}\n        Done(k);"; "Two", "bool b", $"if (b) Stop();\n        {run}\n        Close(b, 3);" ]
+            let found = runPatterns files
+            Check.isTrue (found |> List.exists (fun p -> p.Contains "Load" && p.Contains "Fetch")) (String.concat "\n" found)
+        }
+        test "a run goes past the clone's lines to a statement that differs at its end" {
+            let definition name ps before source after =
+                $"let {name} {ps} =\n    {before}\n    let parts = split ',' Options.Trim {source}\n    let total = sum parts Culture.Invariant Mode.Strict\n    log \"total\" total parts Level.Info\n    audit total Clock.Now User.Current Level.Info\n    {after}\n\n"
+            hasPatternStarting
+                "let ?a = split ',' Options.Trim (?b) let ?c = sum ?a"
+                (runPatterns (inFs [ definition "one" "text k" "start k" "text" "finish k"; definition "two" "order b" "stop b 3" "(first order)" "finish b 4" ]))
+        }
+        test "a run takes a statement that differs on a line of its own" {
+            let method call arg before =
+                before + $"\n        Log.Write(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        Send(\n            Mode.Strict,\n            {arg},\n            Level.Info);\n        Audit.Record(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        {call}"
+            let found = runPatterns (inCs [ "One", "int k", method "Done(k);" "k" "Open(k);"; "Two", "Order o, bool b", method "Close(b, 3);" "o.Lines.First.Total" "if (b) Stop();" ])
+            Check.isTrue (found |> List.exists (fun p -> p.Contains "Log.Write" && p.Contains "Send(Mode.Strict, ?a, Level.Info)" && p.Contains "Audit.Record")) (String.concat "\n" found)
+        }
+        test "a run stays within the clone's lines when going past them takes too many parameters" {
+            let method extra before after =
+                before + $"\n        Log.Write(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        Audit.Record(\"total\", Level.Info, Clock.Now, User.Current, Mode.Strict, Culture.Invariant);\n        Send({extra});\n        {after}"
+            let found = runPatterns (inCs [ "One", "int k", method "1, 2, 3, 4, 5" "Open(k);" "Done(k);"; "Two", "bool b", method "6, 7, 8, 9, 0" "if (b) Stop();" "Close(b, 3);" ])
+            Check.isTrue (found |> List.exists (fun p -> p.StartsWith "Log.Write" && p.EndsWith "Culture.Invariant);")) (String.concat "\n" found)
+        }
+        test "a run leaves out a bare throw, which only its catch can hold" {
+            let caught after =
+                $"try {{ Open(Ready.Now); }} catch (Failure) {{\n        Log.Write(\"failed\", Level.Error, Clock.Now);\n        Audit.Record(User.Current, Clock.Now, Level.Error, Mode.Strict);\n        throw;\n        }}\n        {after}"
+            let found = runPatterns (inCs [ "One", "int k", "Open(k);\n        " + caught "Done(k);"; "Two", "bool b", "if (b) Stop();\n        " + caught "Close(b, 3);" ])
+            Check.isTrue (found |> List.exists (fun p -> p.EndsWith "Mode.Strict);")) (String.concat "\n" found)
+            Check.isEmpty (found |> List.filter (fun p -> p.EndsWith "throw;")) (String.concat "\n" found)
+        }
+        test "an F# list's elements are no run" {
+            let definition name ps before =
+                $"let {name} {ps} =\n    {before}\n    [ row 1 Level.Info Clock.Now Mode.Strict\n      row 2 Level.Error Clock.Now Mode.Strict\n      row 3 Level.Debug Clock.Now Mode.Strict ]\n\n"
+            Check.equal (runPatterns (inFs [ definition "one" "k" "start k"; definition "two" "b" "stop b 3 4" ])) [] ""
+        }
+        test "a run stops at a statement writing to a local from outside it" {
+            let files = sharedRun (fun x -> $"Done({x});") |> List.map (fun (p, text: string) -> p, text.Replace("Log.Write(\"total\"", "x = Log.Write(\"total\"").Replace("text, int k", "text, int k, int x").Replace ("bool b)", "bool b, int x)"))
+            let found = runPatterns files
+            Check.isEmpty (startingVar found) (String.concat "\n" found)
+            hasPatternStarting "Audit.Record(?a, Clock.Now, User.Current, Level.Info); Done(?b);" found
+        }
+        test "an F# run doesn't take a lambda's parameter for the local it writes to" {
+            let definition name declaration param =
+                $"let {name} () =\n    {declaration}\n    Log.Write x\n    consume (fun {param} -> {param} + 1)\n    x <- x + 1\n    Audit.Record x\n\n"
+            for param in [ "x"; "y" ] do
+                let files = inFs [ definition "f1" "let mutable x = 0" param; definition "f2" "let mutable x, z = 0, 1" param ]
+                let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = anyCopy }
+                for a in r.SharedRuns.Value do Check.isFalse (a.Pattern.Contains "<-") $"{param}: {a.Pattern}"
+        }
+        test "F# code holding a local helper is no pattern, and no run crosses the helper" {
+            let definition name helper = $"let {name} (a: int) =\n    Log.Write a\n    let helper y = {helper}\n    Audit.Record a\n    Notify.Send a\n\n"
+            let r = Core.analyzeFiles (inFs [ definition "g1" "y * 2"; definition "g2" "y + 100" ]) { Core.defaultOptions with Thresholds = anyCopy }
+            for a in r.Abstractions.Value @ r.SharedRuns.Value do Check.isFalse (a.Pattern.Contains "helper") a.Pattern
+        }
+        test "an F# run takes the lets only it uses" {
+            let definition name ps source before after =
+                $"let {name} {ps} =\n    {before}\n    let parts = split {source} ',' Options.Trim\n    let total = sum parts Culture.Invariant Mode.Strict\n    log \"total\" total parts Level.Info\n    audit total Clock.Now User.Current Level.Info\n    {after}\n\n"
+            let files after = inFs [ definition "one" "text k" "text" "start k" (after "k"); definition "two" "order b" "(first order)" "stop b 3" (after "b 4") ]
+            hasPatternStarting "let ?a = split (?b) ',' Options.Trim let ?c = sum ?a" (runPatterns (files (fun x -> $"finish {x}")))
+            let used = runPatterns (files (fun x -> if x = "k" then "finish parts k" else "stop b parts 4"))
+            Check.isEmpty (used |> List.filter (fun p -> p.StartsWith "let ?a = split")) (String.concat "\n" used)
+        }
+        test "VB: a shape shared across methods is found, names in any case, its locals as parameters" {
+            let files =
+                inVb [ "One", "m As Order, k As Integer", [ "m.Status = Compute(m.Lines(k), Ready.Now) + Format(\"system\", k)" ]
+                       "Two", "c As Customer, j As Integer", [ "C.status = compute(c.Lines(J), Me.Ready.Now) + Format(\"system\", (j))" ]
+                       "Three", "inv As Invoice, q As Integer", [ "inv.Status = Compute(inv.Lines(q), READY.Now) + Format(\"system\", q)" ] ]
+            let a = one (search Map.empty files)
+            Check.equal (a.Pattern, a.Uses, a.Arity) ("?a.Status = Compute(?a.Lines(?b), Ready.Now) + Format(\"system\", ?b)", 3, 2) ""
+        }
+        test "VB: a pattern reads on one line, its comments dropped and its statements parted" {
+            let files =
+                inVb [ for i, v in [ 1, "x"; 2, "y"; 3, "z" ] ->
+                           $"M{i}", "",
+                           [ $"For Each {v} In Store.Default.Orders ' the \"open\" ones"
+                             $"    {v}.Save(\"C:\\\", _"
+                             $"        {v}.Id + {i}) ' don't wait"
+                             "    REM then say so"
+                             $"    Log.Write({v}.Id, Level.Info)"
+                             "Next" ] ]
+            let a = one (search Map.empty files)
+            Check.equal a.Pattern "For Each ?a In Store.Default.Orders ?a.Save(\"C:\\\", ?a.Id + ?b) : Log.Write(?a.Id, Level.Info) Next" ""
+            Check.equal a.Arity 1 "the loop's variable is its own"
+        }
+        test "VB: a member initialized on a line of its own keeps its space" {
+            let files = inVb [ for i in 1 .. 3 -> $"M{i}", "", [ "Show(New Border With {"; "    .Name = \"Back\","; $"    .Width = Scale({i}, Level.Info)}})" ] ]
+            Check.equal (one (search Map.empty files)).Pattern "Show(New Border With { .Name = \"Back\", .Width = Scale(?a, Level.Info)})" ""
+        }
+        test "VB: an array or list in a variable can be passed, a method can't" {
+            let files =
+                inVb [ for i in 1 .. 3 -> $"M{i}", $"a{i}() As Integer, k As Integer", [ $"Use(a{i}(k) * Rates.Current + Compute(k, Ready.Now), Level.Info)" ] ]
+            Check.equal (one (search Map.empty files)).Pattern "Use(?a(?b) * Rates.Current + Compute(?b, Ready.Now), Level.Info)" ""
+            let called = inVb [ for i in 1 .. 3 -> $"M{i}", "k As Integer", [ $"Use(Method{i}(k) * Rates.Current + Compute(k, Ready.Now), Level.Info)" ] ]
+            for p in patterns Map.empty called do
+                Check.isFalse (p.Contains "Use(?a(") p
+        }
+        test "VB: what a call writes to is no parameter" {
+            let call name = [ for i in 1 .. 3 -> $"M{i}", "", [ "Dim n = 0"; $"If {name}(Settings.Default.Read(Section.Main, Kind.Port, {i}), n) Then Fail(Level.Error)"; "Use(n)" ] ]
+            let whole name extra =
+                patterns Map.empty (inVb (call name @ extra)) |> List.filter (fun p -> p.StartsWith "If ")
+            Check.isNonEmpty (whole "Check" []) "ByVal, as far as the file says"
+            Check.isEmpty (whole "Integer.TryParse" []) "a Try method's last argument"
+            Check.isEmpty (whole "Check" [ "Check", "s As String, ByRef result As Integer", [ "result = 1" ] ]) "ByRef in the file"
+        }
+        test "VB: a member of a With's target stays in the With" {
+            let files =
+                inVb [ for i in 1 .. 3 ->
+                           $"M{i}", "o As Order",
+                           [ "With o"
+                             $"    .Total = Compute(.Lines, Rates.Current, Rounding.Bankers) + .Part{i}"
+                             "    .Saved = Store.Default.Write(.Total, Clock.Now, Level.Info)"
+                             "End With" ] ]
+            for p in patterns Map.empty files do
+                Check.isTrue (p.StartsWith "With " || not (p.Contains " ." || p.StartsWith "." || p.Contains "(.")) p
+            let same = files |> List.map (fun (path, text) -> path, text.Replace("Part2", "Part1").Replace ("Part3", "Part1"))
+            let a = one (search Map.empty same)
+            Check.isTrue (a.Pattern.StartsWith "With ?a .Total = Compute(.Lines, " && a.Pattern.Contains " : .Saved = ") a.Pattern
+        }
+        test "VB: a function's result is not assigned outside it" {
+            let source =
+                "Class A\n"
+                + String.concat "" [ for i in 1 .. 3 -> $"    Function F(k As Integer) As Integer\n        F = Compute(Store.Lines(k), Ready.Now) + Format(\"system\", {i})\n        Log(k)\n    End Function\n" ]
+                + "End Class\n"
+            let found = patterns Map.empty [ "src/A.vb", source ]
+            Check.isNonEmpty found ""
+            for p in found do
+                Check.isFalse (p.Contains "F =" || p.StartsWith "?a =") p
+        }
+        test "VB: a run takes the declarations only it uses" {
+            let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
+            Check.equal
+                a.Pattern
+                "Dim ?a = ?b.Split(\",\"c, Options.Trim) : Dim ?c = Sum(?a, Culture.Invariant, Mode.Strict) : Log.Write(\"total\", ?c, ?a.Length, Level.Info) : Audit.Record(?c, Clock.Now, User.Current, Level.Info) : Done(?d)"
+                ""
+            Check.equal (a.Uses, a.Arity) (2, 2) "the declared locals are no parameters"
+            let used = runPatterns (sharedVbRun (fun x -> if x = "k" then "Done(PARTS)" else "Finish(b, parts)"))
+            Check.isEmpty (used |> List.filter (fun p -> p.Contains ".Split" && p.Contains "Log")) (String.concat "\n" used)
+            hasPatternStarting "Dim ?a = Sum(?b, " used
+        }
+        test "VB: a run leaves out Const and Static locals, and stops at a jump" {
+            let replaced (was: string) (now: string) = sharedVbRun (fun x -> $"Done({x})") |> List.map (fun (p, text: string) -> p, text.Replace (was, now))
+            for keyword in [ "Const"; "Static" ] do
+                let found = runPatterns (replaced "Dim total" (keyword + " total"))
+                Check.isEmpty (found |> List.filter (fun p -> p.Contains " total" || p.StartsWith "Dim ")) (String.concat "\n" found)
+            let found = runPatterns (replaced "Done(" "If Ready.Now Then Exit Sub\n        Done(")
+            Check.isNonEmpty found ""
+            for p in found do
+                Check.isFalse (p.Contains "Exit") p
+        }
+        test "VB and C# code make no pattern together" {
+            let call = "Log.Write(Format(Kind.Info, Clock.Now), Level.High, Target.Console)"
+            let found = patterns Map.empty (inVb [ "One", "", [ call ] ] @ inCs [ "Two", "", call + ";" ])
+            Check.isEmpty found ""
+        }
+        test "runs have a list of their own, in every format" {
+            let files = sharedRun (fun x -> $"Done({x});")
+            let r = Core.analyzeFiles files Core.defaultOptions
+            let run = one r.SharedRuns.Value
+            Check.isFalse (r.Abstractions.Value |> List.exists (fun a -> a.Pattern = run.Pattern)) "not among the abstractions"
+            use doc = json r
+            Check.equal (doc.RootElement.GetProperty("shared_runs").[0].GetProperty("pattern").GetString ()) run.Pattern ""
+            Check.equal (doc.RootElement.GetProperty("summary").GetProperty("shared_runs").GetInt32 ()) 1 ""
+            Check.stringContains (Report.render r 25) "## Shared statement runs\n\n" "Markdown"
+            Check.stringContains (Html.render r 25) "<section id=\"shared-runs\">" "HTML"
+            let off = Core.analyzeFiles files { Core.defaultOptions with Abstractions = false }
+            Check.isTrue off.SharedRuns.IsNone "skipped with the abstractions"
+            Check.stringContains (Report.renderSharedRuns off 25) "Not looked for (`--no-abstractions`)." ""
         }
     ]

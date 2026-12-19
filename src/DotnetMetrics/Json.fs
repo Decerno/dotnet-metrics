@@ -7,7 +7,7 @@ open System
 open System.IO
 open System.Text.Json
 
-let schemaVersion = 2
+let schemaVersion = 4
 
 /// A JSON value whose objects and arrays are written as they are walked, so
 /// a large report is never held whole.
@@ -75,8 +75,10 @@ let private summary (r: AnalysisResult) =
           "redundancy_avg", optNum s.AvgRedundancy
           "duplicates", int' s.Duplicates
           "abstractions", optInt s.Abstractions
+          "shared_runs", optInt s.SharedRuns
           "clones", int' s.Clones
           "clone_families", int' s.CloneFamilies
+          "repeated_bodies", int' s.RepeatedBodies
           "tests", int' s.Tests
           "test_files", int' s.TestFiles
           "similar_tests", int' s.SimilarTests
@@ -114,6 +116,14 @@ let private lineRanges (ranges: LineRange list) =
 /// A definition copy detection found, with whether it is test code.
 let private copySpan isTest (p: Place) =
     obj (spanFields p @ [ "test", bool' (isTest p) ])
+
+let private abstractions isTest (found: Abstraction list option) =
+    match found with
+    | None -> Null
+    | Some found ->
+        arr (found |> Seq.map (fun a ->
+            obj [ "pattern", str a.Pattern; "size", int' a.Size; "arity", int' a.Arity; "uses", int' a.Uses; "saving", int' a.Saving
+                  "sites", arr (a.Sites |> Seq.map (copySpan isTest)) ]))
 
 let private clone isTest (c: Clone) =
     let span = copySpan isTest
@@ -223,17 +233,15 @@ let private report (r: AnalysisResult) =
           "duplicates_in_tests", bool' r.IncludeTests
           "duplicates",
           (let span = copySpan (Report.isTestPlace r)
-           arr (r.Duplicates |> Seq.map (fun d -> obj [ "distance", num d.Distance; "a", span d.A; "b", span d.B ])))
+           arr (r.Duplicates |> Seq.map (fun d -> obj [ "distance", num d.Distance; "ordered_overlap", optNum d.OrderedOverlap; "a", span d.A; "b", span d.B ])))
           "clones", arr (r.Clones |> Seq.map (clone (Report.isTestPlace r)))
           "clone_families", arr (r.CloneFamilies |> Seq.map (cloneFamily (Report.isTestPlace r)))
-          "abstractions",
-          (match r.Abstractions with
-           | None -> Null
-           | Some found ->
-               let site = copySpan (Report.isTestPlace r)
-               arr (found |> Seq.map (fun a ->
-                   obj [ "pattern", str a.Pattern; "size", int' a.Size; "arity", int' a.Arity; "uses", int' a.Uses; "saving", int' a.Saving
-                         "sites", arr (a.Sites |> Seq.map site) ])))
+          "repeated_bodies",
+          (let span = copySpan (Report.isTestPlace r)
+           arr (r.RepeatedBodies |> Seq.map (fun g ->
+               obj [ "language", str g.Language; "tokens", int' g.TokenCount; "definitions", arr (g.Definitions |> Seq.map span) ])))
+          "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
+          "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns
           "tests", tests r.Tests
           "cleanup",
           obj [ "unused_private", arr (r.Cleanup.UnusedPrivate |> Seq.map (fun c -> namedPlace c.Path c.Name c.Line))

@@ -113,12 +113,20 @@ type TermFlags =
     | Root = 8uy
     /// Syntax that only wraps its children, such as an argument list: it counts no size.
     | Wrapper = 16uy
+    /// Its children run one after another, as a block's statements do.
+    | Sequence = 32uy
+    /// Only the locals it leaves to the code after it keep it from being a Root.
+    | Declares = 64uy
+    /// Where a Declares node declares a local that code after it can use.
+    | Outlives = 128uy
 
 /// A definition's body as a tree of syntax nodes, in preorder. A node's label
 /// is its kind and the words it holds, as an index into Terms.labels; its
 /// children follow it.
 type Term =
-    { Labels: int array
+    { /// F# encodes successive statements as a chain of nested sequences.
+      ChainedSequences: bool
+      Labels: int array
       Children: int array
       Flags: TermFlags array
       /// Each node's span in the source, start and length.
@@ -139,6 +147,7 @@ type ParsedUnit =
       Line: int
       Column: int
       EndLine: int
+      EndColumn: int
       /// Line ranges of named helpers inside it, measured as units of their own.
       Helpers: (int * int) list
       Params: int
@@ -184,6 +193,7 @@ type FunctionMetrics =
       Line: int
       Column: int
       EndLine: int
+      EndColumn: int
       Params: int
       Private: bool
       Pinned: bool
@@ -279,13 +289,27 @@ type UnusualFile =
       /// Test code, scored against the other test files.
       Test: bool }
 
+/// One-based source coordinates; the end column is just past the last character.
 type Place =
     { Path: string
       Name: string
       Line: int
-      EndLine: int }
+      Column: int
+      EndLine: int
+      EndColumn: int }
 
-type Duplicate = { Distance: float; A: Place; B: Place }
+module Place =
+    let ofFunction path (fn: FunctionMetrics) =
+        ({ Path = path; Name = fn.Name; Line = fn.Line; Column = fn.Column; EndLine = fn.EndLine; EndColumn = fn.EndColumn }: Place)
+
+type Duplicate =
+    { Distance: float
+      /// Only set when ordered overlap admitted a pair above the distance limit.
+      OrderedOverlap: float option
+      A: Place
+      B: Place }
+
+type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
@@ -415,8 +439,11 @@ type Summary =
       Duplicates: int
       /// None when they were not looked for.
       Abstractions: int option
+      /// None when they were not looked for.
+      SharedRuns: int option
       Clones: int
       CloneFamilies: int
+      RepeatedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int
@@ -443,9 +470,14 @@ type AnalysisResult =
       Duplicates: Duplicate list
       /// Most saving first; None when they were not looked for.
       Abstractions: Abstraction list option
+      /// Runs of statements copy candidates share, most saving first; None when
+      /// abstractions were not looked for.
+      SharedRuns: Abstraction list option
       Clones: Clone list
       /// Most copied lines first.
       CloneFamilies: CloneFamily list
+      /// The most tokens repeated first.
+      RepeatedBodies: RepeatedBody list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
       Tests: TestInventory

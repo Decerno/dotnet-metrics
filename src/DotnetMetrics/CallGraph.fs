@@ -147,7 +147,7 @@ let testLinks (files: FileMetrics list) =
         Calls.closure testRefs starts |> Seq.collect productionRefs |> Set.ofSeq
     // one Place per function, shared by every test that refers to it
     let places =
-        functions |> Array.mapi (fun i fns -> fns |> Array.map (fun (fn: FunctionMetrics) -> ({ Path = fs[i].Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine }: Place)))
+        functions |> Array.mapi (fun i fns -> fns |> Array.map (Place.ofFunction fs[i].Path))
     let place (n: Node) = Array.get places[n.File] n.Index
     let tests = testCode |> List.filter (fun (_, fn) -> fn.TestFacts.IsSome) |> List.map fst
     let fixtures = testCode |> List.filter (fun (_, fn) -> fn.Fixture)

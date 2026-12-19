@@ -4,7 +4,7 @@
 #
 #   benchmarks/run.sh [--update] [--results FILE] [NAME | NAME=DIR ...]
 #
-# NAME is one of the pinned corpora below; all three when none is given.
+# NAME is one of the pinned corpora below; all five when none is given.
 # NAME=DIR analyzes an existing checkout instead of the cached clone: a pinned
 # NAME's checkout must be at the pinned commit, and any other NAME is an ad-hoc
 # corpus taken at whatever commit it is at. BENCH_<NAME>=DIR (BENCH_ASPNETCORE,
@@ -24,13 +24,17 @@ declare -A url=(
   [fsharp]=https://github.com/dotnet/fsharp.git
   [aspnetcore]=https://github.com/dotnet/aspnetcore.git
   [efcore]=https://github.com/dotnet/efcore.git
+  [virtocommerce]=https://github.com/VirtoCommerce/vc-platform.git
+  [nopcommerce]=https://github.com/nopSolutions/nopCommerce.git
 )
 declare -A pin=(
   [fsharp]=775aac53dbbfbb6f3a3bc7281696d4bf83e4617b
   [aspnetcore]=37c1b59faad79b88391bff53bd2fc0f8a1929941
   [efcore]=c17b95eda51d58a7321af40c6558598fe0a1c43e
+  [virtocommerce]=dcf2ec0975c0aa8421baf3766a0269cedc4aabcf
+  [nopcommerce]=ccb4dccefa4d469883c9e29e3f595dd3fffb9da3
 )
-order=(fsharp aspnetcore efcore)
+order=(fsharp aspnetcore efcore virtocommerce nopcommerce)
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")

@@ -6,11 +6,7 @@ open DotnetMetrics.Tests.Support
 
 let private analyze files = Core.analyzeFiles files Core.defaultOptions
 
-let private caseNamed (r: AnalysisResult) (id: string) = r.Tests.Cases |> List.find (fun c -> c.Id = id)
-
 let private ids (r: AnalysisResult) = r.Tests.Cases |> List.map _.Id
-
-let private lintsAt (r: AnalysisResult) rule = r.Lints |> List.filter (fun l -> l.Rule = rule) |> List.map (fun l -> l.Line, l.Column)
 
 /// Expecto's forms, recognized or not; line numbers matter.
 let private expectoSource =
@@ -117,9 +113,9 @@ let tests =
             let property = caseNamed r "orders.add commutes"
             Check.equal (property.Parameterized, property.Assertions, property.Skip) (true, [], None) ""
             Check.equal ((caseNamed r "orders.pending one").Skip) (Some { Reason = None }) ""
-            Check.equal (lintsAt r "skipped-without-reason") [ 15, 9 ] "the pending one"
-            Check.equal (lintsAt r "test-without-assertion") [] "the property is exempt; empty tests are empty instead"
-            Check.equal (lintsAt r "empty-test") [ 22, 49; 34, 43 ] ""
+            Check.equal (findings "skipped-without-reason" r) [ 15, 9 ] "the pending one"
+            Check.equal (findings "test-without-assertion" r) [] "the property is exempt; empty tests are empty instead"
+            Check.equal (findings "empty-test" r) [ 22, 49; 34, 43 ] ""
             Check.equal (r.Tests.Cases |> List.filter _.Parameterized |> List.map _.Id) [ "orders.add commutes" ] ""
             let pending = analyze [ "tests/P.fs", "module P\nopen Expecto\n[<Tests>]\nlet t = ptestList \"p\" [ test \"a\" { Expect.isTrue true \"x\" }; testList \"n\" [ testCase \"b\" (fun () -> Expect.equal 1 1 \"y\") ] ]\n" ]
             Check.allEqual (pending.Tests.Cases |> List.map _.Skip) (Some { Reason = None }) "everything under a ptestList"
@@ -154,7 +150,7 @@ let tests =
             let r = analyze [ "tests/C.fs", source ]
             Check.equal ((caseNamed r "c.inner.a").Assertions |> List.length) 1 "check's Expect.equal"
             Check.isEmpty (caseNamed r "c.b").Assertions "b doesn't call check"
-            Check.equal (lintsAt r "test-without-assertion") [ 10, 9 ] "only b"
+            Check.equal (findings "test-without-assertion" r) [ 10, 9 ] "only b"
         }
         test "each value test is a unit of kind test, and the value no longer holds its code" {
             let source =

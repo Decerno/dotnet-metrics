@@ -14,16 +14,9 @@ open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
 open DotnetMetrics.Syntax
+open DotnetMetrics.Roslyn
 
 let private parseOptions = CSharpParseOptions (LanguageVersion.Preview, DocumentationMode.Parse)
-
-let private startLine (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).StartLinePosition.Line + 1
-let private endLine (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).EndLinePosition.Line + 1
-let private startColumn (n: SyntaxNode) = n.SyntaxTree.GetLineSpan(n.Span).StartLinePosition.Character + 1
-
-/// The nodes under n, not descending into (nor yielding) those stop picks.
-let private within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
-    n.DescendantNodes (fun d -> d = n || not (stop d)) |> Seq.filter (stop >> not)
 
 // --- tokens ---------------------------------------------------------------
 
@@ -492,6 +485,23 @@ let private scopes =
           SyntaxKind.SwitchExpressionArm
           SyntaxKind.QueryExpression ]
 
+/// Could s move with the code after it that uses its locals? A constant can't
+/// take a parameter, and a using ends where its block does.
+let private movableDeclaration (s: StatementSyntax) =
+    match s with
+    | :? LocalDeclarationStatementSyntax as d ->
+        not d.IsConst && d.UsingKeyword.IsKind SyntaxKind.None && not (d.Declaration.Type :? RefTypeSyntax)
+    | _ -> not (unmovable.Contains (s.Kind ()))
+
+/// The locals s leaves to the code after it.
+let private leftBehind (s: StatementSyntax) =
+    s.DescendantNodes (fun d -> obj.ReferenceEquals (d, s) || not (isLambda d || scopes.Contains (d.Kind ())))
+    |> Seq.choose (function
+        | :? VariableDeclaratorSyntax as v -> Some v.Identifier.ValueText
+        | :? SingleVariableDesignationSyntax as d -> Some d.Identifier.ValueText
+        | _ -> None)
+    |> Set.ofSeq
+
 /// Is child a statement embedded in n, which C# scopes as if in a block?
 let private embedded (n: SyntaxNode) (child: SyntaxNode) =
     child :? StatementSyntax && (n :? StatementSyntax || n :? ElseClauseSyntax)
@@ -503,6 +513,21 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     let leaf text (t: SyntaxToken) flags =
         let node = b.Add (t.SpanStart, t.Span.Length)
         b.Finish (node, Terms.label text, 0, flags)
+    // names local functions use: the term leaves them out, so a local they
+    // capture would look unused
+    let captured =
+        bodies
+        |> Seq.collect _.DescendantNodes()
+        |> Seq.filter (fun n -> n :? LocalFunctionStatementSyntax)
+        |> Seq.collect _.DescendantTokens()
+        |> Seq.filter (fun t -> t.IsKind SyntaxKind.IdentifierToken)
+        |> Seq.map _.ValueText
+        |> Set.ofSeq
+    // bare throws with no catch of their own in the statement being built
+    let mutable rethrows = 0
+    // A local function has its own term. Keep its position as a barrier and
+    // never offer an enclosing statement whose source would include its body.
+    let mutable helpers = 0
     // returns whether the subtree holds a jump, and whether it declares a local
     // code after it can use, lambdas aside
     let rec build (at: SyntaxNode) (n: SyntaxNode) : bool * bool =
@@ -522,12 +547,19 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             let words = System.Text.StringBuilder (n.Kind().ToString ())
             let node = b.Add (at.SpanStart, at.Span.Length)
             let mutable count = 0
+            let before = rethrows
+            let helpersBefore = helpers
             let mutable jump = jumps.Contains (n.Kind ())
             let mutable leaks = n :? VariableDeclaratorSyntax || n :? SingleVariableDesignationSyntax
             for c in n.ChildNodesAndTokens () do
                 if c.IsNode then
                     let child = c.AsNode ()
-                    if not (child :? LocalFunctionStatementSyntax) then
+                    if child :? LocalFunctionStatementSyntax then
+                        helpers <- helpers + 1
+                        let barrier = b.Add (child.SpanStart, child.Span.Length)
+                        b.Finish (barrier, Terms.label (string SyntaxKind.LocalFunctionStatement), 0, TermFlags.None)
+                        count <- count + 1
+                    else
                         let j, d = build child child
                         count <- count + 1
                         if not (isLambda child) then
@@ -541,18 +573,35 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                         count <- count + 1
                     | _ ->
                         if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
+            match n with
+            | :? ThrowStatementSyntax as s when isNull s.Expression -> rethrows <- rethrows + 1
+            | :? CatchClauseSyntax -> rethrows <- before
+            | _ -> ()
+            let rethrows = rethrows > before
             let kind = n.Kind ()
             let leaks = leaks && not (scopes.Contains kind)
+            let containsHelper = helpers <> helpersBefore
             let root =
                 match n with
+                | _ when containsHelper -> false
                 | :? ExpressionSyntax -> hole <> TermFlags.None && not leaks
-                | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not leaks
+                | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not rethrows && not leaks
                 | _ -> false
             let flags =
                 hole
                 ||| (if root then TermFlags.Root else TermFlags.None)
                 ||| (if wrappers.Contains kind then TermFlags.Wrapper else TermFlags.None)
+                ||| (if kind = SyntaxKind.Block then TermFlags.Sequence else TermFlags.None)
             b.Finish (node, Terms.label (string words), count, flags)
+            match n with
+            | :? StatementSyntax as s when leaks && not containsHelper && not jump && not rethrows && movableDeclaration s ->
+                let names = leftBehind s
+                if (Set.intersect names captured).IsEmpty then
+                    let left = names |> Set.map (Terms.localText >> Terms.label)
+                    b.Mark (node, TermFlags.Declares)
+                    for struct (i, label, _, binder) in b.Locals node do
+                        if binder && left.Contains label then b.Mark (i, TermFlags.Outlives)
+            | _ -> ()
             jump, leaks
     let top = b.Add (0, 0)
     for body in bodies do build body body |> ignore
@@ -578,13 +627,14 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
         |> List.filter (isNull >> not)
         |> List.collect (tokensOf helperSpans)
     let ls = locals n
-    let tokensOfKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
+      EndColumn = endColumn n
       Helpers = helpers |> List.map (fun h -> startLine h, endLine h)
       Params = paramCount n
       Private = isPrivate n
@@ -716,9 +766,7 @@ let private keywords =
 let private codeLine =
     System.Text.RegularExpressions.Regex (@"^(?:[{}].*|.*[{}]|.*[(=\[.].*;|(?:return|break|continue|throw|yield|goto)\b.*;|[A-Za-z_@][\w.<>]*\s*\(.*\)|(?:if|while|for|foreach|switch|using|lock|catch)\s*\(.*\)|else|try|do)$")
 
-let private looksLikeCode (text: string) =
-    let t = text.Trim ()
-    codeLine.IsMatch t && not (Lint.readsAsProse keywords t)
+let private looksLikeCode = Lint.looksLikeCode codeLine keywords
 
 /// The // comments alone on their lines (line, column, text after the slashes).
 let private lineComments (root: SyntaxNode) =
@@ -731,7 +779,7 @@ let private lineComments (root: SyntaxNode) =
         if System.String.IsNullOrWhiteSpace before then Some (p.Line + 1, p.Character + 1, t.ToString().TrimStart '/') else None)
 
 let private lints path (root: SyntaxNode) =
-    let at ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+    let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.map (fun c -> c, logicalCount c) with
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startLine c) (startColumn c) count
@@ -783,10 +831,6 @@ let private commentKinds =
           SyntaxKind.SingleLineDocumentationCommentTrivia
           SyntaxKind.MultiLineDocumentationCommentTrivia
           SyntaxKind.DisabledTextTrivia ]
-
-let private spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
-    let s = tree.GetLineSpan span
-    [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
 
 /// The file at path; marks are the attributes that make a method a test.
 let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =

@@ -27,6 +27,7 @@ let rec markup =
 
 let private el tag children = El (tag, [], children)
 let private t s = Text s
+let private para s = el "p" [ t s ]
 let private none = Many []
 let private codeOf s = el "code" [ t s ]
 let private em s = el "p" [ el "em" [ t s ] ]
@@ -79,7 +80,7 @@ let private sinceBaselineSection (since: SinceBaseline option) =
             @ (s.NotAnalyzed |> List.map (fun e -> row "not analyzed" e (Some e.Score) None))
         let notAnalyzed = if s.NotAnalyzed.IsEmpty then "" else $" {s.NotAnalyzed.Length} in files not analyzed this time, so not judged."
         section "since-baseline" "Since the baseline"
-            [ el "p" [ t $"{s.Fixed.Length} fixed, {s.Improved.Length} improved, {s.Worse.Length} worse, {s.New.Length} new, {s.Unchanged} unchanged.{notAnalyzed}" ]
+            [ para $"{s.Fixed.Length} fixed, {s.Improved.Length} improved, {s.Worse.Length} worse, {s.New.Length} new, {s.Unchanged} unchanged.{notAnalyzed}"
               (if rows.IsEmpty then none else table sortable [ "Status"; "Name"; "Where"; "Score before"; "Score now" ] rows) ]
 
 let private functionFigures (e: QueueEntry) =
@@ -126,7 +127,7 @@ let private hotspotsSection (r: AnalysisResult) =
     | None -> none
     | Some _ ->
         section "hotspots" "Hotspots"
-            [ el "p" [ t (Report.hotspotsIntro r.Thresholds (defaultArg r.Days 0)) ]
+            [ para (Report.hotspotsIntro r.Thresholds (defaultArg r.Days 0))
               (if r.Hotspots.IsEmpty then em "none"
                else table sortable [ "File"; "Changes"; "Cyclomatic"; "Risk" ] [ for h in r.Hotspots -> [ textCell h.Path; intCell h.Changes; intCell h.Complexity; numCell (Some h.Risk) ] ]) ]
 
@@ -135,7 +136,7 @@ let private unusualSection (r: AnalysisResult) =
     | None -> none
     | Some (commits, changes) ->
         section "unusual" "Unusual changes"
-            [ el "p" [ t (Report.unusualIntro r.Thresholds + " Of the last " + Report.plural commits "commit" + " that changed analyzed code, tests aside.") ]
+            [ para (Report.unusualIntro r.Thresholds + " Of the last " + Report.plural commits "commit" + " that changed analyzed code, tests aside.")
               (if changes.IsEmpty then em "none"
                else
                    table sortable [ "Commit"; "Date"; "Entropy change"; "z"; "Files"; "Subject" ]
@@ -149,7 +150,7 @@ let private unusualSection (r: AnalysisResult) =
 
 let private unusualFilesSection (r: AnalysisResult) =
     section "unusual-files" "Unusual files"
-        [ el "p" [ t (Report.unusualFilesIntro r.Thresholds r.IncludeTests) ]
+        [ para (Report.unusualFilesIntro r.Thresholds r.IncludeTests)
           (if r.UnusualFiles.IsEmpty then em "none"
            else
                table sortable [ "File"; "Surprisal (bits a word)"; "z"; "Words" ]
@@ -163,17 +164,22 @@ let private placeCell isTest (p: Place) = el "td" [ codeOf p.Name; placeText isT
 let private duplicatesSection (r: AnalysisResult) top =
     let placeCell = placeCell (Report.isTestPlace r)
     section "duplicates" "Near-duplicates"
-        [ el "p" [ t (Report.duplicatesIntro r.Thresholds r.IncludeTests) ]
+        [ para (Report.duplicatesIntro r.Thresholds r.IncludeTests)
           (if r.Duplicates.IsEmpty then em "none"
            else
-               Many [ table sortable [ "Distance"; "Definition"; "Near-copy" ]
-                          [ for d in List.truncate top r.Duplicates -> [ El ("td", [ "data-value", string d.Distance ], [ t (Report.fixed2 d.Distance) ]); placeCell d.A; placeCell d.B ] ]
+               let ordered = Report.ordered r.Thresholds
+               Many [ table sortable ([ "Distance" ] @ (if ordered then [ "Ordered" ] else []) @ [ "Definition"; "Near-copy" ])
+                          [ for d in List.truncate top r.Duplicates ->
+                                [ El ("td", [ "data-value", string d.Distance ], [ t (Report.fixed2 d.Distance) ])
+                                  if ordered then textCell (Report.orderedScore d)
+                                  placeCell d.A
+                                  placeCell d.B ] ]
                       moreLine top r.Duplicates.Length ]) ]
 
-let private abstractionsSection (r: AnalysisResult) top =
-    section "abstractions" "Abstraction opportunities"
-        [ el "p" [ t (Report.abstractionsIntro r.Thresholds r.IncludeTests) ]
-          (match r.Abstractions with
+let private patternsSection id title intro (r: AnalysisResult) top (found: Abstraction list option) =
+    section id title
+        [ para intro
+          (match found with
            | None -> el "p" [ t "Not looked for ("; codeOf Abstractions.SkipFlag; t ")." ]
            | Some [] -> em "none"
            | Some found ->
@@ -182,6 +188,23 @@ let private abstractionsSection (r: AnalysisResult) top =
                           [ for a in List.truncate top found ->
                                 [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText isTest a.Sites) ] ]
                       moreLine top found.Length ]) ]
+
+let private abstractionsSection (r: AnalysisResult) top =
+    patternsSection "abstractions" "Abstraction opportunities" (Report.abstractionsIntro r.Thresholds r.IncludeTests) r top r.Abstractions
+
+let private sharedRunsSection (r: AnalysisResult) top =
+    patternsSection "shared-runs" "Shared statement runs" (Report.sharedRunsIntro r.Thresholds) r top r.SharedRuns
+
+let private repeatedSection (r: AnalysisResult) top =
+    let sites = Report.sitesText (Report.isTestPlace r)
+    section "repeated-bodies" "Repeated bodies"
+        [ para (Report.repeatedIntro r.Thresholds r.IncludeTests)
+          (if r.RepeatedBodies.IsEmpty then em "none"
+           else
+               Many [ table sortable [ "Tokens"; "Copies"; "Definitions" ]
+                          [ for g in List.truncate top r.RepeatedBodies ->
+                                [ intCell g.TokenCount; intCell g.Definitions.Length; textCell (sites g.Definitions) ] ]
+                      moreLine top r.RepeatedBodies.Length ]) ]
 
 let private clonesSection (r: AnalysisResult) top =
     let isTest = Report.isTestPlace r
@@ -194,7 +217,7 @@ let private clonesSection (r: AnalysisResult) top =
                     if f.Members.Length > shown.Length then
                         yield el "li" [ t $"and {f.Members.Length - shown.Length} more" ] ] ]
     section "clones" "Cloned code"
-        [ el "p" [ t (Report.clonesIntro r.Thresholds r.IncludeTests) ]
+        [ para (Report.clonesIntro r.Thresholds r.IncludeTests)
           (if r.CloneFamilies.IsEmpty then em "none"
            else
                Many [ table sortable [ "Copied lines"; "Definitions"; "Pairs"; "Definitions and the lines they share" ]
@@ -207,9 +230,9 @@ let private testsSection (r: AnalysisResult) top =
     section "tests" "Tests"
         (if tests.Cases.IsEmpty then [ em Report.noTests ]
          else
-             [ el "p" [ t (Report.testsOverview tests) ]
+             [ para (Report.testsOverview tests)
                el "h3" [ t "Similar tests" ]
-               el "p" [ t (Report.similarTestsIntro r.Thresholds) ]
+               para (Report.similarTestsIntro r.Thresholds)
                (if tests.Similar.IsEmpty then em "none"
                 else
                     Many [ table sortable [ "Similarity"; "Test"; "Similar test" ]
@@ -219,7 +242,7 @@ let private testsSection (r: AnalysisResult) top =
                el "h3" [ t "Not reached by tests" ]
                (if tests.Unreached.IsEmpty then em "none"
                 else
-                    Many [ el "p" [ t Report.unreachedIntro ]
+                    Many [ para Report.unreachedIntro
                            el "ul" [ for p in List.truncate Report.defaultTop tests.Unreached -> el "li" [ codeOf p.Name; t $" ({p.Path}:{p.Line}-{p.EndLine})" ] ]
                            moreLine Report.defaultTop tests.Unreached.Length ]) ])
 
@@ -233,7 +256,7 @@ let private cleanupSection (c: CleanupCandidates) =
     section "cleanup" "Cleanup candidates"
         (if c.UnusedPrivate.IsEmpty && c.UnusedPublic.IsEmpty then [ em "none" ]
          else
-             [ el "p" [ t "No mention of these was found in the analyzed files. Reflection, serializers and outside callers can't be seen, so check public methods before removing them." ]
+             [ para "No mention of these was found in the analyzed files. Reflection, serializers and outside callers can't be seen, so check public methods before removing them."
                part "Unused private methods" c.UnusedPrivate
                part "Unreferenced public methods" c.UnusedPublic ])
 
@@ -241,7 +264,7 @@ let private lintsSection (lints: LintFinding list) =
     section "lints" "Lint findings"
         (if lints.IsEmpty then [ em "none" ]
          else
-             [ el "p" [ t Report.lintsIntro ]
+             [ para Report.lintsIntro
                el "ul" [ for l in List.truncate Report.defaultTop lints -> el "li" [ codeOf $"{l.Path}:{l.Line}"; t $" {l.Level} "; codeOf l.Rule; t (": " + l.Message) ] ]
                moreLine Report.defaultTop lints.Length ])
 
@@ -306,7 +329,9 @@ let render (r: AnalysisResult) top =
                     unusualFilesSection r
                     duplicatesSection r top
                     clonesSection r top
+                    repeatedSection r top
                     abstractionsSection r top
+                    sharedRunsSection r top
                     testsSection r top
                     cleanupSection r.Cleanup
                     lintsSection r.Lints

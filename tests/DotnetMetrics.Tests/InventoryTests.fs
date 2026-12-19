@@ -7,8 +7,6 @@ open DotnetMetrics.Tests.Support
 
 let private analyze files = Core.analyzeFiles files Core.defaultOptions
 
-let private caseNamed (r: AnalysisResult) (id: string) = r.Tests.Cases |> List.find (fun c -> c.Id = id)
-
 let private production =
     "src/Order.cs",
     """namespace Shop;
@@ -387,7 +385,7 @@ End Namespace
         test "the JSON report lists the inventory" {
             use doc = JsonDocument.Parse (Json.render (analyze [ production; csharpTests ]))
             let root = doc.RootElement
-            Check.equal (root.GetProperty("schema_version").GetInt32 ()) 2 "the shape changed"
+            Check.equal (root.GetProperty("schema_version").GetInt32 ()) 4 "the shape changed"
             let cases = root.GetProperty("tests").GetProperty "cases"
             let first = cases[0]
             Check.equal (first.GetProperty("id").GetString ()) "Shop.Tests.OrderTests+Nested`1.Inner" ""

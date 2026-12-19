@@ -32,6 +32,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Line = u.Line
       Column = u.Column
       EndLine = u.EndLine
+      EndColumn = u.EndColumn
       Params = u.Params
       Private = u.Private
       Pinned = u.Pinned
@@ -106,7 +107,7 @@ let analyzeSourceWith (marks: Set<string>) (path: string) (source: string) : Fil
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes path source
 
-let summarize (files: FileMetrics list) unreadable duplicates abstractions clones families (tests: TestInventory) lints : Summary =
+let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families repeated (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Test)
     { Files = files.Length
@@ -124,8 +125,10 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions clone
       AvgRedundancy = code |> List.choose _.Redundancy |> average
       Duplicates = duplicates
       Abstractions = abstractions
+      SharedRuns = sharedRuns
       Clones = clones
       CloneFamilies = families
+      RepeatedBodies = repeated
       Tests = tests.Cases.Length
       TestFiles = tests.Cases |> List.distinctBy _.Place.Path |> List.length
       SimilarTests = tests.Similar.Length
@@ -167,6 +170,8 @@ type Options =
       /// Take test code into near-duplicate, clone and abstraction search, and
       /// score test files' surprisal against each other.
       IncludeTests: bool
+      /// Measure generated code too, which Generated would leave out.
+      IncludeGenerated: bool
       /// Look for abstraction opportunities.
       Abstractions: bool
       Thresholds: Limits
@@ -190,6 +195,7 @@ let defaultOptions =
       ApiNamespaces = []
       ApiPaths = []
       IncludeTests = false
+      IncludeGenerated = false
       Abstractions = true
       Thresholds = Map.empty
       Linters = Map.empty
@@ -208,7 +214,7 @@ let codePath opts path =
     && not (Paths.excluded opts.Exclude rel)
     && not (Paths.ignored opts.Ignored rel)
     && not (Paths.buildOutput rel)
-    && (Generated.byPath rel).IsNone
+    && (opts.IncludeGenerated || (Generated.byPath rel).IsNone)
     && not (isTestPath opts rel)
 
 let private markTest opts (f: FileMetrics) =
@@ -269,9 +275,14 @@ let private withSurprisal inTests (files: FileMetrics list) =
 /// when inTests.
 let private copyCandidates inTests (files: FileMetrics list) =
     [ for f in files do
+          // Reports show a site by path, line and name: overloads on one line
+          // get their column too.
+          let key (fn: FunctionMetrics) = struct (fn.Line, fn.Name)
+          let shared = f.Functions |> List.countBy key |> List.filter (fun (_, n) -> n > 1) |> List.map fst |> set
           for fn in f.Functions do
               if inTests || fn.Kind <> "test" then
-                  yield f, fn, { Path = f.Path; Name = fn.Name; Line = fn.Line; EndLine = fn.EndLine } ]
+                  let place = Place.ofFunction f.Path fn
+                  yield f, fn, (if shared.Contains (key fn) then { place with Name = $"{fn.Name} [column {fn.Column}]" } else place) ]
 
 let private clones limits candidates =
     let limit = Thresholds.get limits "clones"
@@ -283,13 +294,33 @@ let private clones limits candidates =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Clones.Place = place; Clones.Language = f.Language; Clones.Tokens = fn.BodyTokens } ]
 
+let private repeatedBodies limits candidates =
+    RepeatedBodies.find (int (Thresholds.get limits "repeated-bodies" "min-tokens"))
+        [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
+              { RepeatedBodies.Place = place; RepeatedBodies.Language = f.Language; RepeatedBodies.Tokens = fn.BodyTokens } ]
+
 let private nearDuplicates limits candidates =
     let limit = Thresholds.get limits "duplicates"
-    Compression.nearDuplicates
+    Compression.verifyPairs (limit "min-token-overlap") (limit "min-ordered-overlap")
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Compression.Place = place; Compression.Language = f.Language; Compression.Tokens = fn.Tokens } ]
         (limit "max-distance")
         (fun language -> int (limit (if language = "fsharp" then "min-tokens-fsharp" else "min-tokens")))
+
+/// Window matches name particular lines. Whole-definition matches also
+/// reach short or low-entropy code. Pair a repeated body with one reference
+/// copy per group to avoid a quadratic expansion of common idioms.
+let private runSeeds (clones: Clone list) (duplicates: Duplicate list) (repeated: RepeatedBody list) =
+    let language (p: Place) = Language.ofPath p.Path |> Option.map _.Id
+    let span (p: Place) = [ { FromLine = p.Line; ToLine = p.EndLine } ]
+    let entire a b : StatementRuns.Seed = { A = a; ALines = span a; B = b; BLines = span b }
+    [ for c in clones do
+          for p in c.Partners do
+              yield ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: StatementRuns.Seed)
+      for d in duplicates do
+          if language d.A = language d.B then yield entire d.A d.B
+      for group in repeated do
+          for other in group.Definitions.Tail do yield entire group.Definitions.Head other ]
 
 let private withoutTerms (f: FileMetrics) =
     { f with Functions = f.Functions |> List.map (fun fn -> { fn with Term = None }) }
@@ -298,16 +329,16 @@ let private withoutTestTerms (f: FileMetrics) =
     { f with Functions = f.Functions |> List.map (fun fn -> if fn.Kind = "test" then { fn with Term = None } else fn) }
 
 /// The files, the files that couldn't be read, and how many files each
-/// generated-code rule left out. With terms, each file's source hash goes in
+/// generated-code rule left out, none with includeGenerated. With terms, each file's source hash goes in
 /// hashes; without, its terms are dropped as soon as it is measured.
-let private load root (marks: Set<string>) (hashes: System.Collections.Concurrent.ConcurrentDictionary<string, int64> option) (loaders: (string * (unit -> string)) list) =
+let private load root includeGenerated (marks: Set<string>) (hashes: System.Collections.Concurrent.ConcurrentDictionary<string, int64> option) (loaders: (string * (unit -> string)) list) =
     let outcome (path, read: unit -> string) =
-        match Generated.byPath (Paths.relative root path) with
+        match (if includeGenerated then None else Generated.byPath (Paths.relative root path)) with
         | Some rule -> Choice3Of3 rule
         | None ->
             try
                 let source = read ()
-                match Generated.bySource path source with
+                match (if includeGenerated then None else Generated.bySource path source) with
                 | Some rule -> Choice3Of3 rule
                 | None ->
                     let measured = analyzeSourceWith marks path source
@@ -350,7 +381,7 @@ let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
 let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes
     let hashes = if opts.Abstractions then Some (System.Collections.Concurrent.ConcurrentDictionary<string, int64> ()) else None
-    let files, errors, generated = timed "load" (fun () -> load opts.Root marks hashes loaders)
+    let files, errors, generated = timed "load" (fun () -> load opts.Root opts.IncludeGenerated marks hashes loaders)
     let edges, files =
         timed "annotate" (fun () ->
             let edges = dependencyEdges files
@@ -392,9 +423,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.IncludeTests files
+    let repeated = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
-    let abstractions =
+    let found =
         if not opts.Abstractions then None
         else
             let limit key = int (Thresholds.get limits "abstractions" key)
@@ -411,7 +443,8 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
-            Some (timed "abstractions" (fun () -> Abstractions.opportunities search units unchanged))
+            let seeds = runSeeds clones duplicates repeated
+            Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
     let similar = Thresholds.get limits "similar-tests"
@@ -423,7 +456,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length (abstractions |> Option.map List.length) clones.Length families.Length tests lints.Length
+      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated.Length tests lints.Length
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
@@ -432,9 +465,11 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
         let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Test = test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
         unusual false @ (if opts.IncludeTests then unusual true else []) |> List.sortBy (fun f -> -f.Z)
       Duplicates = duplicates
-      Abstractions = abstractions
+      Abstractions = found |> Option.map _.Recurring
+      SharedRuns = found |> Option.map _.Runs
       Clones = clones
       CloneFamilies = families
+      RepeatedBodies = repeated
       IncludeTests = opts.IncludeTests
       Tests = tests
       Cleanup = cleanup

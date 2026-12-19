@@ -18,6 +18,8 @@ let defaults: Limits =
           "unusual", Map [ "z", Entropy.zLimit ]
           "duplicates",
           Map [ "max-distance", Compression.maxDistance
+                "min-token-overlap", 0.0
+                "min-ordered-overlap", 0.0
                 "min-tokens", float Compression.minTokens
                 "min-tokens-fsharp", float Compression.minTokensFSharp ]
           "abstractions",
@@ -32,6 +34,7 @@ let defaults: Limits =
                 "min-shared-windows-vb", float Clones.minSharedWindowsVB
                 "min-shared-windows-fsharp", float Clones.minSharedWindowsFSharp
                 "min-entropy", Clones.minEntropy ]
+          "repeated-bodies", Map [ "min-tokens", float RepeatedBodies.minTokens ]
           "similar-tests", Map [ "min-similarity", TestSimilarity.minSimilarity; "max-neighbours", float TestSimilarity.maxNeighbours ] ]
 
 /// The rules over counts, where higher is worse and limits are whole numbers.
@@ -59,6 +62,8 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
         "unusual", Map [ "z", (positive, "a positive number") ]
         "duplicates",
         Map [ "max-distance", (share, "between 0 and 1")
+              "min-token-overlap", (share, "between 0 and 1")
+              "min-ordered-overlap", (share, "between 0 and 1")
               "min-tokens", (whole, "a whole number")
               "min-tokens-fsharp", (whole, "a whole number") ]
         "abstractions",
@@ -72,6 +77,7 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
               "min-shared-windows-vb", (positiveWhole, "a whole number above 0")
               "min-shared-windows-fsharp", (positiveWhole, "a whole number above 0")
               "min-entropy", ((fun x -> x >= 0.0), "a number of at least 0") ]
+        "repeated-bodies", Map [ "min-tokens", (whole, "a whole number") ]
         "similar-tests", Map [ "min-similarity", (positiveShare, "above 0 and at most 1"); "max-neighbours", (whole, "a whole number") ] ]
     |> Map.ofList
 
@@ -104,7 +110,9 @@ let private keyProblems rule (limits: Map<string, float>) =
               | Some _ -> () ]
 
 let private orderProblems merged =
-    [ for k in countRules @ [ "hotspot" ] do
+    [ if get merged "duplicates" "min-ordered-overlap" > 0.0 && get merged "duplicates" "min-token-overlap" = 0.0 then
+          yield "duplicates.min-ordered-overlap requires a positive duplicates.min-token-overlap"
+      for k in countRules @ [ "hotspot" ] do
           if get merged k "warning" > get merged k "critical" then
               yield $"{k}.warning should be at most its critical"
       if get merged "maintainability" "warning" < get merged "maintainability" "critical" then
