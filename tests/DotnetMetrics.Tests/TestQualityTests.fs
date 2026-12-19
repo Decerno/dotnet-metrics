@@ -7,9 +7,6 @@ open DotnetMetrics.Tests.Support
 
 let private analyze files = Core.analyzeFiles files Core.defaultOptions
 
-/// The (line, column) of each finding of a rule.
-let private findings rule (r: AnalysisResult) = r.Lints |> List.filter (fun l -> l.Rule = rule) |> List.map (fun l -> l.Line, l.Column)
-
 let private flagged rule path source = findings rule (analyze [ path, source ])
 
 let private only path source =

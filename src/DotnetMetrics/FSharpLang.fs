@@ -997,7 +997,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
     let helpers = helpersIn body
     let helperRanges = helpers |> List.map _.RangeOfBindingWithRhs
     let ts = ownTokens ctx r helperRanges
-    let ofKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let ofKind kinds = textsOfKind kinds ts
     let attrs = attributeNames b
     let display = if container = "" then name else container + "." + name
     let locals = boundNames b |> Set.remove name
@@ -1164,7 +1164,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
     let helperRanges = helpers |> List.map _.RangeOfBindingWithRhs
     let ts = ownTokens ctx r helperRanges
     let body = ts |> List.filter (fun t -> c.Body |> List.exists (fun b -> inRange b.Range t))
-    let ofKind kinds = ts |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+    let ofKind kinds = textsOfKind kinds ts
     let locals = c.Body |> List.map boundNames |> Set.unionMany
     let text = rangeText ctx.Lines
     let self =
@@ -1441,9 +1441,7 @@ let private keywords =
 let private codeLine =
     Text.RegularExpressions.Regex (@"^(?:(?:let|use|do)!?\s.*=.*|.*\|>.*|.* <- .*|match\s.*\bwith|if\s.*\bthen\b.*|\|\s.*->.*)$")
 
-let private looksLikeCode (text: string) =
-    let t = text.Trim ()
-    codeLine.IsMatch t && not (Lint.readsAsProse keywords t)
+let private looksLikeCode = Lint.looksLikeCode codeLine keywords
 
 /// The // comments alone on their lines (line, column, text after the
 /// slashes), doc comments left out.

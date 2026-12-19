@@ -15,6 +15,9 @@ type TokenKind =
 
 type Token = { Kind: TokenKind; Text: string; Line: int; Column: int }
 
+/// The texts of the tokens of the given kinds, in order.
+let textsOfKind kinds (tokens: Token list) = tokens |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
+
 /// Does a string piece starting at t carry on the one ending at (line, column)?
 /// The F# tokenizer splits a literal into pieces, line by line.
 let private continues (t: Token) (line, column) =

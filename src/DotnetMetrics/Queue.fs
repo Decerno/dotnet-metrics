@@ -28,17 +28,14 @@ let private violation rule value band limits =
         Some { Rule = rule; Value = value; Limit = Map.find key limits; Band = band }
     else None
 
-let private limitViolation (t: Limits) rule value =
+/// A value's violation of a rule, banded by band between its warning and critical limits.
+let private bandedViolation band (t: Limits) rule value =
     let limits = Map.find rule t
-    value |> Option.bind (fun v -> violation rule v (Rules.band limits["warning"] limits["critical"] v) limits)
+    value |> Option.bind (fun v -> violation rule v (band limits["warning"] limits["critical"] v) limits)
 
-let private miViolation (t: Limits) mi =
-    let limits = Map.find "maintainability" t
-    mi |> Option.bind (fun v -> violation "maintainability" v (Rules.lowBand limits["warning"] limits["critical"] v) limits)
-
-let private hotspotViolation (t: Limits) risk =
-    let limits = Map.find "hotspot" t
-    risk |> Option.bind (fun v -> violation "hotspot" v (Rules.fromBand limits["warning"] limits["critical"] v) limits)
+let private limitViolation t rule value = bandedViolation Rules.band t rule value
+let private miViolation t mi = bandedViolation Rules.lowBand t "maintainability" mi
+let private hotspotViolation t risk = bandedViolation Rules.fromBand t "hotspot" risk
 
 let functionMetrics (f: FunctionMetrics) =
     [ "cyclomatic", Some (float f.Cyclomatic)

@@ -75,6 +75,12 @@ let readsAsProse (keywords: Set<string>) (text: string) =
         |> snd
     text.EndsWith '.' || text.EndsWith '?' || text.EndsWith '!' || text.EndsWith ':' || longestRun >= 3
 
+/// Does a comment line read as code: does it match codeLine, and not read
+/// as prose given the language's keywords?
+let looksLikeCode (codeLine: System.Text.RegularExpressions.Regex) keywords (text: string) =
+    let t = text.Trim ()
+    codeLine.IsMatch t && not (readsAsProse keywords t)
+
 /// The first line of each run of comments on consecutive lines (line, column,
 /// text without its delimiter) where at least half the lines that aren't blank
 /// look like code. An ignore marker ends a run.
