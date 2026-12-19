@@ -51,6 +51,9 @@ type MadeUp =
     | Run = 6
     /// VB: the statements of a block, which its syntax keeps beside the block's opening line.
     | Block = 7
+    /// F#: where a local function, measured as a definition of its own, was
+    /// left out; no run crosses it, and nothing that holds it is a pattern.
+    | Helper = 8
 
 /// The label of a made-up node holding words.
 let madeUp (kind: MadeUp) words = labelOf (string kind) words

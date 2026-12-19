@@ -915,7 +915,9 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
             | :? SynType as t -> words.Append(' ').Append (rangeText ctx.Lines t.Range) |> ignore
             | :? string as s -> words.Append(' ').Append (s) |> ignore
             | :? bool as x -> if x then words.Append(' ').Append (name) |> ignore
-            | _ when isHelper v -> ()
+            | :? SynBinding as h when isHelper v ->
+                leaf (string Terms.MadeUp.Helper) h.RangeOfBindingWithRhs TermFlags.None
+                count <- count + 1
             | _ ->
                 let t = v.GetType ()
                 if silent t || t.IsEnum then ()
@@ -973,7 +975,17 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         let top = b.Add (0, 0)
         build true body |> ignore
         b.Finish (top, Terms.label Terms.bodyText, 1, TermFlags.None)
-        Some { b.Term with ChainedSequences = true }
+        let t = b.Term
+        // code holding a helper would show it, though it was never compared
+        let helper = Terms.label (string Terms.MadeUp.Helper)
+        let before = Array.zeroCreate (t.Labels.Length + 1)
+        for i in 0 .. t.Labels.Length - 1 do
+            before[i + 1] <- before[i] + (if t.Labels[i] = helper then 1 else 0)
+        let ends = Terms.ends t
+        for i in 0 .. t.Labels.Length - 1 do
+            if before[ends[i]] > before[i + 1] then
+                t.Flags[i] <- t.Flags[i] &&& ~~~(TermFlags.Root ||| TermFlags.Declares)
+        Some { t with ChainedSequences = true }
     // a term is only for abstraction search: a tree it can't read costs that
     // definition its term, not the file its metrics
     with _ -> None

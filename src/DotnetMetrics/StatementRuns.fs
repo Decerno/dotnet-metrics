@@ -61,9 +61,12 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
     let mostBefore = Array.init nodes.Length id
     // the last statement to declare, name and bind each local
     let declaredAt, namedAt, boundAt = Dictionary<int, int> (), Dictionary<int, int> (), Dictionary<int, int> ()
+    // what a statement binds for itself alone: a lambda's parameters, a loop's variable
+    let scoped = HashSet<int> ()
     nodes |> Array.iteri (fun j node ->
         // what a nested block's statements leave behind ends with the block
         let declares = has TermFlags.Declares t.Flags[node]
+        scoped.Clear ()
         for i in node .. ends[node] - 1 do
             let local, flags = t.Labels[i], t.Flags[i]
             if declares && has TermFlags.Outlives flags then
@@ -71,8 +74,9 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
                 | true, k when k < j -> mostBefore[j] <- min mostBefore[j] (j - k - 1)
                 | _ -> ()
                 declaredAt[local] <- j
-            if has TermFlags.Binder flags then boundAt[local] <- j
-            elif has TermFlags.Local flags && not (has TermFlags.Hole flags) then
+            if has TermFlags.Binder flags then
+                if declares && has TermFlags.Outlives flags then boundAt[local] <- j else scoped.Add local |> ignore
+            elif has TermFlags.Local flags && not (has TermFlags.Hole flags) && not (scoped.Contains local) then
                 before[j] <- max before[j] (j - boundAt.GetValueOrDefault (local, -1))
             if has TermFlags.Local flags then
                 match declaredAt.TryGetValue local with
@@ -180,28 +184,36 @@ let private ranges (stretch: Statement array) =
         |> List.distinct
 
 /// The parts of a stretch, from low up to high, that can be pulled out whole:
-/// the longest, then those on either side of it. Each is where it starts and
-/// its length.
-let rec private movable (stretch: Statement array) low high : struct (int * int) list =
-    let mutable start, length = 0, 1
-    // Once the remainder cannot beat the best range, stop. A whole
-    // movable stretch (the common case) then costs just one pass.
-    let mutable s = low
-    while s + length < high do
-        let mutable needed = s
-        let mutable fits = true
-        let mutable e = s
-        while fits && needed < high && e < high do
-            let x = stretch[e]
-            needed <- max needed (e + x.After)
-            fits <- x.Before <= e - s && e - s <= x.MostBefore
-            if fits && needed <= e && e - s + 1 > length then
-                start <- s
-                length <- e - s + 1
-            e <- e + 1
-        s <- s + 1
-    if length < 2 then []
-    else struct (start, length) :: movable stretch low start @ movable stretch (start + length) high
+/// the longest, then those on either side of it, the left side's first. Each
+/// is where it starts and its length.
+let private movable (stretch: Statement array) low high : struct (int * int) list =
+    let found = List<struct (int * int)> ()
+    let left = Stack<struct (int * int)> ()
+    left.Push (struct (low, high))
+    while left.Count > 0 do
+        let struct (low, high) = left.Pop ()
+        let mutable start, length = 0, 1
+        // Once the remainder cannot beat the best range, stop. A whole
+        // movable stretch (the common case) then costs just one pass.
+        let mutable s = low
+        while s + length < high do
+            let mutable needed = s
+            let mutable fits = true
+            let mutable e = s
+            while fits && needed < high && e < high do
+                let x = stretch[e]
+                needed <- max needed (e + x.After)
+                fits <- x.Before <= e - s && e - s <= x.MostBefore
+                if fits && needed <= e && e - s + 1 > length then
+                    start <- s
+                    length <- e - s + 1
+                e <- e + 1
+            s <- s + 1
+        if length >= 2 then
+            found.Add (struct (start, length))
+            left.Push (struct (start + length, high))
+            left.Push (struct (low, start))
+    List.ofSeq found
 
 /// The runs two copy candidates share, as each has them.
 let private shared a b =

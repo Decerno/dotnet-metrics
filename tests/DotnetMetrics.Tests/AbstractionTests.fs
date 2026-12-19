@@ -47,6 +47,11 @@ let private one (found: Abstraction list) =
 let private inCs methods = [ "src/A.cs", cs "A" methods ]
 
 /// An F# file of module A's definitions.
+/// Limits under which any two definitions pair, and any pattern counts.
+let private anyCopy =
+    Map [ "abstractions", Map [ "min-size", 1.0 ]
+          "duplicates", Map [ "min-tokens-fsharp", 1.0; "max-distance", 1.0 ] ]
+
 let private inFs definitions = [ "src/A.fs", "module A\n\n" + String.concat "" definitions ]
 
 /// A VB file of class A's methods, each a Sub with the given parameters and lines.
@@ -581,6 +586,19 @@ let tests =
             let found = runPatterns files
             Check.isEmpty (startingVar found) (String.concat "\n" found)
             hasPatternStarting "Audit.Record(?a, Clock.Now, User.Current, Level.Info); Done(?b);" found
+        }
+        test "an F# run doesn't take a lambda's parameter for the local it writes to" {
+            let definition name declaration param =
+                $"let {name} () =\n    {declaration}\n    Log.Write x\n    consume (fun {param} -> {param} + 1)\n    x <- x + 1\n    Audit.Record x\n\n"
+            for param in [ "x"; "y" ] do
+                let files = inFs [ definition "f1" "let mutable x = 0" param; definition "f2" "let mutable x, z = 0, 1" param ]
+                let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = anyCopy }
+                for a in r.SharedRuns.Value do Check.isFalse (a.Pattern.Contains "<-") $"{param}: {a.Pattern}"
+        }
+        test "F# code holding a local helper is no pattern, and no run crosses the helper" {
+            let definition name helper = $"let {name} (a: int) =\n    Log.Write a\n    let helper y = {helper}\n    Audit.Record a\n    Notify.Send a\n\n"
+            let r = Core.analyzeFiles (inFs [ definition "g1" "y * 2"; definition "g2" "y + 100" ]) { Core.defaultOptions with Thresholds = anyCopy }
+            for a in r.Abstractions.Value @ r.SharedRuns.Value do Check.isFalse (a.Pattern.Contains "helper") a.Pattern
         }
         test "an F# run takes the lets only it uses" {
             let definition name ps source before after =
