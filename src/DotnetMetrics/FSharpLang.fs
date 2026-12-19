@@ -798,7 +798,7 @@ type private Context =
       Types: string list
       /// Where record labels and named arguments start.
       Labels: Set<int * int>
-      Fields: Set<string>
+      Fields: FieldScope
       /// The attributes on those modules and types.
       TypeAttributes: AttributeUse list
       /// The framework [<Tests>] values hold tests of, if the file opens one.
@@ -1349,9 +1349,8 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
         |> Set.ofList
     let selves =
         match head with
-        | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> Set.singleton receiver.idText
-        | _ -> Set.empty
-    let selfName = Seq.tryHead selves |> Option.defaultValue ""
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> ctx.Fields.Selves.Add receiver.idText
+        | _ -> ctx.Fields.Selves
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
     let self =
         { Name = name
@@ -1372,7 +1371,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
-          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.Fields selfName false (ts |> List.filter (inRange body.Range))
+          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range))
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1529,7 +1528,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals ctx.Labels ctx.Fields "" false body
+          BodyTokens = bodyTokens structure locals ctx.Labels ctx.Fields body
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1652,7 +1651,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
 
 /// Only binding heads introduce fields. Locals in their initializers belong
 /// to those expressions, as do the arguments of class-local functions.
-let private fields (ms: SynMemberDefn list) =
+let private fields (ms: SynMemberDefn list) : FieldScope =
     let names (p: SynPat) =
         match p with
         | SynPat.Named (ident = SynIdent (i, _)) -> Set.singleton i.idText
@@ -1677,6 +1676,10 @@ let private fields (ms: SynMemberDefn list) =
             | _ -> ()
     }
     |> Set.ofSeq
+    |> fun names ->
+        let selves =
+            ms |> List.tryPick (function SynMemberDefn.ImplicitCtor (selfIdentifier = Some self) -> Some self.idText | _ -> None)
+        { Bare = names; Qualified = names; Selves = Option.toList selves |> Set.ofList }
 
 let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typeInfo = SynComponentInfo (attributes = attrs; longId = ids; typeParams = typars); typeRepr = repr; members = ms)) =
     let name = longName ids
@@ -1710,7 +1713,7 @@ and private moduleOrNamespace ctx (SynModuleOrNamespace (longId = ids; kind = ki
     let full = longName ids
     let ctx =
         if kind.IsModule then { ctx with Namespace = longName (List.truncate (ids.Length - 1) ids); Types = [ (List.last ids).idText ]; TypeAttributes = attributeUses (rangeText ctx.Lines) attrs }
-        else { ctx with Namespace = full; Types = []; Fields = Set.empty; TypeAttributes = [] }
+        else { ctx with Namespace = full; Types = []; Fields = FieldScope.empty; TypeAttributes = [] }
     let inner = decls ctx (if kind.IsModule then full else "") ds
     let declared =
         if kind.IsModule then
@@ -1892,7 +1895,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; Fields = Set.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty

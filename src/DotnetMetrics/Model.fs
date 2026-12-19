@@ -155,14 +155,21 @@ type Term =
       /// x = x + e: a parameter at a node goes at its copy too.
       Echoes: Echo array }
 
+/// What a body token names. A self qualifier is the this, Me or self before
+/// a field, followed by the dot.
+type BodyRole =
+    | Other = 0uy
+    | Local = 1uy
+    | Field = 2uy
+    | SelfQualifier = 3uy
+
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
 /// separator, as its language reads them, saying nothing copied alone.
-/// The field comparison alone uses Field and LocalUse. LocalUse excludes
-/// member names and follows VB casing rules. Local preserves the original
-/// spelling-based comparison for exact groups and clone windows.
 [<Struct>]
-type BodyToken = { Line: int; Text: string; Local: bool; LocalUse: bool; Field: bool; Structure: bool }
+type BodyToken =
+    { Line: int; Text: string; Role: BodyRole; Structure: bool }
+    member t.Local = t.Role = BodyRole.Local
 
 /// One definition as a language adapter reads it.
 type ParsedUnit =

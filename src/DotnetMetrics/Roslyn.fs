@@ -34,8 +34,8 @@ let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =
     |> Set.ofSeq
 
 /// Read each containing type once per file. A nested type has its own fields.
-let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Set<string>) =
-    let cache = System.Collections.Generic.Dictionary<SyntaxNode, Set<string>> ()
+let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Syntax.FieldScope) =
+    let cache = System.Collections.Generic.Dictionary<SyntaxNode, Syntax.FieldScope> ()
     fun (node: SyntaxNode) ->
         node.Ancestors ()
         |> Seq.tryPick (function
@@ -47,4 +47,4 @@ let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Set<string>) =
                     cache[t] <- fields
                     Some fields
             | _ -> None)
-        |> Option.defaultValue Set.empty
+        |> Option.defaultValue Syntax.FieldScope.empty

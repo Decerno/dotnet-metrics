@@ -65,35 +65,44 @@ let structural (operators: Set<string>) (texts: Set<string>) (t: Token) =
     | Identifier
     | Operator -> texts.Contains t.Text
 
+/// How a body reaches the fields of its own instance, in the adapter's spelling.
+type FieldScope =
+    { /// Reached by an unqualified name.
+      Bare: Set<string>
+      /// Reached through a self qualifier.
+      Qualified: Set<string>
+      Selves: Set<string> }
+
+module FieldScope =
+    let empty = { Bare = Set.empty; Qualified = Set.empty; Selves = Set.empty }
+
 let private qualifiers = set [ "."; "?." ]
 
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls
 /// structure marked as such. A name after a qualifier, or at one of labels
-/// (a named argument, an initializer's member, a type), is never a local.
-/// Only a declared field may absorb a self qualifier, and only when comparing
-/// repeated bodies.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (fields: Set<string>) self ignoreCase (tokens: Token seq) : BodyToken array =
-    let nameOf (name: string) = if ignoreCase then name.ToLowerInvariant () else name
-    let localNames = if ignoreCase then Set.map nameOf locals else locals
+/// (a named argument, an initializer's member, a type), is never a local;
+/// only scope's fields are fields.
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (scope: FieldScope) (tokens: Token seq) : BodyToken array =
     let ts = literals tokens |> Array.ofList
+    let roles = Array.create ts.Length BodyRole.Other
+    let qualified i = i > 0 && qualifiers.Contains ts[i - 1].Text
+    for i in 0 .. ts.Length - 1 do
+        let t = ts[i]
+        if t.Kind = Identifier && not (labels.Contains (t.Line, t.Column)) then
+            if not (qualified i) then
+                if locals.Contains t.Text then roles[i] <- BodyRole.Local
+                elif scope.Bare.Contains t.Text then roles[i] <- BodyRole.Field
+            elif ts[i - 1].Text = "." && i >= 2 && scope.Selves.Contains ts[i - 2].Text && not (qualified (i - 2)) && scope.Qualified.Contains t.Text then
+                roles[i] <- BodyRole.Field
+                roles[i - 2] <- BodyRole.SelfQualifier
     ts
     |> Array.mapi (fun i t ->
-        let previous = if i > 0 then ts[i - 1].Text else ""
-        let qualifier = if i > 1 then ts[i - 2].Text else ""
-        let identifier = t.Kind = Identifier && not (labels.Contains (t.Line, t.Column))
-        let name = if identifier then nameOf t.Text else t.Text
-        let local = identifier && locals.Contains t.Text && not (qualifiers.Contains previous)
-        let qualified = previous = "." || previous = "?." || previous = "->" || previous = "::"
-        let own = previous = "." && qualifier <> "" && nameOf qualifier = self
-        let localUse = not qualified && (local || (ignoreCase && identifier && localNames.Contains name))
-        let field = identifier && fields.Contains name && (own || (not qualified && not localUse))
+        let role = roles[i]
         { BodyToken.Line = t.Line
           Text = if t.Kind = StringLiteral then "\"\"" else System.String.Intern t.Text
-          Local = local
-          LocalUse = localUse
-          Field = field
-          Structure = local || t.Kind = StringLiteral || structure t })
+          Role = role
+          Structure = role = BodyRole.Local || role = BodyRole.SelfQualifier || t.Kind = StringLiteral || structure t })
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 

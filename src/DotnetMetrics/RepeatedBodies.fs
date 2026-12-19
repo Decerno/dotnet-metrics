@@ -73,25 +73,25 @@ let private trivial (body: Body) =
     && names.Length <= 1 + assignments
     && Seq.forall plain (seq { 0 .. ts.Length - 1 })
 
-/// Only the current instance may qualify a marked field. Skip that prefix
-/// here so clone windows and the original comparison see the source tokens.
+/// Fields and locals numbered apart, self qualifiers dropped.
 let private fieldKey (body: Body) =
     let locals = Dictionary<string, int> ()
     let fields = Dictionary<string, int> ()
+    let names = ResizeArray<string> ()
     let tokens = body.Tokens
     let normalized = ResizeArray<string> (tokens.Length)
     let mutable i = 0
     while i < tokens.Length do
-        if i + 2 < tokens.Length && tokens[i + 1].Text = "." && tokens[i + 2].Field then
-            i <- i + 2
         let t = tokens[i]
-        let name = if body.Language = "vb" then t.Text.ToLowerInvariant () else t.Text
-        normalized.Add (
-            if t.Field then "#" + string (number fields name)
-            elif t.LocalUse then "$" + string (number locals name)
-            else name)
+        match t.Role with
+        | BodyRole.SelfQualifier -> i <- i + 1
+        | BodyRole.Field ->
+            if not (fields.ContainsKey t.Text) then names.Add t.Text
+            normalized.Add ("#" + string (number fields t.Text))
+        | BodyRole.Local -> normalized.Add ("$" + string (number locals t.Text))
+        | _ -> normalized.Add t.Text
         i <- i + 1
-    String.concat "\u0000" normalized, normalized.Count, List.ofSeq fields.Keys
+    String.concat "\u0000" normalized, normalized.Count, List.ofSeq names
 
 let private group language count renamed sites =
     let places = sites |> Seq.distinct |> Seq.sortBy Clones.byPlace |> List.ofSeq
@@ -109,7 +109,7 @@ let private exactGroups (bodies: Body seq) =
 
 let private fieldGroups minimum (existing: HashSet<Place>) (bodies: Body seq) =
     bodies
-    |> Seq.filter (fun b -> Array.exists _.Field b.Tokens)
+    |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field))
     |> Seq.choose (fun b ->
         let key, count, names = fieldKey b
         if count < minimum then None else Some ((b.Language, key, count), (b, names)))
@@ -123,7 +123,7 @@ let private fieldGroups minimum (existing: HashSet<Place>) (bodies: Body seq) =
         // tuple has no field variation and the original exact key applies.
         let spellingOnly =
             not renamed
-            && (language = "vb" || sites |> Seq.exists (fun (b, _) -> b.Tokens.Length > count))
+            && sites |> Seq.exists (fun (b, _) -> b.Tokens.Length > count)
             && sites |> Seq.forall (fun (b, _) ->
                 b.Place.Path = first.Place.Path && b.Container = first.Container && not (existing.Contains b.Place))
         if renamed || spellingOnly then

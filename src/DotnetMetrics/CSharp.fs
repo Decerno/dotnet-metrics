@@ -108,6 +108,7 @@ let private fields (t: TypeDeclarationSyntax) =
             | _ -> ()
     }
     |> Set.ofSeq
+    |> fun names -> { Bare = names; Qualified = names; Selves = set [ "this" ] }
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -741,7 +742,7 @@ let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (fieldsOf n) "this" false (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (fieldsOf n) (bodyCode helperSpans n)
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token

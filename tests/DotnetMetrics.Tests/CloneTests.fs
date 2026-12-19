@@ -19,8 +19,10 @@ let private range a b = { FromLine = a; ToLine = b }
 
 let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }
 
+let private role local = if local then BodyRole.Local else BodyRole.Other
+
 /// A token standing for a line of code that names something.
-let private token line text = { Line = line; Text = text; Local = false; LocalUse = false; Field = false; Structure = false }
+let private token line text = { Line = line; Text = text; Role = BodyRole.Other; Structure = false }
 
 /// A unit whose body lines are texts, one a line from firstLine on, each line
 /// one token, so that a window of 4 is four lines.
@@ -175,7 +177,7 @@ let tests =
         ]
         testList "windows" [
             let tokens (spec: (int * string) list) =
-                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Local = text.StartsWith "$"; LocalUse = text.StartsWith "$"; Field = false; Structure = text.StartsWith "$" }) |> Array.ofList
+                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Role = role (text.StartsWith "$"); Structure = text.StartsWith "$" }) |> Array.ofList
             test "every run of window tokens is a window, over the lines it spans" {
                 let ts = tokens [ 3, "a"; 5, "b"; 5, "c"; 7, "d"; 9, "e" ]
                 Check.equal (Clones.keys 4 ts).Length 2 ""
@@ -198,7 +200,7 @@ let tests =
         ]
         testList "structure" [
             test "a window of structure where it occurs counts there for nothing, even when it carries elsewhere" {
-                let tok line text local = { Line = line; Text = text; Local = local; LocalUse = local; Field = false; Structure = true }
+                let tok line text local = { Line = line; Text = text; Role = role local; Structure = true }
                 let unit path tokens : Clones.Unit = { Place = place path 1 10; Language = "cs"; Tokens = tokens }
                 let call path = unit path [| tok 2 "return" false; tok 2 "f" true; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
                 let tuple = unit "c.cs" [| tok 2 "return" false; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
@@ -229,7 +231,7 @@ let tests =
                 let carry spec =
                     spec
                     |> List.map (fun (text: string) ->
-                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Local = text.StartsWith "$"; LocalUse = text.StartsWith "$"; Field = false; Structure = text.StartsWith "$" || text.EndsWith "!" })
+                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Role = role (text.StartsWith "$"); Structure = text.StartsWith "$" || text.EndsWith "!" })
                     |> Array.ofList
                     |> Clones.carriers 3
                     |> List.ofArray
@@ -324,6 +326,78 @@ let f x =
                 Check.isTrue g.FieldsRenamed "no exact copy"
                 Check.equal g.TokenCount 11 "field and parameter get independent slots"
             }
+            test "an initializer's members, named arguments and types are not fields" {
+                let r = analyze [ "Reading.cs", """class Reading {
+                    int Low { get; set; }
+                    int High { get; set; }
+                    Color Color;
+                    Shade Shade;
+                    Reading A() { return new Reading { Low = 1, Kind = 2 }; }
+                    Reading B() { return new Reading { High = 1, Kind = 2 }; }
+                    void C() { Make(Low: 1, Kind: 2); }
+                    void D() { Make(High: 1, Kind: 2); }
+                    void E() { Color c = Pick(); Use(c); }
+                    void F() { Shade c = Pick(); Use(c); }
+                }""" ]
+                Check.isEmpty r.RepeatedBodies ""
+            }
+            test "a VB initializer's members and named arguments are not fields" {
+                let source = """Class Reading
+    Property Low As Integer
+    Property High As Integer
+    Function A() As Reading
+        Return New Reading With {.Low = 1, .Kind = 2}
+    End Function
+    Function B() As Reading
+        Return New Reading With {.High = 1, .Kind = 2}
+    End Function
+    Sub C()
+        Make(Low:=1, Kind:=2)
+    End Sub
+    Sub D()
+        Make(High:=1, Kind:=2)
+    End Sub
+End Class"""
+                let r = analyze [ "Reading.vb", source ]
+                Check.isEmpty r.RepeatedBodies ""
+            }
+            test "F# record labels and named arguments are not fields" {
+                let source = """module M
+type Store(low: int, high: int) =
+    member _.A() = { low = 1; kind = 2 }
+    member _.B() = { high = 1; kind = 2 }
+    member _.C() = make(low = 1, kind = 2)
+    member _.D() = make(high = 1, kind = 2)
+"""
+                let r = analyze [ "Store.fs", source ]
+                Check.isEmpty r.RepeatedBodies ""
+            }
+            test "MyClass and an F# constructor's self identifier qualify fields" {
+                let vbSource = """Class Store
+    Private first, second As IStore
+    Sub A(key As Integer)
+        MyClass.first.Save(key)
+    End Sub
+    Sub B(key As Integer)
+        second.Save(key)
+    End Sub
+End Class"""
+                let vb = analyze [ "Store.vb", vbSource ]
+                Check.isTrue (List.exactlyOne vb.RepeatedBodies).FieldsRenamed "VB"
+                let fsSource = """module M
+type Store(first: IStore) as self =
+    member val Second = first
+    member _.A(key) = self.Second.Save(key)
+    member _.B(key) = first.Save(key)
+"""
+                let fs = analyze [ "Store.fs", fsSource ]
+                Check.isTrue (List.exactlyOne fs.RepeatedBodies).FieldsRenamed "F#"
+            }
+            test "a self qualifier is marked, apart from the field it qualifies" {
+                let f = Core.analyzeSource "Store.cs" "class Store { int x; int Run() { Log(); return this.x; } }"
+                let roles = f.Functions.Head.BodyTokens |> Array.map (fun t -> t.Text, t.Role) |> List.ofArray
+                Check.equal (List.skip 4 roles) [ "return", BodyRole.Other; "this", BodyRole.SelfQualifier; ".", BodyRole.Other; "x", BodyRole.Field; ";", BodyRole.Other ] ""
+            }
             test "field reuse and local reuse must both agree" {
                 let r = analyze [ "Store.cs", """class Store {
                     IStore a, b;
@@ -361,8 +435,7 @@ let f x =
                 }"""
                 let tokens = f.Functions.Head.BodyTokens |> Array.filter (fun t -> t.Text = "port")
                 Check.isTrue tokens[0].Local "shadowing parameter"
-                Check.isFalse tokens[0].Field ""
-                Check.isTrue tokens[1].Field "explicit instance"
+                Check.equal tokens[1].Role BodyRole.Field "explicit instance"
             }
             test "VB field and property names ignore case, including Me and shadowing" {
                 let source = """Class Store
@@ -701,6 +774,7 @@ let d size = Lib.Factory.Make (size = size)
     End Function
 End Class"""
                 let g = List.exactlyOne (analyze [ "Acc.vb", source ]).RepeatedBodies
+                Check.isFalse g.FieldsRenamed "exact"
                 Check.equal g.Definitions.Length 2 ""
             }
         ]
@@ -810,7 +884,7 @@ End Class"""
             }
             test "shared tokens are counted once each" {
                 Check.equal (Clones.tokenEntropy [ token 1 "a"; token 1 "b"; token 2 "a"; token 2 "b" ]) 1.0 "two tokens, equally often"
-                Check.equal (Clones.tokenEntropy [ { token 1 "a" with Local = true }; token 1 "a" ]) 1.0 "a local is not the name it shadows"
+                Check.equal (Clones.tokenEntropy [ { token 1 "a" with Role = BodyRole.Local }; token 1 "a" ]) 1.0 "a local is not the name it shadows"
                 Check.isTrue (Clones.tokenEntropy (closers |> List.map (token 1)) < Clones.minEntropy) "closers"
             }
             test "min-entropy drops partners that share only repetitive lines" {

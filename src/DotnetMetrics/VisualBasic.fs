@@ -110,6 +110,7 @@ let private fields (t: TypeBlockSyntax) =
             | _ -> ()
     }
     |> Set.ofSeq
+    |> fun names -> { Bare = names; Qualified = names; Selves = set [ "me"; "myclass" ] }
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -885,7 +886,7 @@ let private unitOf fieldsOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) 
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure (Set.map lower ls) (labels namesOther n) (fieldsOf n) "me" true (bodyCode n |> Seq.map lowerNames)
+      BodyTokens = bodyTokens structure (Set.map lower ls) (labels namesOther n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
       Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)

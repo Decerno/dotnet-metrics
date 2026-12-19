@@ -348,8 +348,10 @@ The field comparison uses declarations visible in the enclosing type.
 It recognizes C# fields, properties and primary constructor parameters,
 VB fields and properties (case-insensitive), and F# primary constructor
 parameters, class `let` bindings and properties. A local name takes priority
-over an unqualified field. The field comparison skips `this.`, `Me.` and F#
-self qualifiers on declared fields. Within one type, otherwise unmatched
+over an unqualified field. The field comparison skips `this.`, `Me.`,
+`MyClass.` and F# self identifiers, the member's or the type's `as self`, on
+declared fields. Named arguments, initializer members, record labels and
+types are not fields. Within one type, otherwise unmatched
 uses of the same field with and without a qualifier count as an exact
 match. Across types, a field-renamed group requires different field names.
 Members on other objects retain their names.
