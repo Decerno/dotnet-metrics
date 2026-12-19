@@ -336,9 +336,13 @@ let private bodyCode (n: SyntaxNode) =
 
 let private lower (name: string) = name.ToLowerInvariant ()
 
-/// The ByRef parameters of a file's methods, by the method's name, lowered:
-/// each one's position and name. VB marks them only where they are declared.
-type private ByRefs = Map<string, Set<int * string>>
+/// A method of the file as a call reads it: how many arguments it takes, and
+/// its ByRef parameters' positions and names, lowered.
+type private Overload = { Required: int; Total: int; ByRef: Set<int * string> }
+
+/// The methods of a file, by their lowered name, each overload apart. VB marks
+/// ByRef only where a method is declared.
+type private ByRefs = Map<string, Overload list>
 
 let private byRefs (nodes: SyntaxNode list) : ByRefs =
     nodes
@@ -349,19 +353,58 @@ let private byRefs (nodes: SyntaxNode list) : ByRefs =
             | :? DeclareStatementSyntax as d -> d.Identifier.ValueText
             | _ -> ""
         match n with
-        | :? MethodBaseSyntax as m when name <> "" && not (isNull m.ParameterList) ->
-            m.ParameterList.Parameters
-            |> Seq.indexed
-            |> Seq.filter (fun (_, p) -> p.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.ByRefKeyword))
-            |> Seq.map (fun (i, p) -> lower name, (i, lower p.Identifier.Identifier.ValueText))
-            |> List.ofSeq
+        | :? MethodBaseSyntax as m when name <> "" ->
+            let ps = if isNull m.ParameterList then [] else List.ofSeq m.ParameterList.Parameters
+            let has kind (p: ParameterSyntax) = p.Modifiers |> Seq.exists (fun t -> t.IsKind kind)
+            let byRef =
+                ps
+                |> List.indexed
+                |> List.filter (snd >> has SyntaxKind.ByRefKeyword)
+                |> List.map (fun (i, p) -> i, lower p.Identifier.Identifier.ValueText)
+                |> Set.ofList
+            let total = if ps |> List.exists (has SyntaxKind.ParamArrayKeyword) then System.Int32.MaxValue else ps.Length
+            [ lower name, { Required = ps |> List.filter (has SyntaxKind.OptionalKeyword >> not) |> List.length; Total = total; ByRef = byRef } ]
         | _ -> [])
     |> List.groupBy fst
-    |> List.map (fun (name, ps) -> name, ps |> List.map snd |> Set.ofList)
+    |> List.map (fun (name, os) -> name, List.map snd os)
     |> Map.ofList
 
-/// Can the call write to a? So it does when a method of that name in the file
-/// takes it ByRef, and for the last argument of a Try method, as of TryParse.
+/// Does a, the last argument of a Try method declared elsewhere, look like
+/// its out value: a ByRef parameter of the enclosing method, or a local
+/// declared bare or with a literal and not read before the call?
+let private outShaped (call: InvocationExpressionSyntax) (a: SimpleArgumentSyntax) =
+    match a.Expression with
+    | :? IdentifierNameSyntax as id ->
+        let name = lower id.Identifier.ValueText
+        let named (i: SyntaxToken) = lower i.ValueText = name
+        match call.Ancestors () |> Seq.tryFind (fun n -> n :? MethodBlockBaseSyntax || n :? LambdaExpressionSyntax) with
+        | None -> false
+        | Some scope ->
+            let parameter =
+                scope.DescendantNodes (fun n -> not (n :? StatementSyntax))
+                |> Seq.exists (function
+                    | :? ParameterSyntax as p -> named p.Identifier.Identifier && p.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.ByRefKeyword)
+                    | _ -> false)
+            let declared =
+                scope.DescendantNodes ()
+                |> Seq.tryPick (function
+                    | :? VariableDeclaratorSyntax as d when d.Names |> Seq.exists (fun n -> named n.Identifier) && d.SpanStart < call.SpanStart -> Some d
+                    | _ -> None)
+            match declared with
+            | Some d ->
+                let fresh = isNull d.Initializer || d.Initializer.Value :? LiteralExpressionSyntax
+                let readBefore =
+                    scope.DescendantNodes ()
+                    |> Seq.exists (function
+                        | :? IdentifierNameSyntax as other -> other.SpanStart > d.Span.End && other.SpanStart < call.SpanStart && named other.Identifier
+                        | _ -> false)
+                fresh && not readBefore
+            | None -> parameter
+    | _ -> false
+
+/// Can the call write to a? So it does when the method it calls in the file,
+/// of an overload that takes as many arguments, takes it ByRef; or, for a Try
+/// method declared elsewhere, when a has the shape of TryParse's result.
 let private writtenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
     match a.Parent.Parent with
     | :? MidExpressionSyntax -> true
@@ -372,11 +415,16 @@ let private writtenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
             | :? SimpleNameSyntax as s -> lower s.Identifier.ValueText
             | _ -> ""
         let arguments = call.ArgumentList.Arguments
-        (name.StartsWith ("try", System.StringComparison.Ordinal) && obj.ReferenceEquals (a, arguments.Last ()))
-        || (match refs.TryFind name with
-            | None -> false
-            | Some ps when a.IsNamed -> ps |> Set.exists (fun (_, p) -> p = lower a.NameColonEquals.Name.Identifier.ValueText)
-            | Some ps -> ps |> Set.exists (fun (i, _) -> i < arguments.Count && obj.ReferenceEquals (arguments[i], a)))
+        match refs.TryFind name with
+        | None ->
+            name.StartsWith ("try", System.StringComparison.Ordinal) && arguments.Count >= 2
+            && obj.ReferenceEquals (a, arguments.Last ()) && outShaped call a
+        | Some overloads ->
+            overloads
+            |> List.filter (fun o -> o.Required <= arguments.Count && arguments.Count <= o.Total)
+            |> List.exists (fun o ->
+                if a.IsNamed then o.ByRef |> Set.exists (fun (_, p) -> p = lower a.NameColonEquals.Name.Identifier.ValueText)
+                else o.ByRef |> Set.exists (fun (i, _) -> i < arguments.Count && obj.ReferenceEquals (arguments[i], a)))
     | _ -> false
 
 let private isConstant (d: LocalDeclarationStatementSyntax) = d.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.ConstKeyword)

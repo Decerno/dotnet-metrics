@@ -650,6 +650,20 @@ let tests =
             Check.isEmpty (whole "Integer.TryParse" []) "a Try method's last argument"
             Check.isEmpty (whole "Check" [ "Check", "s As String, ByRef result As Integer", [ "result = 1" ] ]) "ByRef in the file"
         }
+        test "VB: a Try method's last argument is written to only when shaped like its result" {
+            let call value = [ for i in 1 .. 3 -> $"M{i}", "k As Integer", [ value; $"If Cache.Items.TryAdd(Settings.Default.Read(Section.Main, Kind.Port, {i}), n) Then Fail(Level.Error)"; "Use(n)" ] ]
+            let whole value = patterns Map.empty (inVb (call value)) |> List.filter (fun p -> p.StartsWith "If ")
+            Check.isEmpty (whole "Dim n As Integer") "declared bare"
+            Check.isNonEmpty (whole "Dim n = Compute(k)") "computed first"
+            Check.isNonEmpty (whole "Dim n = 0 : Log(n)") "read first"
+        }
+        test "VB: ByRef parameters count only in an overload that takes as many arguments" {
+            let call = [ for i in 1 .. 3 -> $"M{i}", "", [ "Dim n = 0"; $"If Check(Settings.Default.Read(Section.Main, Kind.Port, {i}), n, Level.Info) Then Fail(Level.Error)"; "Use(n)" ] ]
+            let overloads =
+                [ "Check", "s As String, ByRef result As Integer", [ "result = 1" ]
+                  "Check", "s As String, result As Integer, level As Level", [ "Log(result)" ] ]
+            Check.isNonEmpty (patterns Map.empty (inVb (call @ overloads)) |> List.filter (fun p -> p.StartsWith "If ")) "the three-argument overload is ByVal"
+        }
         test "VB: a member of a With's target stays in the With" {
             let files =
                 inVb [ for i in 1 .. 3 ->
