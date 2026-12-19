@@ -318,6 +318,7 @@ let f x =
                 Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "A.Save"; "A.SaveAgain" ]; [ "A.Left"; "A.Right" ] ] "empty bodies and inconsistent renames aside"
                 Check.equal r.Summary.RepeatedBodies 2 ""
                 Check.stringContains (Report.render r 10) "## Repeated bodies" ""
+                Check.stringContains (Report.render r 10) "Tests aside, and empty bodies." "the floor at min-tokens 0"
                 Check.stringContains (Html.render r 10) "Repeated bodies" ""
                 use doc = JsonDocument.Parse (Json.render r)
                 Check.equal (doc.RootElement.GetProperty("repeated_bodies").GetArrayLength ()) 2 ""
