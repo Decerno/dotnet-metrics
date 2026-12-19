@@ -120,12 +120,18 @@ type TermFlags =
     /// Where a Declares node declares a local that code after it can use.
     | Outlives = 128uy
 
+/// How a language's syntax tree holds successive statements.
+type StatementLayout =
+    /// As the children of one block.
+    | Listed
+    /// As a chain of nested sequences, each a statement and the rest, as F# does.
+    | Chained
+
 /// A definition's body as a tree of syntax nodes, in preorder. A node's label
 /// is its kind and the words it holds, as an index into Terms.labels; its
 /// children follow it.
 type Term =
-    { /// F# encodes successive statements as a chain of nested sequences.
-      ChainedSequences: bool
+    { Statements: StatementLayout
       Labels: int array
       Children: int array
       Flags: TermFlags array

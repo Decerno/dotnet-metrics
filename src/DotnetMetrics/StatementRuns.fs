@@ -45,7 +45,7 @@ let private statementsOf (t: Term) (ends: int array) (chained: HashSet<int>) seq
         for _ in 1 .. t.Children[node] do
             kids.Add k
             k <- ends[k]
-        if t.ChainedSequences && kids.Count = 2 && has TermFlags.Sequence t.Flags[kids[1]] then
+        if t.Statements = Chained && kids.Count = 2 && has TermFlags.Sequence t.Flags[kids[1]] then
             out.Add kids[0]
             node <- kids[1]
             chained.Add node |> ignore
