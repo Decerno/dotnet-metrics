@@ -1017,7 +1017,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         for i in 0 .. t.Labels.Length - 1 do
             if before[ends[i]] > before[i + 1] then
                 t.Flags[i] <- t.Flags[i] &&& ~~~(TermFlags.Root ||| TermFlags.Declares)
-        Some { t with ChainedSequences = true }
+        Some { t with Statements = Chained }
     // a term is only for abstraction search: a tree it can't read costs that
     // definition its term, not the file its metrics
     with _ -> None
