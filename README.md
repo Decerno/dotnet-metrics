@@ -308,7 +308,10 @@ helper pasted into each language adapter, a forwarding call or a getter, and
 copies of code the clone filters leave out. Every nonempty body counts;
 `repeated-bodies.min-tokens` leaves out bodies under that many body tokens.
 Since strings are blanked, two methods that compare with different strings
-can group. Groups are ranked by tokens a body times the copies beyond the
+can group. A name after a dot, a named argument, an initializer's member or
+record label, and a type are not locals, so `Make(count: count)` and
+`Make(size: size)` stay distinct. An F# member's self identifier is a local.
+VB bodies match whatever their case. Groups are ranked by tokens a body times the copies beyond the
 first. Two overloads on one line are told apart by column: their names in
 every copy report then end in `[column N]`. JSON schema version 4 has
 `repeated_bodies`, each with its `language`, `tokens` and `definitions`;

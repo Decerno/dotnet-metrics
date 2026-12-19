@@ -65,18 +65,25 @@ let structural (operators: Set<string>) (texts: Set<string>) (t: Token) =
     | Identifier
     | Operator -> texts.Contains t.Text
 
+let private qualifiers = set [ "."; "?." ]
+
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls
-/// structure marked as such.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (tokens: Token seq) : BodyToken array =
-    literals tokens
-    |> List.map (fun t ->
+/// structure marked as such. A name after a qualifier, or at one of labels
+/// (a named argument, an initializer's member, a type), is never a local.
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (tokens: Token seq) : BodyToken array =
+    let ts = literals tokens |> Array.ofList
+    ts
+    |> Array.mapi (fun i t ->
         match t.Kind with
         | StringLiteral -> { BodyToken.Line = t.Line; Text = "\"\""; Local = false; Structure = true }
         | _ ->
-            let local = t.Kind = Identifier && locals.Contains t.Text
+            let local =
+                t.Kind = Identifier
+                && locals.Contains t.Text
+                && not (i > 0 && qualifiers.Contains ts[i - 1].Text)
+                && not (labels.Contains (t.Line, t.Column))
             { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t })
-    |> Array.ofList
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 

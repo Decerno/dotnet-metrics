@@ -217,13 +217,13 @@ let tests =
             test "each language marks what says nothing copied alone" {
                 Check.equal (named "A.cs" "A" (csStructure "A" "Alpha")) [ "Alpha"; "AlphaDone" ] "C# braces, else, return $0 ;"
                 Check.equal (named "A.cs" "C" (csStructure "A" "Alpha")) [ "AlphaFound" ] "C# var, return true/false ;"
-                Check.equal (named "A.vb" "A" (vbStructure "A" "Alpha")) [ "Alpha"; "AlphaDone" ] "VB Else, End If, Return True"
+                Check.equal (named "A.vb" "A" (vbStructure "A" "Alpha")) [ "alpha"; "alphadone" ] "VB Else, End If, Return True"
                 Check.equal (named "A.fs" "a" (fsStructure "A" "alpha")) [ "alpha" ] "F# |, ->, Some, None"
                 let csGuard = "class A {\n  bool G(object x) {\n    if (x is null) { return false; }\n    return x is bool;\n  }\n}\n"
                 Check.equal (named "A.cs" "G" csGuard) [ "is"; "is" ] "C# keywords that are operators count"
                 let vbGuard =
                     "Class A\n  Function G(x As Object) As Boolean\n    If x IsNot Nothing AndAlso TypeOf x Is Boolean Then\n      Return CType(x, Boolean)\n    End If\n    Return False\n  End Function\nEnd Class\n"
-                Check.equal (named "A.vb" "G" vbGuard) [ "IsNot"; "AndAlso"; "TypeOf"; "Is"; "CType" ] "and VB's"
+                Check.equal (named "A.vb" "G" vbGuard) [ "isnot"; "andalso"; "typeof"; "is"; "ctype" ] "and VB's"
             }
             test "a window carries more than structure with a name, an operator, or a call or index of a local" {
                 let carry spec =
@@ -331,6 +331,67 @@ let f x =
                 for bad in [ -1.0; 2.5 ] do
                     Check.isNonEmpty (Thresholds.problems (limit "repeated-bodies" "min-tokens" bad)) (string bad)
                 Check.isEmpty (Thresholds.problems (limit "repeated-bodies" "min-tokens" 0.0)) ""
+            }
+            test "named arguments, initializer members and qualified names are not locals" {
+                let r = analyze [ "Build.cs", """class Build {
+                    void A(int count) { Make(count: count); }
+                    void B(int size) { Make(size: size); }
+                    Opt C(int width) { return new Opt { width = width }; }
+                    Opt D(int height) { return new Opt { height = height }; }
+                    void E(int x, int y) { this.x = x; this.y = y; }
+                    void F(int w, int h) { this.w = w; this.h = h; }
+                    object G(int left) { return new { left = left }; }
+                    object H(int right) { return new { right = right }; }
+                }""" ]
+                Check.isEmpty r.RepeatedBodies ""
+            }
+            test "a VB initializer's members and named arguments are not locals" {
+                let source = """Class Build
+    Function A(low As Integer) As Reading
+        Return New Reading With {.low = low}
+    End Function
+    Function B(high As Integer) As Reading
+        Return New Reading With {.high = high}
+    End Function
+    Sub C(low As Integer)
+        Make(low:=low)
+    End Sub
+    Sub D(high As Integer)
+        Make(high:=high)
+    End Sub
+End Class"""
+                Check.isEmpty (analyze [ "Build.vb", source ]).RepeatedBodies ""
+            }
+            test "F# named arguments and record labels are not locals, and a self identifier is" {
+                let source = """module M
+let a count = make(count = count)
+let b size = make(size = size)
+let c width = { width = width }
+let d height = { height = height }
+let e left = {| left = left |}
+let f right = {| right = right |}
+let g (top: Opt) = { top with top = 1 }
+let h (bottom: Opt) = { bottom with bottom = 1 }
+type T() =
+    member this.Add(v) = this.Push(v) + 1
+type U() =
+    member self.Add(v) = self.Push(v) + 1
+"""
+                let g = List.exactlyOne (analyze [ "Build.fs", source ]).RepeatedBodies
+                Check.equal (g.Definitions |> List.map _.Name) [ "M.T.Add"; "M.U.Add" ] ""
+            }
+            test "VB bodies match whatever their case" {
+                let source = """Class Acc
+    Private _x As Integer
+    Function A(acc As Integer) As Integer
+        Return acc + Me._x
+    End Function
+    Function B(ACC As Integer) As Integer
+        return ACC + me._X
+    End Function
+End Class"""
+                let g = List.exactlyOne (analyze [ "Acc.vb", source ]).RepeatedBodies
+                Check.equal g.Definitions.Length 2 ""
             }
         ]
         testList "detection" [

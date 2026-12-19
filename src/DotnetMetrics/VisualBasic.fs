@@ -92,6 +92,10 @@ let private locals (n: SyntaxNode) =
     |> Seq.filter (fun s -> s <> "" && s |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_'))
     |> Set.ofSeq
 
+/// An identifier naming a parameter or a type.
+let private namesOther (id: IdentifierNameSyntax) =
+    id.Parent :? NameColonEqualsSyntax || SyntaxFacts.IsInTypeOnlyContext id
+
 // --- decisions and flow ---------------------------------------------------
 
 let private decision (n: SyntaxNode) =
@@ -639,6 +643,13 @@ let private termOf (refs: ByRefs) (locals: Set<string>) (n: SyntaxNode) =
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
     b.Term
 
+/// VB names ignore case: body tokens spell names and keywords in lower case.
+let private lowerNames (t: Token) =
+    match t.Kind with
+    | Identifier
+    | Keyword -> { t with Text = lower t.Text }
+    | _ -> t
+
 let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
@@ -670,7 +681,7 @@ let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedU
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize (locals n) code
-      BodyTokens = bodyTokens structure (locals n) (bodyCode n)
+      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (bodyCode n |> Seq.map lowerNames)
       Term = Some (termOf refs (locals n) n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)

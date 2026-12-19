@@ -329,6 +329,36 @@ let private boundNames (o: obj) =
         | _ -> None)
     |> Set.ofSeq
 
+/// Where the names that label rather than refer start: record and anonymous
+/// record fields, and named arguments, which read like comparisons.
+let private labelsIn (tree: ParsedInput) =
+    let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
+    let named =
+        function
+        | Infix ("op_Equality", SynExpr.Ident name, _) -> [ at name ]
+        | _ -> []
+    let arguments =
+        function
+        | SynExpr.Tuple (exprs = es) -> es |> List.collect named
+        | e -> named e
+    everything (fun _ -> true) tree
+    |> Seq.collect (fun o ->
+        match o with
+        | :? SynExprRecordField as f ->
+            let (SynExprRecordField (fieldName = (SynLongIdent (id = ids), _))) = f
+            ids |> List.map at
+        | :? NamePatPairField as f ->
+            let (NamePatPairField (fieldName = SynLongIdent (id = ids))) = f
+            ids |> List.map at
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.App (isInfix = false; argExpr = SynExpr.Paren (expr = args))
+            | SynExpr.New (expr = SynExpr.Paren (expr = args)) -> arguments args
+            | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.collect (fun (SynLongIdent (id = ids), _, _) -> ids |> List.map at)
+            | _ -> []
+        | _ -> [])
+    |> Set.ofSeq
+
 // --- tokens ---------------------------------------------------------------
 
 let private closingTokens = set [ ")"; "]"; "}"; "|]"; "|}"; ">]"; ","; ";" ]
@@ -485,6 +515,8 @@ type private Context =
       /// The modules and types around a declaration as runners name them,
       /// outermost first, generic types with their arity.
       Types: string list
+      /// Where record labels and named arguments start.
+      Labels: Set<int * int>
       /// The attributes on those modules and types.
       TypeAttributes: AttributeUse list
       /// The framework [<Tests>] values hold tests of, if the file opens one.
@@ -1009,6 +1041,10 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
         | _ -> []
         |> List.map (fun i -> i.idRange.StartLine, i.idRange.StartColumn + 1)
         |> Set.ofList
+    let selves =
+        match head with
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> Set.singleton receiver.idText
+        | _ -> Set.empty
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
     let self =
         { Name = name
@@ -1029,7 +1065,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
-          BodyTokens = bodyTokens structure locals (ts |> List.filter (inRange body.Range))
+          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels (ts |> List.filter (inRange body.Range))
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1186,7 +1222,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals body
+          BodyTokens = bodyTokens structure locals ctx.Labels body
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1518,7 +1554,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn tree; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty
