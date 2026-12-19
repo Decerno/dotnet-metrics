@@ -570,8 +570,9 @@ benchmarks/run.sh --update aspnetcore               # record this run as the new
 
 It records wall time and peak memory, and counts: files analyzed and not
 analyzed, functions, source lines, tests and the files that hold them,
-generated and excluded files left out by rule, near-duplicate pairs, clones and
-clone families. It prints what changed since the recorded results. Time and
+generated and excluded files left out by rule, near-duplicate pairs, clones,
+clone families, repeated-body groups, abstraction opportunities and shared
+statement runs. It prints what changed since the recorded results. Time and
 memory are only reported; counts that differ exit 3, so a change that moves
 them is either a bug or recorded with `--update`.
 
