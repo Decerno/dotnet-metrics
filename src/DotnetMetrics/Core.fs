@@ -423,7 +423,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.IncludeTests files
-    let repeated = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
+    let repeated, repeatedSeeds = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
     let found =
@@ -443,7 +443,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
-            let seeds = runSeeds clones duplicates repeated
+            let seeds = runSeeds clones duplicates repeatedSeeds
             Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
