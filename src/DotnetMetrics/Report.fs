@@ -271,14 +271,22 @@ let repeatedIntro (limits: Limits) inTests =
        elif inTests then "Test code included, marked (test); empty bodies aside."
        else "Tests aside, and empty bodies.")
 
+/// A language as its users write it.
+let languageName =
+    function
+    | "csharp" -> "C#"
+    | "fsharp" -> "F#"
+    | "vb" -> "VB"
+    | id -> id
+
 let renderRepeatedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)
     "## Repeated bodies\n\n" + repeatedIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if r.RepeatedBodies.IsEmpty then "_none_\n"
        else
-           "| Tokens | Copies | Definitions |\n|---|---|---|\n"
+           "| Language | Tokens | Copies | Definitions |\n|---|---|---|---|\n"
            + (r.RepeatedBodies |> List.truncate top |> List.map (fun g ->
-                $"| {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
+                $"| {languageName g.Language} | {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
            + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 

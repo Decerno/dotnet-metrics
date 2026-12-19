@@ -319,6 +319,8 @@ let f x =
                 Check.equal r.Summary.RepeatedBodies 2 ""
                 Check.stringContains (Report.render r 10) "## Repeated bodies" ""
                 Check.stringContains (Report.render r 10) "Tests aside, and empty bodies." "the floor at min-tokens 0"
+                Check.stringContains (Report.render r 10) "| C# | 6 | 2 |" "Markdown language"
+                Check.stringContains (Html.render r 10) ">C#<" "HTML language"
                 Check.stringContains (Html.render r 10) "Repeated bodies" ""
                 use doc = JsonDocument.Parse (Json.render r)
                 Check.equal (doc.RootElement.GetProperty("repeated_bodies").GetArrayLength ()) 2 ""
