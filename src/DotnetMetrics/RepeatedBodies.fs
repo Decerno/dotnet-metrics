@@ -9,7 +9,7 @@ open System.Collections.Generic
 /// Every nonempty body: a short copy or a forwarding call is still a copy.
 let minTokens = 0
 
-type Unit = { Place: Place; Language: string; Tokens: BodyToken array }
+type Body = { Place: Place; Language: string; Tokens: BodyToken array }
 
 /// One string per body; no token holds a NUL.
 let private normalized (tokens: BodyToken array) =
@@ -69,9 +69,9 @@ let private trivial language (tokens: BodyToken array) =
 /// Groups of two or more definitions of one language sharing a body of at
 /// least minTokens, the most tokens repeated first: those to report, then
 /// all of them, the trivial too, which still seed the statement run search.
-let find minTokens (units: Unit seq) : RepeatedBody list * RepeatedBody list =
+let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
     let all =
-        units
+        bodies
         |> Seq.filter (fun u -> u.Tokens.Length >= max 1 minTokens)
         |> Seq.groupBy (fun u -> u.Language, normalized u.Tokens)
         |> Seq.choose (fun ((language, _), group) ->
