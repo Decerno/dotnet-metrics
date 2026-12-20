@@ -329,6 +329,17 @@ let private boundNames (o: obj) =
         | _ -> None)
     |> Set.ofSeq
 
+/// Is f applied to its argument as a method is: right against its
+/// parenthesis, as in make(count = 1), or named with a dot and a capital, as
+/// in Factory.Make (count = 1)? Only a method takes named arguments; a
+/// function given (x = 1), as in ignore (x = 1), is given a comparison.
+let private methodLike (flag: ExprAtomicFlag) (f: SynExpr) =
+    flag = ExprAtomicFlag.Atomic
+    || match f with
+       | SynExpr.LongIdent (longDotId = SynLongIdent (id = _ :: _ :: _ as ids))
+       | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) -> Char.IsUpper (List.last ids).idText[0]
+       | _ -> false
+
 /// Where the names that label rather than refer start: record and anonymous
 /// record fields, and named arguments, which read like comparisons.
 let private labelsIn (tree: ParsedInput) =
@@ -352,7 +363,7 @@ let private labelsIn (tree: ParsedInput) =
             ids |> List.map at
         | :? SynExpr as e ->
             match e with
-            | SynExpr.App (isInfix = false; argExpr = SynExpr.Paren (expr = args))
+            | SynExpr.App (flag = flag; isInfix = false; funcExpr = f; argExpr = SynExpr.Paren (expr = args)) when methodLike flag f -> arguments args
             | SynExpr.New (expr = SynExpr.Paren (expr = args)) -> arguments args
             | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.collect (fun (SynLongIdent (id = ids), _, _) -> ids |> List.map at)
             | _ -> []
