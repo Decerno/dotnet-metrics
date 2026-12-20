@@ -297,7 +297,10 @@ let private clones limits candidates =
 let private repeatedBodies limits candidates =
     RepeatedBodies.find (int (Thresholds.get limits "repeated-bodies" "min-tokens"))
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
-              { RepeatedBodies.Place = place; RepeatedBodies.Language = f.Language; RepeatedBodies.Tokens = fn.BodyTokens } ]
+              { RepeatedBodies.Place = place
+                RepeatedBodies.Language = f.Language
+                RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
+                RepeatedBodies.Tokens = fn.BodyTokens } ]
 
 let private nearDuplicates limits candidates =
     let limit = Thresholds.get limits "duplicates"

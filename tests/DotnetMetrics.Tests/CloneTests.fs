@@ -347,6 +347,14 @@ let f x =
                 let applied = analyze [ for i in 1 .. 2 -> $"G{i}.fs", $"module G{i}\ntype T() =\n    member _.Log(x: int) = printfn \"%%d\" x\n" ]
                 Check.equal applied.RepeatedBodies.Length 1 "an F# application still counts"
             }
+            test "a C# local named me or myclass is a local, not VB's self qualifier" {
+                for name in [ "me"; "myclass" ] do
+                    let one = $"int F(Item {name}) {{ return {name}.Value; }}"
+                    let other = "int G(Item item) { return item.Value; }"
+                    for first, second in [ one, other; other, one ] do
+                        let r = analyze [ "A.cs", $"class A {{ {first} {second} }}" ]
+                        Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name |> List.sort)) [ [ "A.F"; "A.G" ] ] $"{name}, {first} first"
+            }
             test "a C# arrow body matches the block of one statement it stands for" {
                 let r = analyze [ "Calc.cs", """class Calc {
                     int A(int a) { return Compute(a, 1); }
