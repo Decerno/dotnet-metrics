@@ -53,18 +53,19 @@ let private optionsOf (checker: FSharpChecker) (projects: Evaluated list) =
 let check (projects: Evaluated list) : Checked =
     let checker = FSharpChecker.Create ()
     let options = optionsOf checker projects
+    let project (soFar: Checked) (p: Evaluated) =
+        let o = options p
+        o.SourceFiles
+        |> Array.filter (fun f -> not (soFar.Facts.ContainsKey f) && not (f.EndsWith ".fsi"))
+        |> Array.fold
+            (fun acc file ->
+                let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
+                Checked.merge acc (Checked.ofFile file NamedArgument (FSharpLang.namedArgumentGuesses parsed.ParseTree) (settledIn check)))
+            soFar
     projects
     |> List.fold
-        (fun (soFar: Checked) p ->
-            try
-                let o = options p
-                o.SourceFiles
-                |> Array.filter (fun f -> not (soFar.Facts.ContainsKey f) && not (f.EndsWith ".fsi"))
-                |> Array.fold
-                    (fun acc file ->
-                        let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
-                        Checked.merge acc (Checked.ofFile file NamedArgument (FSharpLang.namedArgumentGuesses parsed.ParseTree) (settledIn check)))
-                    soFar
+        (fun soFar p ->
+            try Timing.timed ("semantic-check:" + Path.GetFileName p.File) (fun () -> project soFar p)
             with e -> { soFar with Failures = soFar.Failures @ [ { Project = p.File; Stage = TypeCheck; Reason = e.Message } ] })
         Checked.empty
 
