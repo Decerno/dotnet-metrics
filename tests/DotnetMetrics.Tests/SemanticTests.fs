@@ -121,6 +121,13 @@ let tests =
             let built = (analyzed true (builtIn tree [ "Lib/Lib.csproj" ])).Semantic.Value
             Check.equal (built.Failures, built.FilesChecked, built.Overturned.Length) ([], 1, 1) "once built, Shelf.Take is found to take n ByRef"
         }
+        test "a source excluded from a project checked whole adds no place settled or overturned" {
+            let tree = copied []
+            let s = (Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = true; Exclude = [ "Named/Named.fs" ] }).Semantic.Value
+            Check.equal (s.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path) |> List.distinct) [ "ByRef/Calls.vb"; "Counter/Counter.vb" ] ""
+            Check.isTrue (s.Settled < semantic.Value.Semantic.Value.Settled) "Named.fs's places aren't counted"
+            Check.isFalse ((Program.semanticNotes s).Contains "Named.fs") ""
+        }
         test "a project file ignored or excluded is neither restored nor reported" {
             use tree = new TempTree ([ for d in [ "Kept"; "Excluded"; "Ignored" ] -> $"{d}/{d}.fsproj", "<Project" ])
             let r = Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = true; Exclude = [ "Excluded/**" ]; Ignored = [ "Ignored/" ] }
