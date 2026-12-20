@@ -500,6 +500,8 @@ type LeftOut =
 type LoadStage =
     | Restore
     | DesignTimeBuild
+    /// A ProjectReference is neither built nor checked with the project.
+    | ReferenceResolution
     | TypeCheck
 
 type ProjectFailure = { Project: string; Stage: LoadStage; Reason: string }

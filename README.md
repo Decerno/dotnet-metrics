@@ -540,7 +540,9 @@ Each `.fsproj` and `.vbproj` is restored and given a design-time build with
 `dotnet msbuild`, as an IDE does, which writes to its `obj/`. The compiler's
 command line it gives is checked with FSharp.Compiler.Service or compiled with
 Roslyn. A project that fails to restore, build or check leaves its files to
-syntax, as does a file in no project and a call the check couldn't resolve.
+syntax, as does a project referencing one that is neither built nor checked
+with it, such as a C# project never built, a file in no project and a call the
+check couldn't resolve.
 What was loaded, what failed and where the types overturned the syntax goes
 to stderr. The report itself has the same shape. Restoring needs the SDK the
 project's `global.json` names. C# needs no types for these and isn't loaded.
