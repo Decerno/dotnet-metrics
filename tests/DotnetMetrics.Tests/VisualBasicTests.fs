@@ -82,6 +82,11 @@ let tests =
             Check.equal f.Name "OrderService.Classify" ""
             Check.equal (f.Line, f.EndLine) (6, 22) ""
         }
+        test "an argument in parentheses of its own is passed a copy, so syntax doesn't take it for written to" {
+            let source = "Module M\n    Sub Bump(ByRef n As Integer)\n    End Sub\n    Sub Use(n As Integer)\n        Bump(n)\n        Bump((n))\n        Bump(((n)))\n        Bump((n) + 1)\n    End Sub\nEnd Module\n"
+            let guesses = VisualBasic.byRefGuesses ((Microsoft.CodeAnalysis.VisualBasic.VisualBasicSyntaxTree.ParseText source).GetRoot ())
+            Check.equal (guesses |> List.map (fun ((line, _), written) -> line, written)) [ 5, true; 6, false; 7, false; 8, true ] "only the argument's own parentheses"
+        }
         test "properties are units" {
             let p = vb sample |> unitNamed "Name"
             Check.equal p.Kind "property" ""

@@ -407,12 +407,20 @@ let private outShaped (call: InvocationExpressionSyntax) (a: SimpleArgumentSynta
             | None -> parameter
     | _ -> false
 
+/// Is a in parentheses of its own, as n in TryParse(s, (n))? VB passes such an
+/// argument a copy, so the call can't write to it, whatever the parameter.
+let passedACopy (a: ArgumentSyntax) =
+    match a with
+    | :? SimpleArgumentSyntax as s -> s.Expression :? ParenthesizedExpressionSyntax
+    | _ -> false
+
 /// Can the call write to a, as far as the file tells? So it does when the
 /// method it calls in the file, of an overload that takes as many arguments,
 /// takes it ByRef; or, for a Try method declared elsewhere, when a has the
 /// shape of TryParse's result.
 let private guessWrittenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
     match a.Parent.Parent with
+    | _ when passedACopy a -> false
     | :? MidExpressionSyntax -> true
     | :? InvocationExpressionSyntax as call ->
         let name =
