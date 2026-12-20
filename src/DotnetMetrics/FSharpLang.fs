@@ -413,8 +413,9 @@ type private Declared =
     { Values: Collections.Generic.HashSet<string>
       Cases: Collections.Generic.Dictionary<string, Set<string>>
       Classes: Collections.Generic.Dictionary<string, ClassNames>
-      /// Module-level declarations by their path through namespaces, modules and types, innermost first.
-      Qualified: (string list * Declaration) list }
+      /// Module-level declarations by their name, each with its path through
+      /// namespaces, modules and types, innermost first, the name included.
+      Qualified: Collections.Generic.IReadOnlyDictionary<string, (string list * Declaration) list> }
 
 let private memberKindOf (SynBinding (valData = SynValData (memberFlags = flags))) = flags |> Option.map _.MemberKind
 
@@ -542,9 +543,9 @@ let private undeclaredCallee (name: string) = if Char.IsLower name[0] then Funct
 /// The file's module-level declarations whose path ends with a qualified
 /// name, given innermost first.
 let private declaredAt (d: Declared) (reversed: string list) =
-    d.Qualified
-    |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)
-    |> List.map snd
+    match d.Qualified.TryGetValue (List.head reversed) with
+    | true, named -> named |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed) |> List.map snd
+    | _ -> []
 
 let private declaredClass (d: Declared) found =
     found |> List.tryPick (function DeclaredClass name -> Some (classCallee d name) | _ -> None)
@@ -593,7 +594,7 @@ let private namesIn (tree: ParsedInput) =
         { Values = Collections.Generic.HashSet [ "base" ]
           Cases = Collections.Generic.Dictionary ()
           Classes = Collections.Generic.Dictionary ()
-          Qualified = qualifiedDeclarations tree }
+          Qualified = qualifiedDeclarations tree |> List.groupBy (fst >> List.head) |> readOnlyDict }
     let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
     let fields = Collections.Generic.HashSet<int * int> ()
     let calls = ResizeArray<(Declared -> Callee) * SynExpr> ()
@@ -616,15 +617,15 @@ let private namesIn (tree: ParsedInput) =
         | _ -> ()
     let arguments =
         [ for callee, args in calls do
-              let callee = callee declared
               let arguments =
                   match args with
                   | SynExpr.Tuple (exprs = es) -> es
                   | e -> [ e ]
-              for a in arguments do
-                  match a with
-                  | Infix ("op_Equality", SynExpr.Ident name, _) -> at name, takesNamed name.idText callee
-                  | _ -> () ]
+              let names = arguments |> List.choose (function Infix ("op_Equality", SynExpr.Ident name, _) -> Some name | _ -> None)
+              if not names.IsEmpty then
+                  let callee = callee declared
+                  for name in names do
+                      at name, takesNamed name.idText callee ]
     fields, arguments
 
 /// Where each name of an argument `name = value` starts, and whether syntax

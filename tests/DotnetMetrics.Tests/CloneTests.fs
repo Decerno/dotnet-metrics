@@ -511,6 +511,23 @@ let d y = new M.MemoryStream(y = 1)
                 let groups = (analyze [ "Streams.fs", source ]).RepeatedBodies
                 Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.c"; "M.d" ] ] "System.IO.MemoryStream takes buffer and capacity by name; M.MemoryStream takes only count"
             }
+            test "an F# file of thousands of bindings, each calling the one before, still tells named arguments from comparisons" {
+                let bindings = [ for i in 1 .. 3000 -> $"let v{i} n = v{i - 1} (n)" ] |> String.concat "\n"
+                let source = $"""module M
+type Fish(count: int, size: int) =
+    member _.Count = count
+let v0 n = n
+{bindings}
+let a count = Fish(count = count)
+let b size = Fish(size = size)
+let c x xs = List.contains (x = 1) xs
+let d y xs = List.contains (y = 1) xs
+let e count = Inner.Fish.Make(count = count)
+let f size = Inner.Fish.Make(size = size)
+"""
+                let groups = (analyze [ "Many.fs", source ]).RepeatedBodies
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.c"; "M.d" ] ] ""
+            }
             test "an F# comparison passed to a lowercase function of a module the file doesn't declare is no named argument" {
                 let source = """module M
 let t1 (x: int) (s: string) =
