@@ -9,7 +9,12 @@ open System.Collections.Generic
 /// Every nonempty body: a short copy or a forwarding call is still a copy.
 let minTokens = 0
 
-type Body = { Place: Place; Language: string; Tokens: BodyToken array }
+type Body =
+    { Place: Place
+      Language: string
+      /// This, Me and the like: what its language names the object it reaches into by.
+      SelfQualifiers: Set<string>
+      Tokens: BodyToken array }
 
 /// One string per body; no token holds a NUL.
 let private normalized (tokens: BodyToken array) =
@@ -24,20 +29,18 @@ let private normalized (tokens: BodyToken array) =
     |> Array.map (fun t -> if t.Local then $"${local t.Text}" else t.Text)
     |> String.concat "\u0000"
 
-let private selfQualifiers = set [ "this"; "me"; "myclass" ]
-
 let private plumbing = set [ ";"; "="; "<-" ]
 
 let private reaches = set [ "("; "["; "."; "?." ]
 
 let private isName (text: string) = text <> "" && (System.Char.IsLetter text[0] || text[0] = '_' || text[0] = '@')
 
-/// The tokens left once each this., Me. or MyClass. is dropped.
-let private unqualified (tokens: BodyToken array) =
+/// The tokens left once each self qualifier and its dot, such as this., is dropped.
+let private unqualified (selfQualifiers: Set<string>) (tokens: BodyToken array) =
     let kept = ResizeArray<BodyToken> (tokens.Length)
     let mutable i = 0
     while i < tokens.Length do
-        if i + 1 < tokens.Length && selfQualifiers.Contains tokens[i].Text && tokens[i + 1].Text = "." then i <- i + 2
+        if i + 1 < tokens.Length && not tokens[i].Local && selfQualifiers.Contains tokens[i].Text && tokens[i + 1].Text = "." then i <- i + 2
         else
             kept.Add tokens[i]
             i <- i + 1
@@ -46,8 +49,9 @@ let private unqualified (tokens: BodyToken array) =
 /// A getter, setter or reset: one name other than a local read or returned,
 /// or one assignment of a name, local or literal to a name, with no call,
 /// member access or operator.
-let private trivial language (tokens: BodyToken array) =
-    let ts = unqualified tokens
+let private trivial (body: Body) =
+    let language = body.Language
+    let ts = unqualified body.SelfQualifiers body.Tokens
     // F# applies a name to what follows it; C# and VB call, index or reach
     // into it only with a bracket or a dot, and a property's accessors follow
     // each other with nothing between
@@ -79,7 +83,7 @@ let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
             if places.Length < 2 then None
             else
                 let first = Seq.head group
-                Some ({ Language = language; TokenCount = first.Tokens.Length; Definitions = places }, trivial language first.Tokens))
+                Some ({ Language = language; TokenCount = first.Tokens.Length; Definitions = places }, trivial first))
         |> Seq.sortBy (fun (g, _) -> -(int64 (g.Definitions.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Definitions.Head)
         |> List.ofSeq
     (all |> List.filter (snd >> not) |> List.map fst), List.map fst all
