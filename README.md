@@ -315,7 +315,12 @@ out bodies under that many body tokens.
 Since strings are blanked, two methods that compare with different strings
 can group. A name after a dot, a named argument, an initializer's member or
 record label, and a type are not locals, so `Make(count: count)` and
-`Make(size: size)` stay distinct. An F# member's self identifier is a local.
+`Make(size: size)` stay distinct. In F#, `name` in `f (name = v)` is a
+named argument when `f` is a method on a value, a class the file declares
+with such a constructor parameter or settable property, or a union case with
+such a field; when `f` is a value the file binds or a function FSharp.Core
+opens, as in `ignore(x = 1)`, it is a comparison. A callee the file doesn't
+declare is taken to name its arguments. An F# member's self identifier is a local.
 VB bodies match whatever their case. A C# block of one `return e;` or `e;`
 reads as the arrow body `=> e`. Groups are ranked by tokens a body times the
 copies beyond the first. Two overloads on one line are told apart by column:

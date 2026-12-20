@@ -424,9 +424,44 @@ type U() =
                 Check.equal (g.Definitions |> List.map _.Name) [ "M.T.Add"; "M.U.Add" ] ""
             }
             test "an F# comparison passed to a function is no named argument" {
-                let source = "module M\nlet f x = ignore (x = 1)\nlet g y = ignore (y = 1)\nlet a count = Factory.Make (count = count)\nlet b size = Factory.Make (size = size)\n"
+                let source = """module M
+let make a = a
+let f x = ignore (x = 1)
+let g y = ignore (y = 1)
+let h x = ignore(x = 1)
+let i y = ignore(y = 1)
+let j count = make (count = count)
+let k size = make (size = size)
+let l count = make(count = count)
+let m size = make(size = size)
+let n x = Some (x = 3)
+let o y = Some (y = 3)
+let p x = Some(x = 3)
+let q y = Some(y = 3)
+"""
                 let groups = (analyze [ "Build.fs", source ]).RepeatedBodies
-                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.f"; "M.g" ] ] ""
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.f"; "M.g"; "M.h"; "M.i" ]; [ "M.j"; "M.k"; "M.l"; "M.m" ]; [ "M.n"; "M.o"; "M.p"; "M.q" ] ] ""
+            }
+            test "F# names passed to a constructor, a method or a union case's fields are named arguments" {
+                for gap in [ " "; "" ] do
+                    let source = $"""module M
+type Fish(count: int, size: int) =
+    member _.Count = count
+type Size =
+    | Size of width: int * height: int
+let a count = Fish{gap}(count = count)
+let b size = Fish{gap}(size = size)
+let c (b: Builder) count = b.Make{gap}(count = count)
+let d (b: Builder) size = b.Make{gap}(size = size)
+let e width height = Size{gap}(width = width, height = height)
+let f height width = Size{gap}(height = height, width = width)
+"""
+                    Check.isEmpty (analyze [ "Build.fs", source ]).RepeatedBodies $"gap '{gap}'"
+            }
+            test "an F# name the file doesn't declare is taken to name its arguments" {
+                for gap in [ " "; "" ] do
+                    let source = $"module M\nopen Builders\nlet a count = build{gap}(count = count)\nlet b size = build{gap}(size = size)\nlet c count = Factory.Make{gap}(count = count)\nlet d size = Factory.Make{gap}(size = size)\n"
+                    Check.isEmpty (analyze [ "Build.fs", source ]).RepeatedBodies $"gap '{gap}'"
             }
             test "VB bodies match whatever their case" {
                 let source = """Class Acc

@@ -17,6 +17,7 @@ module DotnetMetrics.FSharpLang
 
 open System
 open System.Collections.Concurrent
+open System.Reflection
 open FSharpPlus
 open Microsoft.FSharp.Reflection
 open FSharp.Compiler.CodeAnalysis
@@ -309,66 +310,239 @@ let private helpersIn =
         | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter isHelperBinding
         | _ -> [])
 
-/// Every name a pattern under o binds, as locals.
-let private boundNames (o: obj) =
-    everything (fun _ -> true) o
-    |> Seq.choose (function
-        | :? SynPat as p ->
-            match p with
-            | SynPat.Named (ident = SynIdent (ident, _)) -> Some ident.idText
-            | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when Char.IsLower ident.idText[0] -> Some ident.idText
-            | _ -> None
-        | :? SynSimplePat as p ->
-            match p with
-            | SynSimplePat.Id (ident = ident) -> Some ident.idText
-            | _ -> None
-        | :? SynExpr as e ->
-            match e with
-            | SynExpr.For (ident = ident) -> Some ident.idText
-            | _ -> None
-        | _ -> None)
-    |> Set.ofSeq
+/// The name o binds, if it is a pattern that binds one.
+let private boundName (o: obj) =
+    match o with
+    | :? SynPat as p ->
+        match p with
+        | SynPat.Named (ident = SynIdent (ident, _)) -> Some ident.idText
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when Char.IsLower ident.idText[0] -> Some ident.idText
+        | _ -> None
+    | :? SynSimplePat as p ->
+        match p with
+        | SynSimplePat.Id (ident = ident) -> Some ident.idText
+        | _ -> None
+    | :? SynExpr as e ->
+        match e with
+        | SynExpr.For (ident = ident) -> Some ident.idText
+        | _ -> None
+    | _ -> None
 
-/// Is f applied to its argument as a method is: right against its
-/// parenthesis, as in make(count = 1), or named with a dot and a capital, as
-/// in Factory.Make (count = 1)? Only a method takes named arguments; a
-/// function given (x = 1), as in ignore (x = 1), is given a comparison.
-let private methodLike (flag: ExprAtomicFlag) (f: SynExpr) =
-    flag = ExprAtomicFlag.Atomic
-    || match f with
-       | SynExpr.LongIdent (longDotId = SynLongIdent (id = _ :: _ :: _ as ids))
-       | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) -> Char.IsUpper (List.last ids).idText[0]
-       | _ -> false
+/// Every name a pattern under o binds, as locals.
+let private boundNames (o: obj) = everything (fun _ -> true) o |> Seq.choose boundName |> Set.ofSeq
+
+// --- named arguments ------------------------------------------------------
+//
+// In f (name = value), name is a named argument only if f is a method, a
+// constructor or a union case that has a parameter or field so called; given
+// to a function it is a comparison, and name refers. The parse tree has no
+// types, so f is looked up among what the file declares and what FSharp.Core
+// opens, and whatever is found nowhere is taken to name its arguments: a
+// label keeps its spelling, so two bodies passing different named arguments
+// never count as copies, at the cost of missing copies that compare. Only a
+// local's tokens depend on it: any other name keeps its spelling either way.
+
+/// What f in f (name = value) is, and so which names it is passed by name.
+type private Callee =
+    /// A let-bound value, parameter or FSharp.Core function: no names.
+    | Function
+    /// A union or exception case: its named fields.
+    | UnionCase of fields: Set<string>
+    /// A class of the file: its constructors' parameters and settable properties.
+    | Constructor of names: Set<string>
+    /// A method on a value: any name.
+    | Member
+    /// Declared in another file or library, or a class whose base is: any name.
+    | Unknown
+
+let private takesNamed name =
+    function
+    | Function -> false
+    | UnionCase names
+    | Constructor names -> Set.contains name names
+    | Member
+    | Unknown -> true
+
+/// The functions and union cases every F# file sees: those of FSharp.Core's
+/// [<AutoOpen>] modules and of the namespaces it opens itself.
+let private fsharpCore =
+    lazy
+        (let core = typeof<option<int>>.Assembly
+         let opened = core.GetCustomAttributes<AutoOpenAttribute> () |> Seq.map _.Path |> Set.ofSeq
+         let isModule (t: Type) =
+             t.GetCustomAttributes<CompilationMappingAttribute> () |> Seq.exists (fun a -> a.SourceConstructFlags = SourceConstructFlags.Module)
+         let rec path (t: Type) = if isNull t.DeclaringType then t.FullName else path t.DeclaringType + "." + t.Name
+         let rec isOpen (t: Type) =
+             opened.Contains (path t)
+             || t.IsDefined (typeof<AutoOpenAttribute>, false)
+                && (if isNull t.DeclaringType then opened.Contains t.Namespace else isOpen t.DeclaringType)
+         let sourceName (m: MemberInfo) =
+             match Option.ofObj (m.GetCustomAttribute<CompilationSourceNameAttribute> ()) with
+             | Some a -> a.SourceName
+             | None -> m.Name
+         let types = core.GetExportedTypes ()
+         let functions =
+             types
+             |> Seq.filter (fun t -> isModule t && isOpen t)
+             |> Seq.collect (fun m -> m.GetMembers (BindingFlags.Public ||| BindingFlags.Static))
+             |> Seq.filter (fun m -> m :? MethodInfo || m :? PropertyInfo)
+             |> Seq.map (fun m -> sourceName m, Function)
+         // A list's cases are [] and ::, not the Empty and Cons they compile to.
+         let cases =
+             types
+             |> Seq.filter (fun t -> opened.Contains t.Namespace && isNull t.DeclaringType && FSharpType.IsUnion t && t <> typedefof<list<_>>)
+             |> Seq.collect FSharpType.GetUnionCases
+             |> Seq.map (fun c -> c.Name, UnionCase (c.GetFields () |> Array.map _.Name |> Set.ofArray))
+         Seq.append functions cases |> Map.ofSeq)
+
+/// A class's constructor parameters and settable properties, across its
+/// augmentations, and whether it inherits members not read here.
+type private ClassNames = { Names: Set<string>; Constructible: bool; Inherits: bool }
+
+/// What the file's names are, from its declarations.
+type private Declared =
+    { Values: Collections.Generic.HashSet<string>
+      Cases: Collections.Generic.Dictionary<string, Set<string>>
+      Classes: Collections.Generic.Dictionary<string, ClassNames> }
+
+let private memberKindOf (SynBinding (valData = SynValData (memberFlags = flags))) = flags |> Option.map _.MemberKind
+
+let private classNames (members: SynMemberDefn list) =
+    let headArgs (SynBinding (headPat = head)) =
+        match head with
+        | SynPat.LongIdent (argPats = args) -> boundNames args
+        | _ -> Set.empty
+    let propertyName (SynBinding (headPat = head)) =
+        match head with
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Set.singleton (List.last ids).idText
+        | _ -> Set.empty
+    let settable =
+        function
+        | SynMemberKind.PropertySet
+        | SynMemberKind.PropertyGetSet -> true
+        | _ -> false
+    members
+    |> List.fold
+        (fun c m ->
+            match m with
+            | SynMemberDefn.ImplicitCtor (ctorArgs = args) -> { c with Names = c.Names + boundNames args; Constructible = true }
+            | SynMemberDefn.Member (b, _) when memberKindOf b = Some SynMemberKind.Constructor -> { c with Names = c.Names + headArgs b; Constructible = true }
+            | SynMemberDefn.Member (b, _) when memberKindOf b |> Option.exists settable -> { c with Names = c.Names + propertyName b }
+            | SynMemberDefn.GetSetMember (memberDefnForSet = Some b) -> { c with Names = c.Names + propertyName b }
+            | SynMemberDefn.AutoProperty (ident = ident; propKind = kind) when settable kind -> { c with Names = c.Names.Add ident.idText }
+            | SynMemberDefn.ImplicitInherit _
+            | SynMemberDefn.Inherit _ -> { c with Inherits = true }
+            | _ -> c)
+        { Names = Set.empty; Constructible = false; Inherits = false }
+
+/// Adds what o declares to d: a value (any name bound anywhere, scopes aside),
+/// a union or exception case, or a class.
+let private declare (d: Declared) (o: obj) =
+    boundName o |> Option.iter (d.Values.Add >> ignore)
+    match o with
+    | :? SynBinding as b ->
+        match b, memberKindOf b with
+        | SynBinding (headPat = SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]))), None -> d.Values.Add name.idText |> ignore
+        | SynBinding (headPat = SynPat.LongIdent (longDotId = SynLongIdent (id = [ self; _ ]))), Some _ -> d.Values.Add self.idText |> ignore
+        | _ -> ()
+    | :? SynMemberDefn as m ->
+        match m with
+        | SynMemberDefn.ImplicitCtor (selfIdentifier = Some self) -> d.Values.Add self.idText |> ignore
+        | _ -> ()
+    | :? SynUnionCase as c ->
+        let (SynUnionCase (ident = SynIdent (name, _); caseType = kind)) = c
+        d.Cases[name.idText] <-
+            match kind with
+            | SynUnionCaseKind.Fields fs -> fs |> List.choose (fun (SynField (idOpt = id)) -> id |> Option.map _.idText) |> Set.ofList
+            | SynUnionCaseKind.FullType _ -> Set.empty
+    | :? SynTypeDefn as t ->
+        let (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids); typeRepr = repr; members = ms; implicitConstructor = ctor)) = t
+        let own =
+            match repr with
+            | SynTypeDefnRepr.ObjectModel (members = rms) -> rms
+            | _ -> []
+        let c = classNames (Option.toList ctor @ own @ ms)
+        let name = (List.last ids).idText
+        d.Classes[name] <-
+            match d.Classes.TryGetValue name with
+            | true, was -> { Names = was.Names + c.Names; Constructible = was.Constructible || c.Constructible; Inherits = was.Inherits || c.Inherits }
+            | _ -> c
+    | _ -> ()
+
+let private classCallee (d: Declared) name =
+    match d.Classes.TryGetValue name with
+    | true, c when c.Constructible && not c.Inherits -> Constructor c.Names
+    | _ -> Unknown
+
+/// What a name applied to a parenthesis refers to: the file's own union
+/// cases, values and classes first, then FSharp.Core's.
+let private calleeNamed (d: Declared) name =
+    match d.Cases.TryGetValue name with
+    | true, fields -> UnionCase fields
+    | _ when d.Values.Contains name -> Function
+    | _ when d.Classes.ContainsKey name -> classCallee d name
+    | _ -> fsharpCore.Value |> Map.tryFind name |> Option.defaultValue Unknown
+
+let rec private calleeOf (d: Declared) (f: SynExpr) =
+    match f with
+    | SynExpr.TypeApp (expr = e) -> calleeOf d e
+    | SynExpr.Ident name
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ name ])) -> calleeNamed d name.idText
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = receiver :: _ :: _ as ids)) ->
+        let name = (List.last ids).idText
+        if d.Values.Contains receiver.idText then Member
+        else
+            match d.Cases.TryGetValue name with
+            | true, fields -> UnionCase fields
+            | _ -> classCallee d name
+    | SynExpr.DotGet _ -> Member
+    | _ -> Function
+
+let rec private typeName =
+    function
+    | SynType.App (typeName = t) -> typeName t
+    | SynType.LongIdent (SynLongIdent (id = _ :: _ as ids)) -> Some (List.last ids).idText
+    | _ -> None
 
 /// Where the names that label rather than refer start: record and anonymous
-/// record fields, and named arguments, which read like comparisons.
+/// record fields, and named arguments, which read like comparisons. One pass
+/// reads the file's declarations and its calls; the calls are told apart after.
 let private labelsIn (tree: ParsedInput) =
+    let declared =
+        { Values = Collections.Generic.HashSet [ "base" ]
+          Cases = Collections.Generic.Dictionary ()
+          Classes = Collections.Generic.Dictionary () }
     let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
-    let named =
-        function
-        | Infix ("op_Equality", SynExpr.Ident name, _) -> [ at name ]
-        | _ -> []
-    let arguments =
-        function
-        | SynExpr.Tuple (exprs = es) -> es |> List.collect named
-        | e -> named e
-    everything (fun _ -> true) tree
-    |> Seq.collect (fun o ->
+    let labels = Collections.Generic.HashSet<int * int> ()
+    let calls = ResizeArray<(Declared -> Callee) * SynExpr> ()
+    for o in everything (fun _ -> true) tree do
+        declare declared o
         match o with
         | :? SynExprRecordField as f ->
             let (SynExprRecordField (fieldName = (SynLongIdent (id = ids), _))) = f
-            ids |> List.map at
+            ids |> List.iter (at >> labels.Add >> ignore)
         | :? NamePatPairField as f ->
             let (NamePatPairField (fieldName = SynLongIdent (id = ids))) = f
-            ids |> List.map at
+            ids |> List.iter (at >> labels.Add >> ignore)
         | :? SynExpr as e ->
             match e with
-            | SynExpr.App (flag = flag; isInfix = false; funcExpr = f; argExpr = SynExpr.Paren (expr = args)) when methodLike flag f -> arguments args
-            | SynExpr.New (expr = SynExpr.Paren (expr = args)) -> arguments args
-            | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.collect (fun (SynLongIdent (id = ids), _, _) -> ids |> List.map at)
-            | _ -> []
-        | _ -> [])
-    |> Set.ofSeq
+            | SynExpr.App (isInfix = false; funcExpr = f; argExpr = SynExpr.Paren (expr = args)) -> calls.Add ((fun d -> calleeOf d f), args)
+            | SynExpr.New (targetType = t; expr = SynExpr.Paren (expr = args)) ->
+                calls.Add ((fun d -> typeName t |> Option.map (classCallee d) |> Option.defaultValue Unknown), args)
+            | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.iter (fun (SynLongIdent (id = ids), _, _) -> ids |> List.iter (at >> labels.Add >> ignore))
+            | _ -> ()
+        | _ -> ()
+    for callee, args in calls do
+        let callee = callee declared
+        let arguments =
+            match args with
+            | SynExpr.Tuple (exprs = es) -> es
+            | e -> [ e ]
+        for a in arguments do
+            match a with
+            | Infix ("op_Equality", SynExpr.Ident name, _) when takesNamed name.idText callee -> labels.Add (at name) |> ignore
+            | _ -> ()
+    Set.ofSeq labels
 
 // --- tokens ---------------------------------------------------------------
 
