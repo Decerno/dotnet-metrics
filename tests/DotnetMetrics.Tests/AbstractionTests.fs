@@ -778,6 +778,23 @@ let tests =
             Check.isLessThan seconds 10.0 "searching each run's sides again took 70 s"
             Check.equal (runs |> List.map _.Pattern) [ "Log.Write(?a, Level.Info, Clock.Now); Audit.Record(?a, User.Current, Mode.Strict);" ] ""
         }
+        test "a run is found at the offset where its declarations are used only in it" {
+            let pair = "var {0} = text.Split(',', Options.Trim, Culture.Invariant);\n        Log.Write(\"parts\", {0}.Length, Level.Info, Clock.Now, User.Current);\n        "
+            let pairs = System.String.Format (pair, "first") + System.String.Format (pair, "second")
+            let files =
+                inCs [ "One", "string text, int k", "Open(k);\n        " + pairs + "Finish(first, k);"
+                       "Two", "string text, bool b", "if (b) Stop();\n        " + pairs + "Close(second, b, 3);" ]
+            Check.equal
+                (runPatterns files)
+                [ "var ?a = ?b.Split(',', Options.Trim, Culture.Invariant); Log.Write(\"parts\", ?a.Length, Level.Info, Clock.Now, User.Current);" ]
+                "One's second pair with Two's first"
+        }
+        test "two long runs of alike statements, one with a statement more, pair in linear time" {
+            let group = "        Store.Save(k, Level.Info, Clock.Now);\n"
+            let runs, seconds = runsOfCopies (copies "        Open(k);\n" group 40000) (copies "" group 40000)
+            Check.isLessThan seconds 15.0 "every statement against every other took 79 s"
+            Check.isNonEmpty runs ""
+        }
         test "VB: a run takes the declarations only it uses" {
             let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
             Check.equal

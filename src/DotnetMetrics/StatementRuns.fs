@@ -25,10 +25,10 @@ type private Statement =
       /// locals it declares.
       After: int
       /// How many statements before it a run needs, to declare the locals it
-      /// writes to or calls.
+      /// writes to or calls: Int32.MaxValue if none does.
       Before: int
       /// The most statements before it a run can hold: one further back names a
-      /// local this one shadows.
+      /// local this one shadows. Int32.MaxValue if any number can.
       MostBefore: int }
 
 // --- a definition's runs --------------------------------------------------
@@ -58,7 +58,7 @@ let private statementsOf (t: Term) (ends: int array) (chained: HashSet<int>) seq
 let private needs (t: Term) (ends: int array) (nodes: int array) =
     let after = Array.zeroCreate nodes.Length
     let before = Array.zeroCreate nodes.Length
-    let mostBefore = Array.init nodes.Length id
+    let mostBefore = Array.create nodes.Length System.Int32.MaxValue
     // the last statement to declare, name and bind each local
     let declaredAt, namedAt, boundAt = Dictionary<int, int> (), Dictionary<int, int> (), Dictionary<int, int> ()
     // in the statement being read: where each open scope ends, and the
@@ -91,7 +91,7 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
                     inner.Push (struct ((if scopes.Count > 0 then scopes.Peek () else ends[node]), local))
                     shadowed[local] <- shadowed.GetValueOrDefault local + 1
             elif has TermFlags.Local flags && not (has TermFlags.Hole flags) && shadowed.GetValueOrDefault local = 0 then
-                before[j] <- max before[j] (j - boundAt.GetValueOrDefault (local, -1))
+                before[j] <- max before[j] (match boundAt.TryGetValue local with | true, k -> j - k | _ -> System.Int32.MaxValue)
             if has TermFlags.Local flags then
                 match declaredAt.TryGetValue local with
                 | true, k -> after[k] <- j - k
@@ -137,43 +137,115 @@ let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (line
 
 // --- what two runs share --------------------------------------------------
 
-/// Keep separate matching stretches even if the longest one cannot move.
-/// Repeated keys can align at many offsets. On each side keep the longest
-/// match at each start, omitting intervals already contained in a longer one.
-let private alignedStretches (a: Statement array) (b: Statement array) =
-    let alike i j = i < a.Length && j < b.Length && a[i].Key = b[j].Key
-    let left = Array.zeroCreate<struct (int * int)> a.Length
-    let right = Array.zeroCreate<struct (int * int)> b.Length
+/// A prime modulus for hashing sequences: 2^61 - 1.
+let private prime = (1UL <<< 61) - 1UL
+
+let private radix = 0x9E3779B97F4A7C1UL % prime
+
+let private times (x: uint64) (y: uint64) =
+    let mutable low = 0UL
+    let high = System.Math.BigMul (x, y, &low)
+    // 2^64 is 8 modulo 2^61 - 1
+    let r = (low &&& prime) + (low >>> 61) + (high <<< 3)
+    let r = (r &&& prime) + (r >>> 61)
+    if r >= prime then r - prime else r
+
+let private minus (x: uint64) (y: uint64) = if x >= y then x - y else x + prime - y
+
+/// The hash of each stretch of values, by where it starts and its length:
+/// equal stretches, of this sequence or another, hash alike.
+let private hashes (values: uint64 array) =
+    let prefix = Array.zeroCreate (values.Length + 1)
+    let power = Array.zeroCreate (values.Length + 1)
+    power[0] <- 1UL
+    for k in 0 .. values.Length - 1 do
+        prefix[k + 1] <- (times prefix[k] radix + values[k] % prime) % prime
+        power[k + 1] <- times power[k] radix
+    fun start length -> minus prefix[start + length] (times prefix[start] power[length])
+
+/// What a statement needs of a run, as one value.
+let private needsOf (s: Statement) = uint64 (uint32 (System.HashCode.Combine (s.Cover, s.After, s.Before, s.MostBefore)))
+
+/// Where a run has, from each statement on, the first one its clone covers.
+let private nextCovered (run: Statement array) =
+    let next = Array.create (run.Length + 1) run.Length
+    for k in run.Length - 1 .. -1 .. 0 do
+        next[k] <- if run[k].Cover <> Cover.None then k else next[k + 1]
+    next
+
+/// The stretches two runs hold alike, around a statement both clones cover,
+/// each where it starts in a and in b and its length. Repeated keys align at
+/// many offsets: each side keeps the longest stretch from each statement,
+/// unless a longer one holds it and pairs it with statements that need the
+/// same, which would make the same runs. A declaration used past the stretch
+/// in one place can keep a run from moving that another offset allows.
+let private stretches (a: Statement array) (b: Statement array) =
+    let keysA, keysB = hashes (a |> Array.map (fun s -> uint64 s.Key)), hashes (b |> Array.map (fun s -> uint64 s.Key))
+    let needsA, needsB = hashes (Array.map needsOf a), hashes (Array.map needsOf b)
+    let coveredA, coveredB = nextCovered a, nextCovered b
+    // how many statements from a[i] and b[j] on are alike
+    let alikeFrom i j =
+        let mutable shortest, longest = 0, min (a.Length - i) (b.Length - j)
+        while shortest < longest do
+            let n = (shortest + longest + 1) / 2
+            if keysA i n = keysB j n then shortest <- n else longest <- n - 1
+        shortest
+    let covered i j n =
+        let mutable k = 0
+        let mutable found = false
+        while not found && k < n do
+            let ka, kb = coveredA[i + k] - i, coveredB[j + k] - j
+            if ka = kb then found <- ka < n
+            k <- max ka kb
+        found
+    // where each two statements alike in a row start in b, by the key before
+    // them: a stretch starts where the statements before differ
+    let firstPair = b.Length >= 2
+    let pairs = Dictionary<struct (int64 * int64), Dictionary<int64, List<int>>> ()
+    for j in 1 .. b.Length - 2 do
+        let pair = struct (b[j].Key, b[j + 1].Key)
+        let byPrevious =
+            match pairs.TryGetValue pair with
+            | true, d -> d
+            | _ ->
+                let d = Dictionary<int64, List<int>> ()
+                pairs[pair] <- d
+                d
+        match byPrevious.TryGetValue b[j - 1].Key with
+        | true, js -> js.Add j
+        | _ -> byPrevious[b[j - 1].Key] <- List [ j ]
+    let left = Array.create a.Length (struct (0, 0))
+    let right = Array.create b.Length (struct (0, 0))
+    let consider i j =
+        let n = alikeFrom i j
+        if n >= 2 && covered i j n then
+            let struct (x, at) = left[i]
+            if n > x || n = x && j < at then left[i] <- struct (n, j)
+            let struct (y, _) = right[j]
+            if n > y then right[j] <- struct (n, i)
     for i in 0 .. a.Length - 2 do
-        for j in 0 .. b.Length - 2 do
-            if alike i j && (i = 0 || j = 0 || not (alike (i - 1) (j - 1))) then
-                let mutable n = 0
-                let mutable covered = false
-                while alike (i + n) (j + n) do
-                    if a[i + n].Cover <> Cover.None && b[j + n].Cover <> Cover.None then covered <- true
-                    n <- n + 1
-                if n >= 2 && covered then
-                    let struct (x, _) = left[i]
-                    let struct (y, _) = right[j]
-                    if n > x then left[i] <- struct (n, j)
-                    if n > y then right[j] <- struct (n, i)
-    let intervals (matches: struct (int * int) array) flip =
-        let mutable past = 0
+        if firstPair && b[0].Key = a[i].Key && b[1].Key = a[i + 1].Key then consider i 0
+        match pairs.TryGetValue (struct (a[i].Key, a[i + 1].Key)) with
+        | true, byPrevious ->
+            for KeyValue (previous, js) in byPrevious do
+                if i = 0 || previous <> a[i - 1].Key then
+                    for j in js do consider i j
+        | _ -> ()
+    let intervals (matches: struct (int * int) array) (otherNeeds: int -> int -> uint64) flip =
+        // the kept interval reaching furthest: its end, and its start on each side
+        let mutable past, from, at = 0, 0, 0
         [ for i in 0 .. matches.Length - 1 do
               let struct (n, j) = matches[i]
-              if n > 0 && i + n > past then
-                  past <- i + n
-                  if flip then struct (j, i, n) else struct (i, j, n) ]
-    intervals left false @ intervals right true |> List.distinct
-
-/// Equal sequences are common in repeated bodies. The full alignment
-/// contains every shifted match, so it needs only a linear scan.
-let private stretches (a: Statement array) (b: Statement array) =
-    if a.Length = b.Length
-       && Array.forall2 (fun x y -> x.Key = y.Key) a b
-       && Array.exists2 (fun x y -> x.Cover <> Cover.None && y.Cover <> Cover.None) a b then
-        [ struct (0, 0, a.Length) ]
-    else alignedStretches a b
+              let kept =
+                  if n = 0 then false
+                  elif i + n > past then
+                      past <- i + n
+                      from <- i
+                      at <- j
+                      true
+                  else otherNeeds j n <> otherNeeds (at + i - from) n
+              if kept then if flip then struct (j, i, n) else struct (i, j, n) ]
+    intervals left needsB false @ intervals right needsA true |> List.distinct
 
 /// A statement of one run bound by what its match in the other needs too.
 let private both (a: Statement) (b: Statement) =
