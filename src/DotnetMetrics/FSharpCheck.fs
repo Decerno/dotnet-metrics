@@ -66,7 +66,7 @@ let check (projects: Evaluated list) : Checked =
         |> Array.filter (fun f -> not (soFar.Facts.ContainsKey f) && not (f.EndsWith ".fsi"))
         |> Array.fold
             (fun acc file ->
-                let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
+                let parsed, check = LargeStack.run (fun () -> checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously)
                 Checked.merge
                     acc
                     (if checkedWithoutErrors parsed check then Checked.ofFile file NamedArgument (FSharpLang.namedArgumentGuesses parsed.ParseTree) (settledIn check)
