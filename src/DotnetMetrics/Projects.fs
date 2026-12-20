@@ -135,18 +135,16 @@ type Checked =
       Failures: ProjectFailure list
       /// Files whose check found errors or gave up, so left to syntax unless another project checks them.
       TypeErrors: Set<string>
-      /// Places settled, and those where syntax guessed otherwise.
-      Settled: int
+      /// Places settled where syntax guessed otherwise.
       Overturned: Overturned list }
 
 module Checked =
-    let empty = { Facts = Map.empty; Failures = []; TypeErrors = Set.empty; Settled = 0; Overturned = [] }
+    let empty = { Facts = Map.empty; Failures = []; TypeErrors = Set.empty; Overturned = [] }
 
     let merge (a: Checked) (b: Checked) =
         { Facts = Map.fold (fun m k v -> if Map.containsKey k m then m else Map.add k v m) a.Facts b.Facts
           Failures = a.Failures @ b.Failures
           TypeErrors = a.TypeErrors + b.TypeErrors
-          Settled = a.Settled + b.Settled
           Overturned = a.Overturned @ b.Overturned }
 
     /// One file's facts: those settled, against the guesses syntax made at the same places.
@@ -155,7 +153,6 @@ module Checked =
         { Facts = Map [ path, Map [ fact, settled |> List.map (fun (at, s, _) -> at, s) |> Map.ofList ] ]
           Failures = []
           TypeErrors = Set.empty
-          Settled = settled.Length
           Overturned =
             [ for (line, column), s, guess in settled do
                   if s <> guess then { Path = path; Line = line; Column = column; Fact = fact; Settled = s } ] }

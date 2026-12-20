@@ -546,7 +546,6 @@ let analyzeDir dir (opts: Options) =
         if opts.Semantic then
             let found, projects = Semantic.load (unignored |> List.filter (globOf >> Option.isNone))
             let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
-            let pathOf full = fullPaths.TryFind full |> Option.defaultValue full
             let facts = found.Facts |> Map.toList |> List.choose (fun (full, r) -> fullPaths.TryFind full |> Option.map (fun p -> p, r)) |> Map.ofList
             facts,
             found.TypeErrors |> Seq.choose fullPaths.TryFind |> Set.ofSeq,
@@ -556,8 +555,11 @@ let analyzeDir dir (opts: Options) =
                   FilesChecked = 0
                   FilesGuessed = 0
                   FilesWithTypeErrors = 0
-                  Settled = found.Settled
-                  Overturned = found.Overturned |> List.map (fun o -> { o with Path = pathOf o.Path }) |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
+                  Settled = facts |> Map.toSeq |> Seq.sumBy (fun (_, r) -> r |> Map.toSeq |> Seq.sumBy (fun (_, places) -> places.Count))
+                  Overturned =
+                    found.Overturned
+                    |> List.choose (fun o -> fullPaths.TryFind o.Path |> Option.map (fun p -> { o with Path = p }))
+                    |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
         else Map.empty, Set.empty, None
     let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside; Resolved = checkedFiles }
     let checkable = result.Files |> List.filter (fun f -> Language.ofPath f.Path |> Option.exists (fun l -> l.Checker.IsSome)) |> List.map _.Path
