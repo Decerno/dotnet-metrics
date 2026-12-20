@@ -423,6 +423,11 @@ type U() =
                 let g = List.exactlyOne (analyze [ "Build.fs", source ]).RepeatedBodies
                 Check.equal (g.Definitions |> List.map _.Name) [ "M.T.Add"; "M.U.Add" ] ""
             }
+            test "an F# comparison passed to a function is no named argument" {
+                let source = "module M\nlet f x = ignore (x = 1)\nlet g y = ignore (y = 1)\nlet a count = Factory.Make (count = count)\nlet b size = Factory.Make (size = size)\n"
+                let groups = (analyze [ "Build.fs", source ]).RepeatedBodies
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.f"; "M.g" ] ] ""
+            }
             test "VB bodies match whatever their case" {
                 let source = """Class Acc
     Private _x As Integer
