@@ -499,6 +499,33 @@ let d size = Command.Create(size = size)
                 let groups = (analyze [ "Build.fs", source ]).RepeatedBodies
                 Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.c"; "M.d" ] ] "Factory.Create isn't the case Command.Create"
             }
+            test "an F# comparison passed to a lowercase function of a module the file doesn't declare is no named argument" {
+                let source = """module M
+let t1 (x: int) (s: string) =
+    let n = s.Length + x
+    Expect.isTrue (x = 1) "first check"
+    Expect.isTrue (n > 2) "second check"
+    printfn "%d %d" x n
+let t2 (y: int) (s: string) =
+    let n = s.Length + y
+    Expect.isTrue (y = 1) "first check"
+    Expect.isTrue (n > 2) "second check"
+    printfn "%d %d" y n
+let a x xs = List.contains (x = 1) xs
+let b y xs = List.contains (y = 1) xs
+"""
+                let groups = (analyze [ "Tests.fs", source ]).RepeatedBodies
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name) |> List.sort) [ [ "M.a"; "M.b" ]; [ "M.t1"; "M.t2" ] ] "each compares"
+            }
+            test "an F# PascalCase static method the file doesn't declare takes named arguments" {
+                let source = """module M
+let a count = Factory.Make(count = count)
+let b size = Factory.Make(size = size)
+let c count = Lib.Factory.Make (count = count)
+let d size = Lib.Factory.Make (size = size)
+"""
+                Check.isEmpty (analyze [ "Build.fs", source ]).RepeatedBodies ""
+            }
             test "VB bodies match whatever their case" {
                 let source = """Class Acc
     Private _x As Integer
