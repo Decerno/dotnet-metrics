@@ -179,6 +179,27 @@ type ParsedUnit =
       References: string list
       TestFacts: TestFacts option }
 
+/// What a type check can settle that syntax alone guesses at.
+type Fact =
+    /// F#: the name in an argument `name = value` names a parameter or property of what is called.
+    | NamedArgument
+    /// VB: the call takes the argument ByRef.
+    | ByRefArgument
+
+/// A file's facts as its project's type check settled them, by the (line,
+/// column) of the name or argument each is about. A place it couldn't settle
+/// is left to the syntax guess.
+type Resolved = Map<Fact, Map<int * int, bool>>
+
+module Resolved =
+    let none: Resolved = Map.empty
+
+    /// What the check settled at a place, else the guess.
+    let about (fact: Fact) (at: int * int) (guess: unit -> bool) (resolved: Resolved) =
+        match resolved.TryFind fact |> Option.bind (Map.tryFind at) with
+        | Some settled -> settled
+        | None -> guess ()
+
 /// One file as a language adapter reads it.
 type ParsedFile =
     { Namespaces: string list
@@ -475,6 +496,29 @@ type LeftOut =
     { Generated: Map<string, int>
       Excluded: Map<string, int> }
 
+/// How far `--semantic` got loading a project before it left the project's files to syntax.
+type LoadStage =
+    | Restore
+    | DesignTimeBuild
+    | TypeCheck
+
+type ProjectFailure = { Project: string; Stage: LoadStage; Reason: string }
+
+/// A place where the type check settled a fact otherwise than syntax guessed.
+type Overturned = { Path: string; Line: int; Column: int; Fact: Fact; Settled: bool }
+
+/// What `--semantic` loaded, and how often it disagreed with the guesses.
+type SemanticLoad =
+    { /// Project files of a language with a checker.
+      Projects: int
+      Failures: ProjectFailure list
+      /// Analyzed files of such a language: those a check covered, and those left to syntax.
+      FilesChecked: int
+      FilesGuessed: int
+      /// Places the checks settled, and those among them where syntax guessed otherwise.
+      Settled: int
+      Overturned: Overturned list }
+
 type AnalysisResult =
     { Files: FileMetrics list
       Errors: FileError list
@@ -504,4 +548,6 @@ type AnalysisResult =
       Changes: Map<string, int> option
       Days: int option
       Thresholds: Limits
-      SinceBaseline: SinceBaseline option }
+      SinceBaseline: SinceBaseline option
+      /// None without `--semantic`.
+      Semantic: SemanticLoad option }

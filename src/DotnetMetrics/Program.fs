@@ -32,6 +32,10 @@ Prints the report, or writes it to out.
                     (default includeTests in the config, else off;
                     --duplicates-in-tests is its old name)
   --no-abstractions Skip the search for abstraction opportunities and shared runs
+  --semantic        Restore and type-check the F# and VB projects, and read
+                    named arguments and ByRef arguments from the types rather
+                    than guess them from syntax (default semantic in the config,
+                    else off); writes to the projects' obj/ as an IDE does
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated
   --config FILE     The config file (default <dir>/.dotnet-metrics.json)
   --trx DIR         Test run results (.trx) under DIR: each test's runs and
@@ -56,6 +60,7 @@ type Options =
       IncludeTests: bool
       IncludeGenerated: bool
       Abstractions: bool
+      Semantic: bool
       Exclude: string list
       ConfigFile: string option
       Baseline: string option
@@ -73,6 +78,7 @@ let private defaults =
       IncludeTests = false
       IncludeGenerated = false
       Abstractions = true
+      Semantic = false
       Exclude = []
       ConfigFile = None
       Baseline = None
@@ -104,6 +110,7 @@ let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> 
     | "--no-gitignore" :: rest -> parseArgs { opts with Gitignore = false } rest
     | ("--include-tests" | "--duplicates-in-tests") :: rest -> parseArgs { opts with IncludeTests = true } rest
     | "--include-generated" :: rest -> parseArgs { opts with IncludeGenerated = true } rest
+    | "--semantic" :: rest -> parseArgs { opts with Semantic = true } rest
     | Abstractions.SkipFlag :: rest -> parseArgs { opts with Abstractions = false } rest
     | "--format" :: rest ->
         value (fun v -> if v = "htm" then None else formatOf v) "--format takes md, json, html or sarif" (fun f -> { opts with Format = Some f }) rest
@@ -118,6 +125,31 @@ let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> 
     | a :: rest -> parseArgs { opts with Paths = a :: opts.Paths } rest
 
 type Outcome = { Exit: int; Out: string option; Err: string option }
+
+let private factName =
+    function
+    | NamedArgument -> "named argument"
+    | ByRefArgument -> "ByRef argument"
+
+let private stageName =
+    function
+    | Restore -> "restore"
+    | DesignTimeBuild -> "design-time build"
+    | TypeCheck -> "type check"
+
+/// What --semantic loaded and settled, for stderr.
+let semanticNotes (s: SemanticLoad) =
+    let shown = 20
+    [ $"semantic: {s.Projects - s.Failures.Length} of {s.Projects} projects type-checked; {s.FilesChecked} files checked, {s.FilesGuessed} left to syntax"
+      for (stage, reason), fs in s.Failures |> List.groupBy (fun f -> f.Stage, f.Reason) do
+          let others = if fs.Length > 1 then $" and {fs.Length - 1} more" else ""
+          $"semantic:   {fs.Head.Project}{others}: {stageName stage} failed: {reason}"
+      $"semantic: {s.Settled} places settled, {s.Overturned.Length} of them otherwise than syntax guessed"
+      for o in List.truncate shown s.Overturned do
+          let what = if o.Settled then factName o.Fact else "not a " + factName o.Fact
+          $"semantic:   {o.Path}:{o.Line}:{o.Column} is {what}"
+      if s.Overturned.Length > shown then $"semantic:   and {s.Overturned.Length - shown} more" ]
+    |> String.concat "\n"
 
 let private badUsage message = { Exit = 2; Out = None; Err = Some (message + "\n\n" + usage) }
 
@@ -158,6 +190,7 @@ let private analyze (dir: string) (config: Config.Config) opts testRuns unread =
             IncludeTests = opts.IncludeTests || config.IncludeTests
             IncludeGenerated = opts.IncludeGenerated
             Abstractions = opts.Abstractions
+            Semantic = opts.Semantic || config.Semantic
             Thresholds = config.Thresholds
             Linters = config.Linters
             Days = opts.Days }
@@ -200,14 +233,15 @@ let run (args: string list) : Outcome =
                     |> Option.defaultValue []
                     |> List.partitionMap (fun f -> try Choice1Of2 (f, File.ReadAllText f) with e -> Choice2Of2 ({ Path = f; Error = e.Message }: FileError))
                 let result = Baseline.withBaseline (analyze dir config opts testRuns unread) (before |> Option.bind Option.ofResult)
+                let notes = result.Semantic |> Option.map semanticNotes
                 match out with
                 | Some file ->
                     try
                         writeFile result opts out file
-                        { Exit = 0; Out = Some ("wrote " + file); Err = None }
+                        { Exit = 0; Out = Some ("wrote " + file); Err = notes }
                     with :? IOException | :? UnauthorizedAccessException as e ->
                         { Exit = 1; Out = None; Err = Some $"cannot write {file}: {e.Message}" }
-                | None -> { Exit = 0; Out = Some (render result opts out); Err = None }
+                | None -> { Exit = 0; Out = Some (render result opts out); Err = notes }
 
 [<EntryPoint>]
 let main argv =

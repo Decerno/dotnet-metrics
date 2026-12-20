@@ -1,0 +1,147 @@
+/// Project files as MSBuild evaluates them for an IDE: a design-time build
+/// through `dotnet msbuild`, which gives the compiler's command line without
+/// compiling. Restoring and the design-time build write to the project's obj/,
+/// as an IDE's do.
+module DotnetMetrics.Projects
+
+open System
+open System.Diagnostics
+open System.IO
+open System.Text.Json
+
+/// A compiler reference, and the project file it is built from when it comes
+/// from a ProjectReference.
+type Reference = { Path: string; Project: string option }
+
+type Evaluated =
+    { File: string
+      /// The compiler's options, source files among them, relative paths as given.
+      Arguments: string list
+      References: Reference list }
+
+let private timeout = TimeSpan.FromMinutes 10.0
+
+/// The first error MSBuild printed, else its last line.
+let private reason (output: string) =
+    let lines = output.Split ('\n', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
+    lines
+    |> Array.tryFind (fun l -> l.Contains ": error ")
+    |> Option.orElse (Array.tryLast lines)
+    |> Option.defaultValue "no output"
+
+let private msbuild (project: string) (args: string list) : Result<JsonDocument, string> =
+    let info = ProcessStartInfo ("dotnet", WorkingDirectory = Path.GetDirectoryName project, RedirectStandardOutput = true, RedirectStandardError = true)
+    for a in [ "msbuild"; project; "-nologo"; "-nodeReuse:false" ] @ args do
+        info.ArgumentList.Add a
+    // a host that runs under MSBuild, such as `dotnet run`, must not pick the SDK for it
+    for v in [ "MSBuildExtensionsPath"; "MSBuildSDKsPath"; "MSBUILD_EXE_PATH" ] do
+        info.Environment.Remove v |> ignore
+    info.Environment["DOTNET_CLI_UI_LANGUAGE"] <- "en"
+    info.Environment["DOTNET_NOLOGO"] <- "1"
+    try
+        use p = Process.Start info
+        let err = p.StandardError.ReadToEndAsync ()
+        let out = p.StandardOutput.ReadToEndAsync ()
+        if not (p.WaitForExit timeout) then
+            p.Kill true
+            Error "timed out"
+        elif p.ExitCode <> 0 then Error (reason (out.Result + "\n" + err.Result))
+        else
+            try Ok (JsonDocument.Parse out.Result) with e -> Error ("unreadable output: " + e.Message)
+    with e -> Error e.Message
+
+let private property (doc: JsonDocument) (name: string) =
+    match doc.RootElement.TryGetProperty "Properties" with
+    | true, ps ->
+        match ps.TryGetProperty name with
+        | true, v -> v.GetString ()
+        | _ -> ""
+    | _ -> ""
+
+let private items (doc: JsonDocument) (name: string) =
+    match doc.RootElement.TryGetProperty "Items" with
+    | true, is ->
+        match is.TryGetProperty name with
+        | true, v -> List.ofSeq (v.EnumerateArray ())
+        | _ -> []
+    | _ -> []
+
+let private metadata (item: JsonElement) (name: string) =
+    match item.TryGetProperty name with
+    | true, v when v.ValueKind = JsonValueKind.String && v.GetString () <> "" -> Some (v.GetString ())
+    | _ -> None
+
+/// Restore the project and the projects it references, and say which target
+/// framework to evaluate it for: its only one, else its first.
+let restore (project: string) : Result<string, ProjectFailure> =
+    msbuild project [ "-t:Restore"; "-getProperty:TargetFramework"; "-getProperty:TargetFrameworks" ]
+    |> Result.map (fun doc ->
+        match property doc "TargetFramework" with
+        | "" -> (property doc "TargetFrameworks").Split (';', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries) |> Array.tryHead |> Option.defaultValue ""
+        | tf -> tf)
+    |> Result.mapError (fun why -> { Project = project; Stage = Restore; Reason = why })
+
+let private designTimeTargets =
+    "ResolveAssemblyReferencesDesignTime;ResolveProjectReferencesDesignTime;ResolvePackageDependenciesDesignTime;CoreCompile"
+
+/// The compiler's command line for a restored project, read from the item its
+/// compile task leaves it in, such as FscCommandLineArgs.
+let evaluate (commandLineItem: string) (project: string) (targetFramework: string) : Result<Evaluated, ProjectFailure> =
+    let framework = if targetFramework = "" then [] else [ "-p:TargetFramework=" + targetFramework ]
+    msbuild
+        project
+        ([ "-t:" + designTimeTargets
+           "-p:DesignTimeBuild=true"
+           "-p:SkipCompilerExecution=true"
+           "-p:ProvideCommandLineArgs=true"
+           "-p:BuildProjectReferences=false"
+           "-getItem:" + commandLineItem
+           "-getItem:ReferencePath" ]
+         @ framework)
+    |> Result.bind (fun doc ->
+        match items doc commandLineItem with
+        | [] -> Error $"no {commandLineItem}: not a project its compiler builds"
+        | args ->
+            Ok
+                { File = project
+                  Arguments = args |> List.map (fun a -> a.GetProperty("Identity").GetString ())
+                  References =
+                    items doc "ReferencePath"
+                    |> List.map (fun r ->
+                        { Path = (metadata r "FullPath").Value
+                          Project = metadata r "MSBuildSourceProjectFile" |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference") }) })
+    |> Result.mapError (fun why -> { Project = project; Stage = DesignTimeBuild; Reason = why })
+
+/// What a language's type checks settled in its projects' files, by full path.
+type Checked =
+    { Facts: Map<string, Resolved>
+      Failures: ProjectFailure list
+      /// Places settled, and those where syntax guessed otherwise.
+      Settled: int
+      Overturned: Overturned list }
+
+module Checked =
+    let empty = { Facts = Map.empty; Failures = []; Settled = 0; Overturned = [] }
+
+    let merge (a: Checked) (b: Checked) =
+        { Facts = Map.fold (fun m k v -> if Map.containsKey k m then m else Map.add k v m) a.Facts b.Facts
+          Failures = a.Failures @ b.Failures
+          Settled = a.Settled + b.Settled
+          Overturned = a.Overturned @ b.Overturned }
+
+    /// One file's facts: those settled, against the guesses syntax made at the same places.
+    let ofFile (path: string) (fact: Fact) (guesses: ((int * int) * bool) list) (settle: int * int -> bool option) =
+        let settled = guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun s -> at, s, guess))
+        { Facts = Map [ path, Map [ fact, settled |> List.map (fun (at, s, _) -> at, s) |> Map.ofList ] ]
+          Failures = []
+          Settled = settled.Length
+          Overturned =
+            [ for (line, column), s, guess in settled do
+                  if s <> guess then { Path = path; Line = line; Column = column; Fact = fact; Settled = s } ] }
+
+/// How a language's projects are type-checked: the extension of their project
+/// files, the item their compiler's command line is in, and the check.
+type Checker =
+    { ProjectExtension: string
+      CommandLineItem: string
+      Check: Evaluated list -> Checked }

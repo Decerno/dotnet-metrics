@@ -504,45 +504,60 @@ let rec private typeName =
     | SynType.LongIdent (SynLongIdent (id = _ :: _ as ids)) -> Some (List.last ids).idText
     | _ -> None
 
-/// Where the names that label rather than refer start: record and anonymous
-/// record fields, and named arguments, which read like comparisons. One pass
-/// reads the file's declarations and its calls; the calls are told apart after.
-let private labelsIn (tree: ParsedInput) =
+/// The names that label rather than refer: where record and anonymous record
+/// fields start, and where each name of an argument `name = value` starts with
+/// whether the callee takes it for a named argument rather than a comparison.
+/// One pass reads the file's declarations and its calls; the calls are told
+/// apart after.
+let private namesIn (tree: ParsedInput) =
     let declared =
         { Values = Collections.Generic.HashSet [ "base" ]
           Cases = Collections.Generic.Dictionary ()
           Classes = Collections.Generic.Dictionary () }
     let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
-    let labels = Collections.Generic.HashSet<int * int> ()
+    let fields = Collections.Generic.HashSet<int * int> ()
     let calls = ResizeArray<(Declared -> Callee) * SynExpr> ()
     for o in everything (fun _ -> true) tree do
         declare declared o
         match o with
         | :? SynExprRecordField as f ->
             let (SynExprRecordField (fieldName = (SynLongIdent (id = ids), _))) = f
-            ids |> List.iter (at >> labels.Add >> ignore)
+            ids |> List.iter (at >> fields.Add >> ignore)
         | :? NamePatPairField as f ->
             let (NamePatPairField (fieldName = SynLongIdent (id = ids))) = f
-            ids |> List.iter (at >> labels.Add >> ignore)
+            ids |> List.iter (at >> fields.Add >> ignore)
         | :? SynExpr as e ->
             match e with
             | SynExpr.App (isInfix = false; funcExpr = f; argExpr = SynExpr.Paren (expr = args)) -> calls.Add ((fun d -> calleeOf d f), args)
             | SynExpr.New (targetType = t; expr = SynExpr.Paren (expr = args)) ->
                 calls.Add ((fun d -> typeName t |> Option.map (classCallee d) |> Option.defaultValue Unknown), args)
-            | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.iter (fun (SynLongIdent (id = ids), _, _) -> ids |> List.iter (at >> labels.Add >> ignore))
+            | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.iter (fun (SynLongIdent (id = ids), _, _) -> ids |> List.iter (at >> fields.Add >> ignore))
             | _ -> ()
         | _ -> ()
-    for callee, args in calls do
-        let callee = callee declared
-        let arguments =
-            match args with
-            | SynExpr.Tuple (exprs = es) -> es
-            | e -> [ e ]
-        for a in arguments do
-            match a with
-            | Infix ("op_Equality", SynExpr.Ident name, _) when takesNamed name.idText callee -> labels.Add (at name) |> ignore
-            | _ -> ()
-    Set.ofSeq labels
+    let arguments =
+        [ for callee, args in calls do
+              let callee = callee declared
+              let arguments =
+                  match args with
+                  | SynExpr.Tuple (exprs = es) -> es
+                  | e -> [ e ]
+              for a in arguments do
+                  match a with
+                  | Infix ("op_Equality", SynExpr.Ident name, _) -> at name, takesNamed name.idText callee
+                  | _ -> () ]
+    fields, arguments
+
+/// Where each name of an argument `name = value` starts, and whether syntax
+/// takes it for a named argument rather than a comparison.
+let namedArgumentGuesses (tree: ParsedInput) = snd (namesIn tree)
+
+/// Where the names that label rather than refer start: record and anonymous
+/// record fields, and named arguments, which read like comparisons, as the
+/// type check settled them or else as syntax guesses.
+let private labelsIn (resolved: Resolved) (tree: ParsedInput) =
+    let fields, arguments = namesIn tree
+    let named = arguments |> List.filter (fun (place, guess) -> resolved |> Resolved.about NamedArgument place (fun () -> guess)) |> List.map fst
+    Set.union (Set.ofSeq fields) (Set.ofList named)
 
 // --- tokens ---------------------------------------------------------------
 
@@ -1736,15 +1751,16 @@ let private lints path (nodes: obj seq) =
 
 // --- the file -------------------------------------------------------------
 
-/// The file at path; marks are the attributes that make a function a test.
-let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
+/// The file at path; marks are the attributes that make a function a test, and
+/// resolved what its project's type check settled.
+let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : ParsedFile =
     let tree = parseTree path source
     let lines = source.Replace("\r\n", "\n").Split '\n'
     let lines = if lines.Length > 0 && lines[lines.Length - 1] = "" then lines[.. lines.Length - 2] else lines
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn tree; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty

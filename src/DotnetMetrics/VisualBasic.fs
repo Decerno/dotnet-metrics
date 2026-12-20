@@ -407,10 +407,11 @@ let private outShaped (call: InvocationExpressionSyntax) (a: SimpleArgumentSynta
             | None -> parameter
     | _ -> false
 
-/// Can the call write to a? So it does when the method it calls in the file,
-/// of an overload that takes as many arguments, takes it ByRef; or, for a Try
-/// method declared elsewhere, when a has the shape of TryParse's result.
-let private writtenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
+/// Can the call write to a, as far as the file tells? So it does when the
+/// method it calls in the file, of an overload that takes as many arguments,
+/// takes it ByRef; or, for a Try method declared elsewhere, when a has the
+/// shape of TryParse's result.
+let private guessWrittenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
     match a.Parent.Parent with
     | :? MidExpressionSyntax -> true
     | :? InvocationExpressionSyntax as call ->
@@ -432,12 +433,30 @@ let private writtenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
                 else o.ByRef |> Set.exists (fun (i, _) -> i < arguments.Count && obj.ReferenceEquals (arguments[i], a)))
     | _ -> false
 
+let private place (n: SyntaxNode) = startLine n, startColumn n
+
+/// What the file declares and what its project's type check settled.
+type private Calls = { Declared: ByRefs; Resolved: Resolved }
+
+let private writtenTo (calls: Calls) (a: SimpleArgumentSyntax) =
+    calls.Resolved |> Resolved.about ByRefArgument (place a) (fun () -> guessWrittenTo calls.Declared a)
+
+/// The arguments of the calls and constructions in root, where each starts,
+/// and whether syntax takes the call to write to it.
+let byRefGuesses (root: SyntaxNode) =
+    let refs = byRefs (List.ofSeq (root.DescendantNodes ()))
+    [ for n in root.DescendantNodes () do
+          match n with
+          | :? SimpleArgumentSyntax as a when (a.Parent.Parent :? InvocationExpressionSyntax || a.Parent.Parent :? ObjectCreationExpressionSyntax) ->
+              place a, guessWrittenTo refs a
+          | _ -> () ]
+
 let private isConstant (d: LocalDeclarationStatementSyntax) = d.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.ConstKeyword)
 
 /// Could a parameter stand where e stands: is it a value, not a name, a type,
 /// a constant, something written to or a statement? A variable x can in x(i),
 /// an element of it.
-let private valuePosition (refs: ByRefs) (isLocal: SyntaxNode -> bool) (e: SyntaxNode) =
+let private valuePosition (calls: Calls) (isLocal: SyntaxNode -> bool) (e: SyntaxNode) =
     let isnt (other: SyntaxNode) = not (obj.ReferenceEquals (other, e))
     match e with
     | :? PredefinedTypeSyntax
@@ -456,7 +475,7 @@ let private valuePosition (refs: ByRefs) (isLocal: SyntaxNode -> bool) (e: Synta
         | :? ConditionalAccessExpressionSyntax as c -> isnt c.WhenNotNull
         | :? InvocationExpressionSyntax as i -> isnt i.Expression || isLocal e
         | :? AssignmentStatementSyntax as a -> isnt a.Left
-        | :? SimpleArgumentSyntax as a -> not (writtenTo refs a)
+        | :? SimpleArgumentSyntax as a -> not (writtenTo calls a)
         | :? ForStatementSyntax as f -> isnt f.ControlVariable
         | :? ForEachStatementSyntax as f -> isnt f.ControlVariable
         | :? RedimClauseSyntax as r -> isnt r.Expression
@@ -551,7 +570,7 @@ let private resultName (n: SyntaxNode) =
 
 /// A definition's body as a term: parentheses, Me. and Call seen through,
 /// locals as locals in any case, each block's statements under a node of their own.
-let private termOf (refs: ByRefs) (locals: Set<string>) (n: SyntaxNode) =
+let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
     let b = Terms.Builder ()
     let locals = Set.map lower locals
     let result = resultName n
@@ -584,7 +603,7 @@ let private termOf (refs: ByRefs) (locals: Set<string>) (n: SyntaxNode) =
     // returns whether the subtree holds a jump, lambdas aside
     let rec build (at: SyntaxNode) (n: SyntaxNode) : bool =
         LargeStack.guard ()
-        let hole = if valuePosition refs isLocal at then TermFlags.Hole else TermFlags.None
+        let hole = if valuePosition calls isLocal at then TermFlags.Hole else TermFlags.None
         match n with
         | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
         | :? CallStatementSyntax as c ->
@@ -703,7 +722,7 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
-let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedUnit =
+let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -735,7 +754,7 @@ let private unitOf (marks: Set<string>) (refs: ByRefs) (n: SyntaxNode) : ParsedU
       Lloc = lloc n
       Tokens = normalize (locals n) code
       BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (bodyCode n |> Seq.map lowerNames)
-      Term = Some (termOf refs (locals n) n)
+      Term = Some (termOf calls (locals n) n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
@@ -931,8 +950,9 @@ let private lints path (root: SyntaxNode) =
 let private commentKinds =
     set [ SyntaxKind.CommentTrivia; SyntaxKind.DocumentationCommentTrivia; SyntaxKind.DisabledTextTrivia ]
 
-/// The file at path; marks are the attributes that make a method a test.
-let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
+/// The file at path; marks are the attributes that make a method a test, and
+/// resolved what its project's type check settled.
+let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : ParsedFile =
     let tree = VisualBasicSyntaxTree.ParseText (source, parseOptions, path)
     let root = tree.GetRoot ()
     let trivia = root.DescendantTrivia (fun _ -> true) |> Seq.filter (fun t -> commentKinds.Contains (t.Kind ())) |> List.ofSeq
@@ -968,7 +988,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks (byRefs nodes))
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks { Declared = byRefs nodes; Resolved = resolved })
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

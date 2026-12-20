@@ -63,8 +63,8 @@ let private fileIndex (fns: FunctionMetrics list) volume locs =
     | measured ->
         scopeIndex volume (measured |> List.averageBy (_.Cyclomatic >> float)) (measured |> List.averageBy (_.Locs.Sloc >> float)) locs
 
-let private measure (lang: Language.Adapter) (marks: Set<string>) (path: string) (source: string) : FileMetrics =
-    let parsed = lang.Parse marks path source
+let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : FileMetrics =
+    let parsed = lang.Parse marks resolved path source
     let locs = Loc.tally parsed.Classes
     let fns = parsed.Units |> List.map (functionMetrics parsed.Classes)
     let fileH = Halstead.average (fns |> List.map _.Halstead)
@@ -97,15 +97,16 @@ let private measure (lang: Language.Adapter) (marks: Set<string>) (path: string)
       Ignores = parsed.Ignores
       Lints = parsed.Lints }
 
-/// One file's metrics, with marks the attributes that make a definition a test.
-let analyzeSourceWith (marks: Set<string>) (path: string) (source: string) : FileMetrics =
+/// One file's metrics, with marks the attributes that make a definition a
+/// test, and resolved what its project's type check settled.
+let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : FileMetrics =
     let lang =
         match Language.ofPath path with
         | Some l -> l
         | None -> failwith $"not a language we analyze: {path}"
-    LargeStack.run (fun () -> measure lang marks path source)
+    LargeStack.run (fun () -> measure lang marks resolved path source)
 
-let analyzeSource path source = analyzeSourceWith Syntax.testAttributes path source
+let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved.none path source
 
 let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families repeated (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
@@ -180,7 +181,11 @@ type Options =
       Days: int
       History: Commit list option
       /// Identifier counts from files read only for what they refer to.
-      Outside: Map<string, int> }
+      Outside: Map<string, int>
+      /// Type-check the projects for what syntax would guess.
+      Semantic: bool
+      /// What the type checks settled, by file path.
+      Resolved: Map<string, Resolved> }
 
 let defaultOptions =
     { Root = "."
@@ -202,7 +207,9 @@ let defaultOptions =
       Changes = None
       Days = 90
       History = None
-      Outside = Map.empty }
+      Outside = Map.empty
+      Semantic = false
+      Resolved = Map.empty }
 
 let private isTestPath opts rel =
     Paths.testFile (defaultArg opts.TestPaths defaultTestPaths) rel || Paths.under opts.TestProjects rel
@@ -334,7 +341,7 @@ let private withoutTestTerms (f: FileMetrics) =
 /// The files, the files that couldn't be read, and how many files each
 /// generated-code rule left out, none with includeGenerated. With terms, each file's source hash goes in
 /// hashes; without, its terms are dropped as soon as it is measured.
-let private load root includeGenerated (marks: Set<string>) (hashes: System.Collections.Concurrent.ConcurrentDictionary<string, int64> option) (loaders: (string * (unit -> string)) list) =
+let private load root includeGenerated (marks: Set<string>) (resolved: Map<string, Resolved>) (hashes: System.Collections.Concurrent.ConcurrentDictionary<string, int64> option) (loaders: (string * (unit -> string)) list) =
     let outcome (path, read: unit -> string) =
         match (if includeGenerated then None else Generated.byPath (Paths.relative root path)) with
         | Some rule -> Choice3Of3 rule
@@ -344,7 +351,7 @@ let private load root includeGenerated (marks: Set<string>) (hashes: System.Coll
                 match (if includeGenerated then None else Generated.bySource path source) with
                 | Some rule -> Choice3Of3 rule
                 | None ->
-                    let measured = analyzeSourceWith marks path source
+                    let measured = analyzeSourceWith marks (resolved.TryFind path |> Option.defaultValue Resolved.none) path source
                     match hashes with
                     | Some h ->
                         h[path] <- Fnv.text Fnv.offset source
@@ -361,17 +368,7 @@ let private load root includeGenerated (marks: Set<string>) (hashes: System.Coll
     List.choose (function Choice2Of3 e -> Some e | _ -> None) outcomes,
     List.choose (function Choice3Of3 rule -> Some rule | _ -> None) outcomes |> List.countBy id |> Map.ofList
 
-/// With DOTNET_METRICS_TIMINGS set, each stage's seconds go to stderr as
-/// "timing STAGE SECONDS", for benchmarks/run.sh.
-let private timingsOn = not (System.String.IsNullOrEmpty (System.Environment.GetEnvironmentVariable "DOTNET_METRICS_TIMINGS"))
-
-let private timed stage f =
-    if not timingsOn then f ()
-    else
-        let clock = System.Diagnostics.Stopwatch.StartNew ()
-        let result = f ()
-        eprintfn "timing %s %.2f" stage clock.Elapsed.TotalSeconds
-        result
+let private timed stage f = Timing.timed stage f
 
 let private untestedNote = "No test reaches it: cover it before refactoring."
 
@@ -384,7 +381,7 @@ let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
 let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes
     let hashes = if opts.Abstractions then Some (System.Collections.Concurrent.ConcurrentDictionary<string, int64> ()) else None
-    let files, errors, generated = timed "load" (fun () -> load opts.Root opts.IncludeGenerated marks hashes loaders)
+    let files, errors, generated = timed "load" (fun () -> load opts.Root opts.IncludeGenerated marks opts.Resolved hashes loaders)
     let edges, files =
         timed "annotate" (fun () ->
             let edges = dependencyEdges files
@@ -481,7 +478,8 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       Changes = opts.Changes
       Days = opts.Changes |> Option.map (fun _ -> opts.Days)
       Thresholds = limits
-      SinceBaseline = None }
+      SinceBaseline = None
+      Semantic = None }
 
 let analyzeFiles (sources: (string * string) list) opts =
     analyzeLoaded (sources |> List.map (fun (p, s) -> p, (fun () -> s))) opts
@@ -542,6 +540,27 @@ let analyzeDir dir (opts: Options) =
                 Some (System.Text.RegularExpressions.Regex.Matches (text, "[A-Za-z_][A-Za-z0-9_]*") |> Seq.countBy _.Value |> Map.ofSeq)
             with _ -> None)
         |> List.fold (Map.unionWith (+)) Map.empty
-    let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside }
+    let checkedFiles, semantic =
+        if opts.Semantic then
+            let found, projects = Semantic.load files
+            let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
+            let pathOf full = fullPaths.TryFind full |> Option.defaultValue full
+            let facts = found.Facts |> Map.toList |> List.choose (fun (full, r) -> fullPaths.TryFind full |> Option.map (fun p -> p, r)) |> Map.ofList
+            facts,
+            Some
+                { Projects = projects
+                  Failures = found.Failures |> List.map (fun f -> { f with Project = Path.GetRelativePath(Path.GetFullPath dir, f.Project).Replace ('\\', '/') })
+                  FilesChecked = 0
+                  FilesGuessed = 0
+                  Settled = found.Settled
+                  Overturned = found.Overturned |> List.map (fun o -> { o with Path = pathOf o.Path }) |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
+        else Map.empty, None
+    let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside; Resolved = checkedFiles }
+    let checkable (f: FileMetrics) = Language.ofPath f.Path |> Option.exists (fun l -> l.Checker.IsSome)
+    let checkedCount = result.Files |> List.filter (fun f -> checkable f && checkedFiles.ContainsKey f.Path) |> List.length
+    let semantic =
+        semantic
+        |> Option.map (fun s -> { s with FilesChecked = checkedCount; FilesGuessed = (result.Files |> List.filter checkable |> List.length) - checkedCount })
+    let result = { result with Semantic = semantic }
     let byGlob = excluded |> List.choose globOf |> List.countBy id |> Map.ofList
     { result with LeftOut = { result.LeftOut with Excluded = byGlob } }

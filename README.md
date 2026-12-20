@@ -71,6 +71,7 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
 | `--no-abstractions` | | skip the search for abstraction opportunities and shared statement runs |
+| `--semantic` | `semantic` in the config, else off | restore and type-check the F# and VB projects, and read named and ByRef arguments from the types (below) |
 | `--include-generated` | off | analyze generated files too, which are otherwise skipped (below) |
 | `--include-tests` | `includeTests` in the config, else off | take test code into repeated bodies, near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
@@ -121,7 +122,8 @@ Comments and trailing commas are allowed:
   "assertionPatterns": ["*Assert.*", "*.Should*", "Check.*"],
   "extraTestAttributes": ["SkippableFact"],
   "trxFolder": "TestResults",
-  "includeTests": false
+  "includeTests": false,
+  "semantic": false
 }
 ```
 
@@ -518,8 +520,30 @@ takes an argument as written to when a method of that name in the same file take
 it `ByRef`, or when it is the last one of a `Try…` method, such as
 `Integer.TryParse`. Any other call is read as if it left its arguments alone, so
 check a pattern that passes a variable to a `ByRef` parameter declared in another
-file. In a pattern, `:` parts the statements that stood on lines of their own.
+file, or use `--semantic`. In a pattern, `:` parts the statements that stood on lines of their own.
 Patterns never mix languages.
+
+### With `--semantic`
+
+`--semantic` type-checks the F# and VB projects under the directory, and reads
+two things from the types where syntax guesses:
+
+- F#: whether the name in `f (name = value)` is a named argument, a parameter,
+  field or settable property of what is called, or a value compared. Syntax
+  goes by what the file says `f` is, and takes an argument given to a
+  function of another file for a named argument, so `check (x = 1)` is
+  guessed wrong when `check` is a function.
+- VB: which arguments a call or `New` passes `ByRef`, for the overload the
+  compiler picks, methods from referenced assemblies included.
+
+Each `.fsproj` and `.vbproj` is restored and given a design-time build with
+`dotnet msbuild`, as an IDE does, which writes to its `obj/`. The compiler's
+command line it gives is checked with FSharp.Compiler.Service or compiled with
+Roslyn. A project that fails to restore, build or check leaves its files to
+syntax, as does a file in no project and a call the check couldn't resolve.
+What was loaded, what failed and where the types overturned the syntax goes
+to stderr. The report itself has the same shape. Restoring needs the SDK the
+project's `global.json` names. C# needs no types for these and isn't loaded.
 
 ## Not ported
 

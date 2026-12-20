@@ -9,7 +9,8 @@
 ///     "assertionPatterns": ["*Assert.*", "*.Should*", "Check.*"],
 ///     "extraTestAttributes": ["SkippableFact"],
 ///     "trxFolder": "TestResults",
-///     "includeTests": true }
+///     "includeTests": true,
+///     "semantic": true }
 ///
 /// Every problem is reported at once, not just the first.
 module DotnetMetrics.Config
@@ -30,7 +31,9 @@ type Config =
       /// Where test run results (.trx) are, relative to the analyzed directory.
       TrxFolder: string option
       /// Take test code into near-duplicates, clones, abstractions and unusual files.
-      IncludeTests: bool }
+      IncludeTests: bool
+      /// Type-check the F# and VB projects for what syntax would guess.
+      Semantic: bool }
 
 let fileName = ".dotnet-metrics.json"
 
@@ -44,12 +47,13 @@ let empty =
       AssertionPatterns = None
       ExtraTestAttributes = []
       TrxFolder = None
-      IncludeTests = false }
+      IncludeTests = false
+      Semantic = false }
 
 /// includeTests' old name, still read.
 let private oldIncludeTests = "duplicatesInTests"
 
-let private knownKeys = set [ "exclude"; "testPaths"; "apiNamespaces"; "apiPaths"; "thresholds"; "linters"; "assertionPatterns"; "extraTestAttributes"; "trxFolder"; "includeTests"; oldIncludeTests ]
+let private knownKeys = set [ "exclude"; "testPaths"; "apiNamespaces"; "apiPaths"; "thresholds"; "linters"; "assertionPatterns"; "extraTestAttributes"; "trxFolder"; "includeTests"; oldIncludeTests; "semantic" ]
 
 let private property (root: JsonElement) (key: string) = Option.ofPair (root.TryGetProperty key)
 
@@ -142,6 +146,7 @@ let validate (root: JsonElement) : Result<Config, string list> =
             and! extraTestAttributes = strings root "extraTestAttributes"
             and! trxFolder = text root "trxFolder"
             and! includeTests = includeTests root
+            and! semantic = flag root "semantic"
             return
                 { Exclude = defaultArg exclude []
                   TestPaths = testPaths
@@ -152,7 +157,8 @@ let validate (root: JsonElement) : Result<Config, string list> =
                   AssertionPatterns = assertionPatterns
                   ExtraTestAttributes = defaultArg extraTestAttributes []
                   TrxFolder = trxFolder
-                  IncludeTests = defaultArg includeTests false }
+                  IncludeTests = defaultArg includeTests false
+                  Semantic = defaultArg semantic false }
         }
 
 let parse (path: string) : Result<Config, string> =

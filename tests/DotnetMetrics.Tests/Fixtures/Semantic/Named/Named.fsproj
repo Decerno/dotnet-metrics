@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Helpers.fs" />
+    <Compile Include="Named.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- the tool's own, so restoring needs no network -->
+    <PackageReference Update="FSharp.Core" Version="10.0.115" />
+  </ItemGroup>
+</Project>
