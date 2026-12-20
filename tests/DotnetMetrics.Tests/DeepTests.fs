@@ -49,6 +49,13 @@ let tests =
             Check.equal f.Cyclomatic n "one plus each ||"
             Check.equal f.Cognitive 1 "one run of ||"
         }
+        test "a C# chain of thousands of unbraced ifs, each declaring an out variable, makes its term in linear time" {
+            let chain = [ for i in 0 .. n / 10 - 1 -> $"if (int.TryParse(s, out var v{i}))\n" ] |> String.concat ""
+            let clock = System.Diagnostics.Stopwatch.StartNew ()
+            let f = csharp $"class C {{ void F(string s) {{\n{chain}Use(v0);\n}} }}" |> unitNamed "F"
+            Check.isLessThan clock.Elapsed.TotalSeconds 10.0 "reading each if's locals anew took 37 s"
+            Check.isTrue f.Term.IsSome "a term"
+        }
         test "a VB chain of tens of thousands of operators is walked to its end" {
             let condition = [ for i in 1 .. n -> $"x > {i}" ] |> String.concat " OrElse "
             let source = $"Class C\n    Function F(x As Integer) As Boolean\n        Return {condition}\n    End Function\nEnd Class\n"
