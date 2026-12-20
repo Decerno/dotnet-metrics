@@ -1,5 +1,5 @@
 /// --semantic on small projects that restore offline: the F# one needs only
-/// the FSharp.Core this repository restores, the VB one only the SDK's packs.
+/// the FSharp.Core this repository restores, the VB ones only the SDK's packs.
 module DotnetMetrics.Tests.SemanticTests
 
 open System
@@ -47,7 +47,7 @@ let tests =
         }
         test "every fixture project type-checks, and covers every F# and VB file" {
             let s = semantic.Value.Semantic.Value
-            Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesGuessed) (2, [], 5, 0) ""
+            Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesGuessed) (3, [], 6, 0) ""
         }
         test "an F# name = value is a named argument only when it names a parameter of the method called" {
             Check.equal (groups semantic.Value |> List.sort) [ [ "Named.c"; "Named.d" ]; [ "Named.g"; "Named.h" ] ] "a and b pass differently named arguments, the rest compare"
@@ -56,7 +56,7 @@ let tests =
         }
         test "a VB argument is written to when the overload called takes it ByRef, in metadata too, whatever the method's name" {
             let byRef = overturned semantic.Value |> List.filter (fun (_, _, fact, _) -> fact = ByRefArgument)
-            Check.equal byRef [ "ByRef/Calls.vb", 6, ByRefArgument, false; "ByRef/Calls.vb", 12, ByRefArgument, false; "ByRef/Calls.vb", 18, ByRefArgument, false; "ByRef/Calls.vb", 29, ByRefArgument, true ] "TryLoad takes its last ByVal; Interlocked.Increment takes ByRef; Integer.TryParse was guessed right; Interlocked.Increment((total)) in Copies.vb passes a copy"
+            Check.equal byRef [ "ByRef/Calls.vb", 6, ByRefArgument, false; "ByRef/Calls.vb", 12, ByRefArgument, false; "ByRef/Calls.vb", 18, ByRefArgument, false; "ByRef/Calls.vb", 29, ByRefArgument, true; "Counter/Counter.vb", 6, ByRefArgument, true ] "TryLoad takes its last ByVal; Interlocked.Increment takes ByRef; Integer.TryParse was guessed right; Interlocked.Increment((total)) in Copies.vb passes a copy; Calls.Count, of the project Counter references, takes ByRef"
             Check.isEmpty (ifPatterns syntaxOnly.Value) "syntax takes TryLoad's last argument for its result"
             Check.equal (ifPatterns semantic.Value) [ "If TryLoad(Read(?a, Environment.ProcessorCount), ?b) Then Fail(?b + Environment.ExitCode)" ] ""
         }
@@ -64,10 +64,10 @@ let tests =
             let tree = copied [ "Named/Named.fs", "let broken: int = \"no\"\n"; "ByRef/Loader.vb", "Module Broken\n    Sub M()\n        Undefined()\n    End Sub\nEnd Module\n" ]
             let r = analyzed true tree
             let s = r.Semantic.Value
-            Check.equal (s.Failures, s.FilesChecked, s.FilesGuessed, s.FilesWithTypeErrors) ([], 3, 2, 2) "Helpers.fs, Calls.vb and Copies.vb are checked"
+            Check.equal (s.Failures, s.FilesChecked, s.FilesGuessed, s.FilesWithTypeErrors) ([], 4, 2, 2) "Helpers.fs, Calls.vb, Copies.vb and Counter.vb are checked"
             let places = r.Semantic.Value.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path) |> List.distinct
-            Check.equal places [ "ByRef/Calls.vb" ] "Named.fs keeps its guesses"
-            Check.stringContains (Program.semanticNotes s) "3 files checked, 2 left to syntax, 2 of them because of type errors" ""
+            Check.equal places [ "ByRef/Calls.vb"; "Counter/Counter.vb" ] "Named.fs keeps its guesses"
+            Check.stringContains (Program.semanticNotes s) "4 files checked, 2 left to syntax, 2 of them because of type errors" ""
         }
         test "a project that doesn't load leaves its files to syntax and is reported" {
             use tree = new TempTree ([ "Broken/Broken.fsproj", "<Project"; "Broken/Broken.fs", "module Broken\nlet f x = ignore(x = 1)\nlet g y = ignore(y = 1)\n" ])

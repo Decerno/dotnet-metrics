@@ -1,6 +1,7 @@
 /// VB projects compiled with Roslyn, for what the adapter guesses from syntax.
 module DotnetMetrics.VisualBasicCheck
 
+open System.Collections.Generic
 open System.IO
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.Operations
@@ -13,7 +14,7 @@ open DotnetMetrics.Projects
 /// parentheses of its own is passed a copy; a late-bound or unresolved call is
 /// left to syntax.
 let private byRefIn (model: SemanticModel) =
-    let settled = System.Collections.Generic.Dictionary<int * int, bool> ()
+    let settled = Dictionary<int * int, bool> ()
     for n in model.SyntaxTree.GetRoot().DescendantNodes () do
         let list, arguments =
             match n with
@@ -43,20 +44,39 @@ let private byRefIn (model: SemanticModel) =
         | true, b -> Some b
         | _ -> None
 
-let private compile (p: Evaluated) =
-    let parsed = VisualBasicCommandLineParser.Default.Parse (p.Arguments, Path.GetDirectoryName p.File, null)
-    let references =
-        parsed.MetadataReferences
-        |> Seq.filter (fun r -> File.Exists r.Reference)
-        |> Seq.map (fun r -> MetadataReference.CreateFromFile (r.Reference, r.Properties) :> MetadataReference)
-    let trees =
-        parsed.SourceFiles
-        |> Seq.filter (fun f -> File.Exists f.Path)
-        |> Seq.map (fun f -> VisualBasicSyntaxTree.ParseText (File.ReadAllText f.Path, parsed.ParseOptions, f.Path))
-        |> List.ofSeq
-    VisualBasicCompilation.Create (Path.GetFileNameWithoutExtension p.File, trees, references, parsed.CompilationOptions), trees
+/// Each project's compilation and its trees. A project referenced among
+/// projects is referenced through its compilation, so it need not be built;
+/// any other reference is read from its file, if there is one.
+let private compilationsOf (projects: Evaluated list) =
+    let byFile = projects |> List.map (fun p -> p.File, p) |> Map.ofList
+    let made = Dictionary<string, VisualBasicCompilation * SyntaxTree list> ()
+    let rec compile (p: Evaluated) =
+        match made.TryGetValue p.File with
+        | true, c -> c
+        | _ ->
+            let dir = Path.GetDirectoryName p.File
+            let parsed = VisualBasicCommandLineParser.Default.Parse (p.Arguments, dir, null)
+            let fromProjects = p.References |> List.choose (fun r -> r.Project |> Option.bind byFile.TryFind |> Option.map (fun q -> Path.GetFullPath r.Path, q))
+            let built = fromProjects |> List.map fst |> Set.ofList
+            let references =
+                [ for r in parsed.MetadataReferences do
+                      let path = Path.GetFullPath (r.Reference, dir)
+                      if not (built.Contains path) && File.Exists path then
+                          MetadataReference.CreateFromFile (path, r.Properties) :> MetadataReference
+                  for _, q in fromProjects do
+                      (fst (compile q)).ToMetadataReference () :> MetadataReference ]
+            let trees =
+                parsed.SourceFiles
+                |> Seq.filter (fun f -> File.Exists f.Path)
+                |> Seq.map (fun f -> VisualBasicSyntaxTree.ParseText (File.ReadAllText f.Path, parsed.ParseOptions, f.Path))
+                |> List.ofSeq
+            let c = VisualBasicCompilation.Create (Path.GetFileNameWithoutExtension p.File, trees, references, parsed.CompilationOptions), trees
+            made[p.File] <- c
+            c
+    compile
 
 let check (projects: Evaluated list) : Checked =
+    let compile = compilationsOf projects
     let project (soFar: Checked) (p: Evaluated) =
         let compilation, trees = compile p
         trees
