@@ -23,6 +23,21 @@ let private copied (edits: (string * string) list) =
     AppDomain.CurrentDomain.ProcessExit.Add (fun _ -> (tree :> IDisposable).Dispose ())
     tree
 
+/// tree after `dotnet build` of each of projects, as a developer's checkout is.
+let private builtIn (tree: TempTree) (projects: string list) =
+    for project in projects do
+        let info = Diagnostics.ProcessStartInfo ("dotnet", RedirectStandardOutput = true, RedirectStandardError = true)
+        for a in [ "build"; Path.Combine (tree.Root, project); "-nologo"; "-nodeReuse:false" ] do
+            info.ArgumentList.Add a
+        for v in [ "MSBuildExtensionsPath"; "MSBuildSDKsPath"; "MSBUILD_EXE_PATH" ] do
+            info.Environment.Remove v |> ignore
+        use p = Diagnostics.Process.Start info
+        let err = p.StandardError.ReadToEndAsync ()
+        let out = p.StandardOutput.ReadToEndAsync ()
+        p.WaitForExit ()
+        if p.ExitCode <> 0 then failtestf "dotnet build %s failed: %s%s" project out.Result err.Result
+    tree
+
 let private analyzed semantic (tree: TempTree) =
     Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = semantic }
 
@@ -59,6 +74,11 @@ let tests =
             Check.equal byRef [ "ByRef/Calls.vb", 6, ByRefArgument, false; "ByRef/Calls.vb", 12, ByRefArgument, false; "ByRef/Calls.vb", 18, ByRefArgument, false; "ByRef/Calls.vb", 29, ByRefArgument, true; "Counter/Counter.vb", 6, ByRefArgument, true ] "TryLoad takes its last ByVal; Interlocked.Increment takes ByRef; Integer.TryParse was guessed right; Interlocked.Increment((total)) in Copies.vb passes a copy; Calls.Count, of the project Counter references, takes ByRef"
             Check.isEmpty (ifPatterns syntaxOnly.Value) "syntax takes TryLoad's last argument for its result"
             Check.equal (ifPatterns semantic.Value) [ "If TryLoad(Read(?a, Environment.ProcessorCount), ?b) Then Fail(?b + Environment.ExitCode)" ] ""
+        }
+        test "a project built already is evaluated as one never built" {
+            let tree = builtIn (copied []) [ "Counter/Counter.vbproj"; "Named/Named.fsproj" ]
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesGuessed) ([], 6, 0) "the design-time compile ran though the build left it up to date"
         }
         test "a file with type errors is left to syntax and counted, while the rest of its project is checked" {
             let tree = copied [ "Named/Named.fs", "let broken: int = \"no\"\n"; "ByRef/Loader.vb", "Module Broken\n    Sub M()\n        Undefined()\n    End Sub\nEnd Module\n" ]
