@@ -542,27 +542,33 @@ let analyzeDir dir (opts: Options) =
                 Some (System.Text.RegularExpressions.Regex.Matches (text, "[A-Za-z_][A-Za-z0-9_]*") |> Seq.countBy _.Value |> Map.ofSeq)
             with _ -> None)
         |> List.fold (Map.unionWith (+)) Map.empty
-    let checkedFiles, semantic =
+    let checkedFiles, typeErrors, semantic =
         if opts.Semantic then
             let found, projects = Semantic.load (unignored |> List.filter (globOf >> Option.isNone))
             let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
             let pathOf full = fullPaths.TryFind full |> Option.defaultValue full
             let facts = found.Facts |> Map.toList |> List.choose (fun (full, r) -> fullPaths.TryFind full |> Option.map (fun p -> p, r)) |> Map.ofList
             facts,
+            found.TypeErrors |> Seq.choose fullPaths.TryFind |> Set.ofSeq,
             Some
                 { Projects = projects
                   Failures = found.Failures |> List.map (fun f -> { f with Project = Path.GetRelativePath(Path.GetFullPath dir, f.Project).Replace ('\\', '/') })
                   FilesChecked = 0
                   FilesGuessed = 0
+                  FilesWithTypeErrors = 0
                   Settled = found.Settled
                   Overturned = found.Overturned |> List.map (fun o -> { o with Path = pathOf o.Path }) |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
-        else Map.empty, None
+        else Map.empty, Set.empty, None
     let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside; Resolved = checkedFiles }
-    let checkable (f: FileMetrics) = Language.ofPath f.Path |> Option.exists (fun l -> l.Checker.IsSome)
-    let checkedCount = result.Files |> List.filter (fun f -> checkable f && checkedFiles.ContainsKey f.Path) |> List.length
+    let checkable = result.Files |> List.filter (fun f -> Language.ofPath f.Path |> Option.exists (fun l -> l.Checker.IsSome)) |> List.map _.Path
+    let guessed = checkable |> List.filter (checkedFiles.ContainsKey >> not)
     let semantic =
         semantic
-        |> Option.map (fun s -> { s with FilesChecked = checkedCount; FilesGuessed = (result.Files |> List.filter checkable |> List.length) - checkedCount })
+        |> Option.map (fun s ->
+            { s with
+                FilesChecked = checkable.Length - guessed.Length
+                FilesGuessed = guessed.Length
+                FilesWithTypeErrors = guessed |> List.filter typeErrors.Contains |> List.length })
     let result = { result with Semantic = semantic }
     let byGlob = excluded |> List.choose globOf |> List.countBy id |> Map.ofList
     { result with LeftOut = { result.LeftOut with Excluded = byGlob } }

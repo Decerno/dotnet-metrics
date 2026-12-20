@@ -140,7 +140,7 @@ let private stageName =
 /// What --semantic loaded and settled, for stderr.
 let semanticNotes (s: SemanticLoad) =
     let shown = 20
-    [ $"semantic: {s.Projects - s.Failures.Length} of {s.Projects} projects type-checked; {s.FilesChecked} files checked, {s.FilesGuessed} left to syntax"
+    [ $"semantic: {s.Projects - s.Failures.Length} of {s.Projects} projects type-checked; {s.FilesChecked} files checked, {s.FilesGuessed} left to syntax, {s.FilesWithTypeErrors} of them because of type errors"
       for (stage, reason), fs in s.Failures |> List.groupBy (fun f -> f.Stage, f.Reason) do
           let others = if fs.Length > 1 then $" and {fs.Length - 1} more" else ""
           $"semantic:   {fs.Head.Project}{others}: {stageName stage} failed: {reason}"

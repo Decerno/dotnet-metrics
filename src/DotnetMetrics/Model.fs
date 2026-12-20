@@ -515,6 +515,8 @@ type SemanticLoad =
       /// Analyzed files of such a language: those a check covered, and those left to syntax.
       FilesChecked: int
       FilesGuessed: int
+      /// Those among FilesGuessed whose check found type errors.
+      FilesWithTypeErrors: int
       /// Places the checks settled, and those among them where syntax guessed otherwise.
       Settled: int
       Overturned: Overturned list }

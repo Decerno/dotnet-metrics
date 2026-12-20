@@ -11,13 +11,15 @@ open DotnetMetrics.Tests.Support
 let private fixtures = Path.Combine (AppContext.BaseDirectory, "Fixtures", "Semantic")
 
 /// The fixtures copied out of the repository, since restoring writes obj/
-/// beside each project, and removed when the run ends.
-let private copied (extra: (string * string) list) =
+/// beside each project, and removed when the run ends. Each of edits appends
+/// its text to a file.
+let private copied (edits: (string * string) list) =
     let files =
         [ for f in Directory.GetFiles (fixtures, "*", SearchOption.AllDirectories) do
               let rel = Path.GetRelativePath(fixtures, f).Replace ('\\', '/')
-              if not (rel.Contains "/obj/" || rel.Contains "/bin/") then rel, File.ReadAllText f ]
-    let tree = new TempTree (files @ extra)
+              if not (rel.Contains "/obj/" || rel.Contains "/bin/") then
+                  rel, File.ReadAllText f + (edits |> List.filter (fst >> (=) rel) |> List.map snd |> String.concat "") ]
+    let tree = new TempTree (files)
     AppDomain.CurrentDomain.ProcessExit.Add (fun _ -> (tree :> IDisposable).Dispose ())
     tree
 
@@ -57,6 +59,15 @@ let tests =
             Check.equal byRef [ "ByRef/Calls.vb", 6, ByRefArgument, false; "ByRef/Calls.vb", 12, ByRefArgument, false; "ByRef/Calls.vb", 18, ByRefArgument, false; "ByRef/Calls.vb", 29, ByRefArgument, true ] "TryLoad takes its last ByVal; Interlocked.Increment takes ByRef; Integer.TryParse was guessed right"
             Check.isEmpty (ifPatterns syntaxOnly.Value) "syntax takes TryLoad's last argument for its result"
             Check.equal (ifPatterns semantic.Value) [ "If TryLoad(Read(?a, Environment.ProcessorCount), ?b) Then Fail(?b + Environment.ExitCode)" ] ""
+        }
+        test "a file with type errors is left to syntax and counted, while the rest of its project is checked" {
+            let tree = copied [ "Named/Named.fs", "let broken: int = \"no\"\n"; "ByRef/Loader.vb", "Module Broken\n    Sub M()\n        Undefined()\n    End Sub\nEnd Module\n" ]
+            let r = analyzed true tree
+            let s = r.Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesGuessed, s.FilesWithTypeErrors) ([], 2, 2, 2) "Helpers.fs and Calls.vb are checked"
+            let places = r.Semantic.Value.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path) |> List.distinct
+            Check.equal places [ "ByRef/Calls.vb" ] "Named.fs keeps its guesses"
+            Check.stringContains (Program.semanticNotes s) "2 files checked, 2 left to syntax, 2 of them because of type errors" ""
         }
         test "a project that doesn't load leaves its files to syntax and is reported" {
             use tree = new TempTree ([ "Broken/Broken.fsproj", "<Project"; "Broken/Broken.fs", "module Broken\nlet f x = ignore(x = 1)\nlet g y = ignore(y = 1)\n" ])

@@ -5,6 +5,7 @@ module DotnetMetrics.FSharpCheck
 open System.Collections.Generic
 open System.IO
 open FSharp.Compiler.CodeAnalysis
+open FSharp.Compiler.Diagnostics
 open FSharp.Compiler.Symbols
 open DotnetMetrics.Projects
 
@@ -29,6 +30,10 @@ let private settledIn (check: FSharpCheckFileResults) =
         match uses.TryGetValue at with
         | true, ls -> Some (List.contains true ls)
         | _ -> None
+
+let private checkedWithoutErrors (parsed: FSharpParseFileResults) (check: FSharpCheckFileResults) =
+    check.HasFullTypeCheckInfo
+    && Array.append parsed.Diagnostics check.Diagnostics |> Array.forall (fun d -> d.Severity <> FSharpDiagnosticSeverity.Error)
 
 let private optionsOf (checker: FSharpChecker) (projects: Evaluated list) =
     let byFile = projects |> List.map (fun p -> p.File, p) |> Map.ofList
@@ -60,7 +65,10 @@ let check (projects: Evaluated list) : Checked =
         |> Array.fold
             (fun acc file ->
                 let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
-                Checked.merge acc (Checked.ofFile file NamedArgument (FSharpLang.namedArgumentGuesses parsed.ParseTree) (settledIn check)))
+                Checked.merge
+                    acc
+                    (if checkedWithoutErrors parsed check then Checked.ofFile file NamedArgument (FSharpLang.namedArgumentGuesses parsed.ParseTree) (settledIn check)
+                     else Checked.ofTypeErrors file))
             soFar
     projects
     |> List.fold
