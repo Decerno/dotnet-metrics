@@ -773,6 +773,10 @@ let private nameOnly =
 /// What the constructs below belong to: a computation expression, or a list or array comprehension.
 let private ceScopes = set [ nameof SynExpr.ComputationExpr; nameof SynExpr.ArrayOrListComputed ]
 
+/// Constructs the names they bind end with.
+let private scopes =
+    set [ nameof SynExpr.Lambda; nameof SynExpr.LetOrUse; nameof SynExpr.For; nameof SynExpr.ForEach; nameof SynMatchClause ]
+
 /// Constructs that only make sense inside their computation expression.
 let private ceOnly =
     set [ nameof SynExpr.YieldOrReturn
@@ -995,7 +999,8 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         | _ -> Array.iter2 field info.Names (info.Read o)
         let root = (o :? SynExpr) && hole && not inCe
         let sequence = if chain && not elements then TermFlags.Sequence else TermFlags.None
-        b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None) ||| sequence)
+        let scope = if scopes.Contains info.Case then TermFlags.Scope else TermFlags.None
+        b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None) ||| sequence ||| scope)
         inCe && not (ceScopes.Contains info.Case)
     /// Does a syntax value hold only words: no expression or pattern, at any depth?
     and wordOnly (v: obj) =

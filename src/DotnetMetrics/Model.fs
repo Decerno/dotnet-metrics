@@ -102,23 +102,26 @@ type TestFacts =
 /// What a term node is, as abstraction search reads it.
 [<System.Flags>]
 type TermFlags =
-    | None = 0uy
+    | None = 0us
     /// A local or parameter of the definition: it never stays concrete.
-    | Local = 1uy
+    | Local = 1us
     /// Where it stands, a parameter could take its place: a value, not a name, type or target.
-    | Hole = 2uy
+    | Hole = 2us
     /// It declares a local.
-    | Binder = 4uy
+    | Binder = 4us
     /// A pattern can start here: an expression, or a statement that leaves no jump or local behind.
-    | Root = 8uy
+    | Root = 8us
     /// Syntax that only wraps its children, such as an argument list: it counts no size.
-    | Wrapper = 16uy
+    | Wrapper = 16us
     /// Its children run one after another, as a block's statements do.
-    | Sequence = 32uy
+    | Sequence = 32us
     /// Only the locals it leaves to the code after it keep it from being a Root.
-    | Declares = 64uy
+    | Declares = 64us
     /// Where a Declares node declares a local that code after it can use.
-    | Outlives = 128uy
+    | Outlives = 128us
+    /// The locals declared under it end with it, as a lambda's parameters do,
+    /// unless they are a Declares node's Outlives.
+    | Scope = 256us
 
 /// How a language's syntax tree holds successive statements.
 type StatementLayout =

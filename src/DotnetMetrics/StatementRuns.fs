@@ -61,22 +61,36 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
     let mostBefore = Array.init nodes.Length id
     // the last statement to declare, name and bind each local
     let declaredAt, namedAt, boundAt = Dictionary<int, int> (), Dictionary<int, int> (), Dictionary<int, int> ()
-    // what a statement binds for itself alone: a lambda's parameters, a loop's variable
-    let scoped = HashSet<int> ()
+    // in the statement being read: where each open scope ends, and the
+    // locals bound for part of it alone, such as a lambda's parameters, each
+    // with where its scope ends and how many of each name are bound
+    let scopes = Stack<int> ()
+    let inner = Stack<struct (int * int)> ()
+    let shadowed = Dictionary<int, int> ()
     nodes |> Array.iteri (fun j node ->
         // what a nested block's statements leave behind ends with the block
         let declares = has TermFlags.Declares t.Flags[node]
-        scoped.Clear ()
+        scopes.Clear ()
+        inner.Clear ()
+        shadowed.Clear ()
         for i in node .. ends[node] - 1 do
+            while scopes.Count > 0 && scopes.Peek () <= i do scopes.Pop () |> ignore
+            while inner.Count > 0 && (let struct (scopeEnd, _) = inner.Peek () in scopeEnd <= i) do
+                let struct (_, local) = inner.Pop ()
+                shadowed[local] <- shadowed[local] - 1
             let local, flags = t.Labels[i], t.Flags[i]
+            if has TermFlags.Scope flags then scopes.Push ends[i]
             if declares && has TermFlags.Outlives flags then
                 match namedAt.TryGetValue local with
                 | true, k when k < j -> mostBefore[j] <- min mostBefore[j] (j - k - 1)
                 | _ -> ()
                 declaredAt[local] <- j
             if has TermFlags.Binder flags then
-                if declares && has TermFlags.Outlives flags then boundAt[local] <- j else scoped.Add local |> ignore
-            elif has TermFlags.Local flags && not (has TermFlags.Hole flags) && not (scoped.Contains local) then
+                if declares && has TermFlags.Outlives flags then boundAt[local] <- j
+                else
+                    inner.Push (struct ((if scopes.Count > 0 then scopes.Peek () else ends[node]), local))
+                    shadowed[local] <- shadowed.GetValueOrDefault local + 1
+            elif has TermFlags.Local flags && not (has TermFlags.Hole flags) && shadowed.GetValueOrDefault local = 0 then
                 before[j] <- max before[j] (j - boundAt.GetValueOrDefault (local, -1))
             if has TermFlags.Local flags then
                 match declaredAt.TryGetValue local with
