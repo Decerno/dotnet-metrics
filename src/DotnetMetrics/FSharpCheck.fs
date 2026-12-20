@@ -44,6 +44,8 @@ let private optionsOf (checker: FSharpChecker) (projects: Evaluated list) =
         | _ ->
             let dir = Path.GetDirectoryName p.File
             let sources, flags = p.Arguments |> List.partition (fun a -> not (a.StartsWith "-"))
+            // a warning made an error is still no type error
+            let flags = flags |> List.filter (fun f -> not (f.TrimStart('-').StartsWith "warnaserror"))
             let referenced =
                 p.References
                 |> List.choose (fun r -> r.Project |> Option.bind byFile.TryFind |> Option.map (fun q -> FSharpReferencedProject.FSharpReference (r.Path, options q)))
