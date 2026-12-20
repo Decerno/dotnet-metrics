@@ -1,19 +1,19 @@
 {
   "fsharp": {
     "commit": "775aac53dbbfbb6f3a3bc7281696d4bf83e4617b",
-    "tool": "d90621b6bee6a4dc5a34cce739e37647b716f7f0",
-    "wall_seconds": 253.97,
-    "peak_memory_mb": 3163,
+    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
+    "wall_seconds": 252.22,
+    "peak_memory_mb": 3173,
     "stage_seconds": {
-      "load": 148.50,
-      "annotate": 10.35,
-      "test-links": 13.79,
-      "queue": 0.31,
-      "repeated-bodies": 0.25,
-      "duplicates": 2.46,
-      "clones": 2.43,
-      "abstractions": 13.60,
-      "similar-tests": 5.66
+      "load": 144.72,
+      "annotate": 9.94,
+      "test-links": 13.87,
+      "queue": 0.34,
+      "repeated-bodies": 0.28,
+      "duplicates": 2.39,
+      "clones": 2.31,
+      "abstractions": 13.96,
+      "similar-tests": 5.56
     },
     "counts": {
       "files": 5988,
@@ -29,26 +29,26 @@
       "duplicates": 7721,
       "clones": 2204,
       "clone_families": 1311,
-      "repeated_bodies": 1058,
+      "repeated_bodies": 1061,
       "abstractions": 50,
       "shared_runs": 50
     }
   },
   "aspnetcore": {
     "commit": "37c1b59faad79b88391bff53bd2fc0f8a1929941",
-    "tool": "d90621b6bee6a4dc5a34cce739e37647b716f7f0",
-    "wall_seconds": 185.95,
-    "peak_memory_mb": 2523,
+    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
+    "wall_seconds": 196.59,
+    "peak_memory_mb": 2399,
     "stage_seconds": {
-      "load": 75.68,
-      "annotate": 4.09,
-      "test-links": 19.01,
-      "queue": 0.35,
-      "repeated-bodies": 0.27,
-      "duplicates": 8.66,
-      "clones": 4.20,
-      "abstractions": 8.87,
-      "similar-tests": 16.81
+      "load": 79.75,
+      "annotate": 4.78,
+      "test-links": 18.85,
+      "queue": 0.34,
+      "repeated-bodies": 0.28,
+      "duplicates": 9.59,
+      "clones": 4.31,
+      "abstractions": 9.25,
+      "similar-tests": 17.94
     },
     "counts": {
       "files": 10675,
@@ -74,19 +74,19 @@
   },
   "efcore": {
     "commit": "c17b95eda51d58a7321af40c6558598fe0a1c43e",
-    "tool": "d90621b6bee6a4dc5a34cce739e37647b716f7f0",
-    "wall_seconds": 137.76,
-    "peak_memory_mb": 2572,
+    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
+    "wall_seconds": 142.36,
+    "peak_memory_mb": 2561,
     "stage_seconds": {
-      "load": 71.32,
-      "annotate": 2.59,
-      "test-links": 12.81,
-      "queue": 0.30,
-      "repeated-bodies": 0.20,
-      "duplicates": 4.12,
-      "clones": 6.25,
-      "abstractions": 9.30,
-      "similar-tests": 8.74
+      "load": 73.92,
+      "annotate": 2.62,
+      "test-links": 12.82,
+      "queue": 0.31,
+      "repeated-bodies": 0.24,
+      "duplicates": 4.39,
+      "clones": 6.29,
+      "abstractions": 9.55,
+      "similar-tests": 8.36
     },
     "counts": {
       "files": 5503,
@@ -111,19 +111,19 @@
   },
   "virtocommerce": {
     "commit": "dcf2ec0975c0aa8421baf3766a0269cedc4aabcf",
-    "tool": "d90621b6bee6a4dc5a34cce739e37647b716f7f0",
-    "wall_seconds": 13.14,
-    "peak_memory_mb": 264,
+    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
+    "wall_seconds": 13.61,
+    "peak_memory_mb": 266,
     "stage_seconds": {
-      "load": 8.62,
-      "annotate": 0.48,
-      "test-links": 0.45,
+      "load": 9.20,
+      "annotate": 0.47,
+      "test-links": 0.44,
       "queue": 0.06,
-      "repeated-bodies": 0.03,
+      "repeated-bodies": 0.04,
       "duplicates": 0.36,
       "clones": 0.37,
-      "abstractions": 1.43,
-      "similar-tests": 0.29
+      "abstractions": 1.40,
+      "similar-tests": 0.28
     },
     "counts": {
       "files": 1060,
@@ -148,19 +148,19 @@
   },
   "nopcommerce": {
     "commit": "ccb4dccefa4d469883c9e29e3f595dd3fffb9da3",
-    "tool": "d90621b6bee6a4dc5a34cce739e37647b716f7f0",
-    "wall_seconds": 46.90,
-    "peak_memory_mb": 997,
+    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
+    "wall_seconds": 48.77,
+    "peak_memory_mb": 1064,
     "stage_seconds": {
-      "load": 20.57,
-      "annotate": 1.43,
-      "test-links": 0.88,
-      "queue": 0.17,
-      "repeated-bodies": 0.12,
-      "duplicates": 3.63,
-      "clones": 7.59,
-      "abstractions": 9.83,
-      "similar-tests": 0.16
+      "load": 21.62,
+      "annotate": 1.42,
+      "test-links": 0.90,
+      "queue": 0.16,
+      "repeated-bodies": 0.18,
+      "duplicates": 3.71,
+      "clones": 7.36,
+      "abstractions": 10.45,
+      "similar-tests": 0.15
     },
     "counts": {
       "files": 3682,
