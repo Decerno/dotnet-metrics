@@ -30,6 +30,7 @@
     <Compile Include="Entropy.fs" />
     <Compile Include="Deflate.fs" />
     <Compile Include="Fnv.fs" />
+    <Compile Include="PrefixHash.fs" />
     <Compile Include="MinHash.fs" />
     <Compile Include="TokenIndex.fs" />
     <Compile Include="Compression.fs" />

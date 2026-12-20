@@ -122,6 +122,28 @@ let tests =
             Check.equal (Fnv.text Fnv.offset "a") 0xaf63dc4c8601ec8cL "a"
             Check.equal (Fnv.text Fnv.offset "foobar") 0x85944171f73967e8L "foobar"
         }
+        testList "prefix hashes" [
+            let prime = System.Numerics.BigInteger.Pow (2I, 61) - 1I
+            let radix = System.Numerics.BigInteger 0x9E3779B97F4A7C1UL % prime
+            let polynomial (values: uint64 seq) =
+                values |> Seq.fold (fun h v -> (h * radix + System.Numerics.BigInteger v) % prime) 0I |> uint64
+            let values = Array.init 200 (fun k -> uint64 (Fnv.step Fnv.offset (int64 (k % 7))))
+            let hash = PrefixHash.stretches values
+            test "a stretch hashes as its polynomial modulo 2^61 - 1" {
+                for start, length in [ 0, 0; 0, 1; 3, 17; 0, 200; 150, 50 ] do
+                    Check.equal (hash start length) (polynomial values[start .. start + length - 1]) $"{start}+{length}"
+            }
+            test "equal stretches hash alike, in one sequence and across two" {
+                let other = PrefixHash.stretches (Array.append [| 1UL; 2UL |] values)
+                Check.equal (hash 0 70) (hash 7 70) "a period of 7 apart"
+                Check.equal (hash 5 40) (other 7 40) "two sequences"
+            }
+            test "unequal stretches hash apart" {
+                let hashes = [ for start in 0 .. 6 -> hash start 50 ]
+                Check.equal (List.distinct hashes).Length 7 "every offset within the period"
+                Check.isFalse (hash 0 2 = hash 0 3) "lengths"
+            }
+        ]
         testList "minhash" [
             test "equal sets agree in every bucket" {
                 let tokens = [ for i in 1 .. 50 -> string i ]
