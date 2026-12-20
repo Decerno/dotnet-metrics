@@ -97,6 +97,21 @@ let tests =
             Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage)) [ "Broken/Broken.fsproj", Restore ] ""
             Check.equal (groups r) (groups (analyzed false tree)) "as without --semantic"
         }
+        test "a project referencing a C# project leaves its files to syntax and is reported until that project is built" {
+            let sdk = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.csproj", sdk + "</Project>"
+                      "Lib/Shelf.cs", "public static class Shelf { public static void Take(ref int n) { n++; } }"
+                      "App/App.vbproj", sdk + "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>"
+                      "App/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Projects, s.FilesChecked, s.FilesGuessed, s.FilesWithTypeErrors) (1, 0, 1, 0) ""
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage, f.Reason)) [ "App/App.vbproj", ReferenceResolution, "Lib.csproj is neither built nor checked with it" ] ""
+            let built = (analyzed true (builtIn tree [ "Lib/Lib.csproj" ])).Semantic.Value
+            Check.equal (built.Failures, built.FilesChecked, built.Overturned.Length) ([], 1, 1) "once built, Shelf.Take is found to take n ByRef"
+        }
         test "a project file ignored or excluded is neither restored nor reported" {
             use tree = new TempTree ([ for d in [ "Kept"; "Excluded"; "Ignored" ] -> $"{d}/{d}.fsproj", "<Project" ])
             let r = Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = true; Exclude = [ "Excluded/**" ]; Ignored = [ "Ignored/" ] }

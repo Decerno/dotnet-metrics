@@ -114,6 +114,21 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
                           Project = metadata r "MSBuildSourceProjectFile" |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference") }) })
     |> Result.mapError (fun why -> { Project = project; Stage = DesignTimeBuild; Reason = why })
 
+/// The projects of evaluated whose ProjectReferences are each among them or
+/// built, and a failure for each other, naming a reference that is neither.
+/// A project is checked against its references' compilations or their DLLs,
+/// and without one it would find type errors in every file.
+let rec checkable (evaluated: Evaluated list) : Evaluated list * ProjectFailure list =
+    let among = evaluated |> List.map _.File |> Set.ofList
+    let unbuilt (p: Evaluated) =
+        p.References |> List.tryPick (fun r -> r.Project |> Option.filter (fun q -> not (among.Contains q) && not (File.Exists r.Path)))
+    match evaluated |> List.choose (fun p -> unbuilt p |> Option.map (fun q -> p.File, q)) with
+    | [] -> evaluated, []
+    | missing ->
+        let failed = missing |> List.map (fun (p, q) -> { Project = p; Stage = ReferenceResolution; Reason = $"{Path.GetFileName q} is neither built nor checked with it" })
+        let rest, more = checkable (evaluated |> List.filter (fun p -> not (List.exists (fst >> (=) p.File) missing)))
+        rest, failed @ more
+
 /// What a language's type checks settled in its projects' files, by full path.
 type Checked =
     { Facts: Map<string, Resolved>

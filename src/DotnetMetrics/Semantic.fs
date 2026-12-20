@@ -36,8 +36,8 @@ let load (files: string list) : Checked * int =
         Timing.timed "semantic-check" (fun () ->
             evaluated
             |> List.map (fun (c, results) ->
-                let ok = results |> List.choose (function Ok e -> Some e | Error _ -> None)
-                let failed = results |> List.choose (function Error f -> Some f | Ok _ -> None)
+                let ok, unreferenced = results |> List.choose (function Ok e -> Some e | Error _ -> None) |> checkable
+                let failed = (results |> List.choose (function Error f -> Some f | Ok _ -> None)) @ unreferenced
                 let found = if ok.IsEmpty then Checked.empty else c.Check ok
                 { found with Failures = failed @ found.Failures })
             |> List.fold Checked.merge Checked.empty)

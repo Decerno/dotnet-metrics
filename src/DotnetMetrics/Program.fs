@@ -135,6 +135,7 @@ let private stageName =
     function
     | Restore -> "restore"
     | DesignTimeBuild -> "design-time build"
+    | ReferenceResolution -> "reference resolution"
     | TypeCheck -> "type check"
 
 /// What --semantic loaded and settled, for stderr.
