@@ -539,17 +539,24 @@ let private calleeNamed (d: Declared) name =
 /// function, and a PascalCase one for a method, which takes any name.
 let private undeclaredCallee (name: string) = if Char.IsLower name[0] then Function else Unknown
 
+/// The file's module-level declarations whose path ends with a qualified
+/// name, given innermost first.
+let private declaredAt (d: Declared) (reversed: string list) =
+    d.Qualified
+    |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)
+    |> List.map snd
+
+let private declaredClass (d: Declared) found =
+    found |> List.tryPick (function DeclaredClass name -> Some (classCallee d name) | _ -> None)
+
 /// What a qualified name refers to among the file's declarations whose path
 /// ends with it, by the same precedence as calleeNamed's, else by its case.
 let private qualifiedCallee (d: Declared) (reversed: string list) =
-    let found =
-        d.Qualified
-        |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)
-        |> List.map snd
+    let found = declaredAt d reversed
     found
     |> List.tryPick (function DeclaredCase fields -> Some (UnionCase fields) | _ -> None)
     |> Option.orElse (if List.contains DeclaredFunction found then Some Function else None)
-    |> Option.orElse (found |> List.tryPick (function DeclaredClass name -> Some (classCallee d name) | _ -> None))
+    |> Option.orElse (declaredClass d found)
     |> Option.defaultWith (fun () -> undeclaredCallee (List.head reversed))
 
 let rec private calleeOf (d: Declared) (f: SynExpr) =
@@ -562,11 +569,19 @@ let rec private calleeOf (d: Declared) (f: SynExpr) =
     | SynExpr.DotGet _ -> Member
     | _ -> Function
 
-let rec private typeName =
+let rec private typePath =
     function
-    | SynType.App (typeName = t) -> typeName t
-    | SynType.LongIdent (SynLongIdent (id = _ :: _ as ids)) -> Some (List.last ids).idText
-    | _ -> None
+    | SynType.App (typeName = t) -> typePath t
+    | SynType.LongIdent (SynLongIdent (id = ids)) -> ids
+    | _ -> []
+
+/// What `new T(...)` constructs: a class of the file by its name, or, when T
+/// is qualified, only one declared under a path ending with T's.
+let private constructed (d: Declared) (t: SynType) =
+    match typePath t with
+    | [] -> Unknown
+    | [ name ] -> classCallee d name.idText
+    | ids -> declaredClass d (declaredAt d (reversedNames ids)) |> Option.defaultValue Unknown
 
 /// The names that label rather than refer: where record and anonymous record
 /// fields start, and where each name of an argument `name = value` starts with
@@ -595,7 +610,7 @@ let private namesIn (tree: ParsedInput) =
             match e with
             | SynExpr.App (isInfix = false; funcExpr = f; argExpr = SynExpr.Paren (expr = args)) -> calls.Add ((fun d -> calleeOf d f), args)
             | SynExpr.New (targetType = t; expr = SynExpr.Paren (expr = args)) ->
-                calls.Add ((fun d -> typeName t |> Option.map (classCallee d) |> Option.defaultValue Unknown), args)
+                calls.Add ((fun d -> constructed d t), args)
             | SynExpr.AnonRecd (recordFields = fs) -> fs |> List.iter (fun (SynLongIdent (id = ids), _, _) -> ids |> List.iter (at >> fields.Add >> ignore))
             | _ -> ()
         | _ -> ()
