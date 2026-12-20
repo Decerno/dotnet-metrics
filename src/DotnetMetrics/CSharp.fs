@@ -519,7 +519,12 @@ let private leftBehind (s: StatementSyntax) =
 
 /// Is child a statement embedded in n, which C# scopes as if in a block?
 let private embedded (n: SyntaxNode) (child: SyntaxNode) =
-    child :? StatementSyntax && (n :? StatementSyntax || n :? ElseClauseSyntax)
+    child :? StatementSyntax && not (n :? BlockSyntax) && (n :? StatementSyntax || n :? ElseClauseSyntax)
+
+/// Do the locals declared under n end with it? A lambda's locals and
+/// parameters can shadow those around it.
+let private scope (n: SyntaxNode) =
+    isLambda n || scopes.Contains (n.Kind ()) || (not (isNull n.Parent) && embedded n.Parent n)
 
 /// A definition's body as a term: parentheses and this. seen through, locals
 /// as locals, local functions left to their own units.
@@ -607,6 +612,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                 ||| (if root then TermFlags.Root else TermFlags.None)
                 ||| (if wrappers.Contains kind then TermFlags.Wrapper else TermFlags.None)
                 ||| (if kind = SyntaxKind.Block then TermFlags.Sequence else TermFlags.None)
+                ||| (if scope n then TermFlags.Scope else TermFlags.None)
             b.Finish (node, Terms.label (string words), count, flags)
             match n with
             | :? StatementSyntax as s when leaks && not containsHelper && not jump && not rethrows && movableDeclaration s ->

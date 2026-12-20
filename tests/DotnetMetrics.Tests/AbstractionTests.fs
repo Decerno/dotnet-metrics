@@ -588,12 +588,22 @@ let tests =
             hasPatternStarting "Audit.Record(?a, Clock.Now, User.Current, Level.Info); Done(?b);" found
         }
         test "an F# run doesn't take a lambda's parameter for the local it writes to" {
-            let definition name declaration param =
-                $"let {name} () =\n    {declaration}\n    Log.Write x\n    consume (fun {param} -> {param} + 1)\n    x <- x + 1\n    Audit.Record x\n\n"
+            let separate param = $"    consume (fun {param} -> {param} + 1)\n    x <- x + 1\n"
+            let together param = $"    if Ready.Now then\n        consume (fun {param} -> {param} + 1)\n        x <- x + 1\n"
+            let definition name declaration (statements: string) =
+                $"let {name} () =\n    {declaration}\n    Log.Write x\n{statements}    Audit.Record x\n\n"
             for param in [ "x"; "y" ] do
-                let files = inFs [ definition "f1" "let mutable x = 0" param; definition "f2" "let mutable x, z = 0, 1" param ]
-                let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = anyCopy }
-                for a in r.SharedRuns.Value do Check.isFalse (a.Pattern.Contains "<-") $"{param}: {a.Pattern}"
+                for written in [ separate; together ] do
+                    let files = inFs [ definition "f1" "let mutable x = 0" (written param); definition "f2" "let mutable x, z = 0, 1" (written param) ]
+                    let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = anyCopy }
+                    for a in r.SharedRuns.Value do Check.isFalse (a.Pattern.Contains "<-") $"{param}: {a.Pattern}"
+        }
+        test "a C# lambda's parameter ends with the lambda, in the statement that writes to the local it shadows" {
+            let method name ps before param =
+                $"    void {name}({ps})\n    {{\n        {before}\n        Log.Write(x, Level.Info, Clock.Now);\n        if (Ready.Now) {{ Consume({param} => {param} + 1); x = x + 1; }}\n        Audit.Record(x, Clock.Now, User.Current);\n    }}\n"
+            for param in [ "x"; "y" ] do
+                let files = [ "src/A.cs", "class A\n{\n" + method "One" "int x" "Open(x);" param + method "Two" "int x, bool b" "if (b) Stop();" param + "}\n" ]
+                for p in runPatterns files do Check.isFalse (p.Contains "if (Ready.Now)") $"{param}: {p}"
         }
         test "F# code holding a local helper is no pattern, and no run crosses the helper" {
             let definition name helper = $"let {name} (a: int) =\n    Log.Write a\n    let helper y = {helper}\n    Audit.Record a\n    Notify.Send a\n\n"
