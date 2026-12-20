@@ -137,34 +137,9 @@ let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (line
 
 // --- what two runs share --------------------------------------------------
 
-/// A prime modulus for hashing sequences: 2^61 - 1.
-let private prime = (1UL <<< 61) - 1UL
-
-let private radix = 0x9E3779B97F4A7C1UL % prime
-
-let private times (x: uint64) (y: uint64) =
-    let mutable low = 0UL
-    let high = System.Math.BigMul (x, y, &low)
-    // 2^64 is 8 modulo 2^61 - 1
-    let r = (low &&& prime) + (low >>> 61) + (high <<< 3)
-    let r = (r &&& prime) + (r >>> 61)
-    if r >= prime then r - prime else r
-
-let private minus (x: uint64) (y: uint64) = if x >= y then x - y else x + prime - y
-
-/// The hash of each stretch of values, by where it starts and its length:
-/// equal stretches, of this sequence or another, hash alike.
-let private hashes (values: uint64 array) =
-    let prefix = Array.zeroCreate (values.Length + 1)
-    let power = Array.zeroCreate (values.Length + 1)
-    power[0] <- 1UL
-    for k in 0 .. values.Length - 1 do
-        prefix[k + 1] <- (times prefix[k] radix + values[k] % prime) % prime
-        power[k + 1] <- times power[k] radix
-    fun start length -> minus prefix[start + length] (times prefix[start] power[length])
-
 /// What a statement needs of a run, as one value.
-let private needsOf (s: Statement) = uint64 (uint32 (System.HashCode.Combine (s.Cover, s.After, s.Before, s.MostBefore)))
+let private needsOf (s: Statement) =
+    uint64 (Fnv.step (Fnv.step (Fnv.step (Fnv.step Fnv.offset (int64 s.Cover)) (int64 s.After)) (int64 s.Before)) (int64 s.MostBefore))
 
 /// Where a run has, from each statement on, the first one its clone covers.
 let private nextCovered (run: Statement array) =
@@ -180,8 +155,8 @@ let private nextCovered (run: Statement array) =
 /// same, which would make the same runs. A declaration used past the stretch
 /// in one place can keep a run from moving that another offset allows.
 let private stretches (a: Statement array) (b: Statement array) =
-    let keysA, keysB = hashes (a |> Array.map (fun s -> uint64 s.Key)), hashes (b |> Array.map (fun s -> uint64 s.Key))
-    let needsA, needsB = hashes (Array.map needsOf a), hashes (Array.map needsOf b)
+    let keysA, keysB = PrefixHash.stretches (a |> Array.map (fun s -> uint64 s.Key)), PrefixHash.stretches (b |> Array.map (fun s -> uint64 s.Key))
+    let needsA, needsB = PrefixHash.stretches (Array.map needsOf a), PrefixHash.stretches (Array.map needsOf b)
     let coveredA, coveredB = nextCovered a, nextCovered b
     // how many statements from a[i] and b[j] on are alike
     let alikeFrom i j =
