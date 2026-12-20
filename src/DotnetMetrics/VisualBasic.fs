@@ -378,14 +378,18 @@ let private outShaped (call: InvocationExpressionSyntax) (a: SimpleArgumentSynta
     | :? IdentifierNameSyntax as id ->
         let name = lower id.Identifier.ValueText
         let named (i: SyntaxToken) = lower i.ValueText = name
-        match call.Ancestors () |> Seq.tryFind (fun n -> n :? MethodBlockBaseSyntax || n :? LambdaExpressionSyntax) with
+        let header (n: SyntaxNode) : MethodBaseSyntax option =
+            match n with
+            | :? MethodBlockBaseSyntax as m -> Some m.BlockStatement
+            | :? LambdaExpressionSyntax as l -> Some l.SubOrFunctionHeader
+            | _ -> None
+        match call.Ancestors () |> Seq.tryPick (fun n -> header n |> Option.map (fun h -> n, h)) with
         | None -> false
-        | Some scope ->
+        | Some (scope, header) ->
             let parameter =
-                scope.DescendantNodes (fun n -> not (n :? StatementSyntax))
-                |> Seq.exists (function
-                    | :? ParameterSyntax as p -> named p.Identifier.Identifier && p.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.ByRefKeyword)
-                    | _ -> false)
+                not (isNull header.ParameterList)
+                && header.ParameterList.Parameters
+                   |> Seq.exists (fun p -> named p.Identifier.Identifier && p.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.ByRefKeyword))
             let declared =
                 scope.DescendantNodes ()
                 |> Seq.tryPick (function

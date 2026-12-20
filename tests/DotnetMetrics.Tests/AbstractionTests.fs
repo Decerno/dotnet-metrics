@@ -657,6 +657,10 @@ let tests =
             Check.isNonEmpty (whole "Dim n = Compute(k)") "computed first"
             Check.isNonEmpty (whole "Dim n = 0 : Log(n)") "read first"
         }
+        test "VB: a Try method's last argument is written to when it is the enclosing method's ByRef parameter" {
+            let call = [ for i in 1 .. 3 -> $"M{i}", "ByRef n As Integer", [ $"If Cache.Items.TryAdd(Settings.Default.Read(Section.Main, Kind.Port, {i}), n) Then Fail(Level.Error)"; "Use(n)" ] ]
+            Check.isEmpty (patterns Map.empty (inVb call) |> List.filter (fun p -> p.StartsWith "If ")) ""
+        }
         test "VB: ByRef parameters count only in an overload that takes as many arguments" {
             let call = [ for i in 1 .. 3 -> $"M{i}", "", [ "Dim n = 0"; $"If Check(Settings.Default.Read(Section.Main, Kind.Port, {i}), n, Level.Info) Then Fail(Level.Error)"; "Use(n)" ] ]
             let overloads =
