@@ -86,6 +86,44 @@ let private saveAndNotify =
     |> List.map (fun call -> $"{call}(k, Clock.Now, User.Current, Level.Info);")
     |> String.concat "\n"
 
+/// A C# method of k, its body lead and then group over and over, and its
+/// source. Its term copies one parsed copy's, as long bodies take long to parse.
+let private copies (lead: string) (group: string) times =
+    let header = "class A\n{\n    void M(int k)\n    {\n"
+    let footer = "    }\n}\n"
+    let parsed = (unitNamed "M" (csharp (header + lead + group + footer))).Term.Value
+    let ends = Terms.ends parsed
+    // the body's root, its block, and the block's statements
+    let statements = [ let mutable k = 2 in while k < parsed.Labels.Length do yield k; k <- ends[k] ]
+    let firstOfGroup = header.Length + lead.Length
+    let leading, grouped = statements |> List.partition (fun k -> parsed.Starts[k] < firstOfGroup)
+    let nodes =
+        [| yield struct (0, 0)
+           yield struct (1, 0)
+           for k in leading do for i in k .. ends[k] - 1 do yield struct (i, 0)
+           for copy in 0 .. times - 1 do
+               for k in grouped do for i in k .. ends[k] - 1 do yield struct (i, copy * group.Length) |]
+    let term =
+        { parsed with
+            Labels = nodes |> Array.map (fun (struct (i, _)) -> parsed.Labels[i])
+            Children = nodes |> Array.mapi (fun n (struct (i, _)) -> if n = 1 then leading.Length + times * grouped.Length else parsed.Children[i])
+            Flags = nodes |> Array.map (fun (struct (i, _)) -> parsed.Flags[i])
+            Starts = nodes |> Array.map (fun (struct (i, shift)) -> parsed.Starts[i] + shift)
+            Lengths = nodes |> Array.map (fun (struct (i, _)) -> parsed.Lengths[i]) }
+    term, header + lead + String.replicate times group + footer
+
+/// The shared runs of two methods made by copies, only the search timed.
+let private runsOfCopies (a: Term * string) (b: Term * string) =
+    let place path (_, source: string) = { Path = path; Name = path; Line = 1; Column = 1; EndLine = source.Split('\n').Length; EndColumn = 1 }
+    let lines (_, source: string) = [ { FromLine = 1; ToLine = source.Split('\n').Length } ]
+    let seed: StatementRuns.Seed = { A = place "A.cs" a; ALines = lines a; B = place "B.cs" b; BLines = lines b }
+    let units = [| place "A.cs" a, fst a; place "B.cs" b, fst b |]
+    let read path = snd (if path = "A.cs" then a else b)
+    let search: Abstractions.Search = { MinSize = Abstractions.minSize; MaxArity = Abstractions.maxArity; MinUses = Abstractions.minUses; MaxResults = Abstractions.maxResults }
+    let clock = System.Diagnostics.Stopwatch.StartNew ()
+    let found = Abstractions.opportunities search [ seed ] units read (fun _ -> Braces)
+    found.Runs, clock.Elapsed.TotalSeconds
+
 [<Tests>]
 let tests =
     testList "abstractions" [
@@ -733,6 +771,12 @@ let tests =
             Check.isLessThan clock.Elapsed.TotalSeconds 10.0 "every block against every other took 30 s"
             Check.equal (one r.SharedRuns.Value).Uses 2 "the whole run"
             Check.isTrue (r.Abstractions.Value |> List.exists (fun a -> a.Pattern = "if (?a == ?b) { Log.Write(?a, ?b); Store.Save(?a + ?b); }")) "the blocks generalized"
+        }
+        test "a long body of short runs between writes to a parameter is parted in linear time" {
+            let body = copies "" "        Log.Write(k, Level.Info, Clock.Now);\n        Audit.Record(k, User.Current, Mode.Strict);\n        k = Reset(k);\n" 20000
+            let runs, seconds = runsOfCopies body body
+            Check.isLessThan seconds 10.0 "searching each run's sides again took 70 s"
+            Check.equal (runs |> List.map _.Pattern) [ "Log.Write(?a, Level.Info, Clock.Now); Audit.Record(?a, User.Current, Mode.Strict);" ] ""
         }
         test "VB: a run takes the declarations only it uses" {
             let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")

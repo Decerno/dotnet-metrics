@@ -198,12 +198,23 @@ let private ranges (stretch: Statement array) =
         |> List.distinct
 
 /// The parts of a stretch, from low up to high, that can be pulled out whole:
-/// the longest, then those on either side of it, the left side's first. Each
-/// is where it starts and its length.
+/// in each part between statements no run there can hold, the longest, then
+/// those on either side of it, the left side's first. Each is where it starts
+/// and its length.
 let private movable (stretch: Statement array) low high : struct (int * int) list =
     let found = List<struct (int * int)> ()
     let left = Stack<struct (int * int)> ()
-    left.Push (struct (low, high))
+    // A statement that writes to a local from before low, or declares one
+    // used from high on, parts the stretch once: searching each run's sides
+    // again past it would make many short runs quadratic.
+    let holdable e = stretch[e].Before <= e - low && e + stretch[e].After < high
+    let parts = List<struct (int * int)> ()
+    let mutable from = low
+    for e in low .. high do
+        if e = high || not (holdable e) then
+            if e - from >= 2 then parts.Add (struct (from, e))
+            from <- e + 1
+    for k in parts.Count - 1 .. -1 .. 0 do left.Push parts[k]
     while left.Count > 0 do
         let struct (low, high) = left.Pop ()
         let mutable start, length = 0, 1
