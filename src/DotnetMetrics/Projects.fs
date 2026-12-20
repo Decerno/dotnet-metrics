@@ -95,6 +95,8 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
            "-p:SkipCompilerExecution=true"
            "-p:ProvideCommandLineArgs=true"
            "-p:BuildProjectReferences=false"
+           // an input that never exists, so CoreCompile runs even when a build left it up to date
+           "-p:NonExistentFile=__NonExistentSubDir__/__NonExistentFile__"
            "-getItem:" + commandLineItem
            "-getItem:ReferencePath" ]
          @ framework)
