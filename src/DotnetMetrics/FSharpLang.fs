@@ -864,10 +864,10 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     // move with the code after it: unless a helper captures what it declares, or
     // its value reads a local its name shadows
     let declares node start (SynBinding (headPat = head) as binding) =
-        let headEnd = offset head.Range.End
-        let names, others = b.Locals node |> List.partition (fun (struct (_, _, at, binder)) -> binder && at < headEnd)
-        let left = names |> List.map (fun (struct (_, label, _, _)) -> label) |> Set.ofList
-        let shadows = others |> List.exists (fun (struct (_, label, _, _)) -> left.Contains label)
+        let names = b.LocalsBefore (node, offset head.Range.End) |> List.filter (fun (struct (_, _, _, binder)) -> binder)
+        let label (struct (_, l, _, _)) = l
+        let left = names |> List.map label |> Set.ofList
+        let shadows = left |> Set.exists (fun l -> b.Uses (l, node) > (names |> List.filter (label >> (=) l) |> List.length))
         if not (left.IsEmpty || shadows || hasArgs binding) && (Set.intersect left captured).IsEmpty then
             b.Span (node, start, offset binding.RangeOfBindingWithRhs.End - start)
             b.Mark (node, TermFlags.Declares)

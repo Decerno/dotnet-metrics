@@ -75,6 +75,13 @@ type Builder () =
     let flags = List<TermFlags> ()
     let starts = List<int> ()
     let lengths = List<int> ()
+    // each local's node, a leaf, in order, and each name's
+    let locals = List<int> ()
+    let named = Dictionary<int, List<int>> ()
+    /// How many of nodes, in order, come before node.
+    let before (nodes: List<int>) (node: int) =
+        let i = nodes.BinarySearch node
+        if i >= 0 then i else ~~~i
 
     member _.Add (start: int, length: int) =
         labels.Add 0
@@ -88,6 +95,11 @@ type Builder () =
         labels[node] <- label
         children[node] <- count
         flags[node] <- f
+        if f &&& TermFlags.Local <> TermFlags.None then
+            locals.Add node
+            match named.TryGetValue label with
+            | true, nodes -> nodes.Add node
+            | _ -> named[label] <- List [ node ]
 
     member _.Count = labels.Count
 
@@ -103,6 +115,20 @@ type Builder () =
         [ for i in from .. labels.Count - 1 do
               if flags[i] &&& TermFlags.Local <> TermFlags.None then
                   struct (i, labels[i], starts[i], flags[i] &&& TermFlags.Binder <> TermFlags.None) ]
+
+    /// The locals from a node on that start before an offset, as Locals has them.
+    member _.LocalsBefore (from: int, offset: int) =
+        [ let mutable k = before locals from
+          while k < locals.Count && starts[locals[k]] < offset do
+              let i = locals[k]
+              yield struct (i, labels[i], starts[i], flags[i] &&& TermFlags.Binder <> TermFlags.None)
+              k <- k + 1 ]
+
+    /// How many locals of a label there are from a node on.
+    member _.Uses (label: int, from: int) =
+        match named.TryGetValue label with
+        | true, nodes -> nodes.Count - before nodes from
+        | _ -> 0
 
     member _.Term =
         { Statements = Listed
