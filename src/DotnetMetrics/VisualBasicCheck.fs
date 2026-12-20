@@ -63,7 +63,11 @@ let check (projects: Evaluated list) : Checked =
         |> List.fold
             (fun acc tree ->
                 let model = compilation.GetSemanticModel tree
-                Checked.merge acc (Checked.ofFile tree.FilePath ByRefArgument (VisualBasic.byRefGuesses (tree.GetRoot ())) (byRefIn model)))
+                let errors = model.GetDiagnostics () |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error)
+                Checked.merge
+                    acc
+                    (if errors then Checked.ofTypeErrors tree.FilePath
+                     else Checked.ofFile tree.FilePath ByRefArgument (VisualBasic.byRefGuesses (tree.GetRoot ())) (byRefIn model)))
             soFar
     projects
     |> List.fold

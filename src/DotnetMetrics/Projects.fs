@@ -116,16 +116,19 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
 type Checked =
     { Facts: Map<string, Resolved>
       Failures: ProjectFailure list
+      /// Files whose check found errors or gave up, so left to syntax unless another project checks them.
+      TypeErrors: Set<string>
       /// Places settled, and those where syntax guessed otherwise.
       Settled: int
       Overturned: Overturned list }
 
 module Checked =
-    let empty = { Facts = Map.empty; Failures = []; Settled = 0; Overturned = [] }
+    let empty = { Facts = Map.empty; Failures = []; TypeErrors = Set.empty; Settled = 0; Overturned = [] }
 
     let merge (a: Checked) (b: Checked) =
         { Facts = Map.fold (fun m k v -> if Map.containsKey k m then m else Map.add k v m) a.Facts b.Facts
           Failures = a.Failures @ b.Failures
+          TypeErrors = a.TypeErrors + b.TypeErrors
           Settled = a.Settled + b.Settled
           Overturned = a.Overturned @ b.Overturned }
 
@@ -134,10 +137,14 @@ module Checked =
         let settled = guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun s -> at, s, guess))
         { Facts = Map [ path, Map [ fact, settled |> List.map (fun (at, s, _) -> at, s) |> Map.ofList ] ]
           Failures = []
+          TypeErrors = Set.empty
           Settled = settled.Length
           Overturned =
             [ for (line, column), s, guess in settled do
                   if s <> guess then { Path = path; Line = line; Column = column; Fact = fact; Settled = s } ] }
+
+    /// A file whose check found errors: what it resolved may be right, but none of it is taken.
+    let ofTypeErrors (path: string) = { empty with TypeErrors = Set.singleton path }
 
 /// How a language's projects are type-checked: the extension of their project
 /// files, the item their compiler's command line is in, and the check.
