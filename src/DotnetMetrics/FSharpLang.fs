@@ -399,11 +399,20 @@ let private fsharpCore =
 /// augmentations, and whether it inherits members not read here.
 type private ClassNames = { Names: Set<string>; Constructible: bool; Inherits: bool }
 
+/// What a module-level declaration of the file is.
+type private Declaration =
+    | DeclaredFunction
+    | DeclaredCase of fields: Set<string>
+    /// Its names are in Declared.Classes under this name, augmentations included.
+    | DeclaredClass of name: string
+
 /// What the file's names are, from its declarations.
 type private Declared =
     { Values: Collections.Generic.HashSet<string>
       Cases: Collections.Generic.Dictionary<string, Set<string>>
-      Classes: Collections.Generic.Dictionary<string, ClassNames> }
+      Classes: Collections.Generic.Dictionary<string, ClassNames>
+      /// Module-level declarations by their path through namespaces, modules and types, innermost first.
+      Qualified: (string list * Declaration) list }
 
 let private memberKindOf (SynBinding (valData = SynValData (memberFlags = flags))) = flags |> Option.map _.MemberKind
 
@@ -435,6 +444,51 @@ let private classNames (members: SynMemberDefn list) =
             | _ -> c)
         { Names = Set.empty; Constructible = false; Inherits = false }
 
+let private caseName (SynUnionCase (ident = SynIdent (name, _))) = name.idText
+
+let private caseFields (SynUnionCase (caseType = kind)) =
+    match kind with
+    | SynUnionCaseKind.Fields fs -> fs |> List.choose (fun (SynField (idOpt = id)) -> id |> Option.map _.idText) |> Set.ofList
+    | SynUnionCaseKind.FullType _ -> Set.empty
+
+let private reversedNames (ids: Ident list) = ids |> List.rev |> List.map _.idText
+
+/// The functions, union and exception cases and types declared at module level
+/// under ds, each under its path from the file's top, innermost first. A union
+/// case is under its type and, as it is in scope without it, under its module.
+let rec private qualifiedIn (enclosing: string list) (ds: SynModuleDecl list) : (string list * Declaration) seq =
+    seq {
+        LargeStack.guard ()
+        for d in ds do
+            match d with
+            | SynModuleDecl.Let (bindings = bs) ->
+                for SynBinding (headPat = head) in bs do
+                    match head with
+                    | SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]))
+                    | SynPat.Named (ident = SynIdent (name, _)) -> yield name.idText :: enclosing, DeclaredFunction
+                    | _ -> ()
+            | SynModuleDecl.Types (typeDefns = ts) ->
+                for SynTypeDefn (typeInfo = SynComponentInfo (longId = ids); typeRepr = repr) in ts do
+                    let name = (List.last ids).idText
+                    yield name :: enclosing, DeclaredClass name
+                    match repr with
+                    | SynTypeDefnRepr.Simple (simpleRepr = SynTypeDefnSimpleRepr.Union (unionCases = cases)) ->
+                        for c in cases do
+                            yield caseName c :: name :: enclosing, DeclaredCase (caseFields c)
+                            yield caseName c :: enclosing, DeclaredCase (caseFields c)
+                    | _ -> ()
+            | SynModuleDecl.Exception (exnDefn = SynExceptionDefn (exnRepr = SynExceptionDefnRepr (caseName = c))) ->
+                yield caseName c :: enclosing, DeclaredCase (caseFields c)
+            | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (longId = ids); decls = inner) -> yield! qualifiedIn (reversedNames ids @ enclosing) inner
+            | SynModuleDecl.NamespaceFragment (SynModuleOrNamespace (longId = ids; decls = inner)) -> yield! qualifiedIn (reversedNames ids) inner
+            | _ -> ()
+    }
+
+let private qualifiedDeclarations (tree: ParsedInput) =
+    match tree with
+    | ParsedInput.ImplFile file -> file.Contents |> Seq.collect (fun (SynModuleOrNamespace (longId = ids; decls = ds)) -> qualifiedIn (reversedNames ids) ds) |> List.ofSeq
+    | ParsedInput.SigFile _ -> []
+
 /// Adds what o declares to d: a value (any name bound anywhere, scopes aside),
 /// a union or exception case, or a class.
 let private declare (d: Declared) (o: obj) =
@@ -449,12 +503,7 @@ let private declare (d: Declared) (o: obj) =
         match m with
         | SynMemberDefn.ImplicitCtor (selfIdentifier = Some self) -> d.Values.Add self.idText |> ignore
         | _ -> ()
-    | :? SynUnionCase as c ->
-        let (SynUnionCase (ident = SynIdent (name, _); caseType = kind)) = c
-        d.Cases[name.idText] <-
-            match kind with
-            | SynUnionCaseKind.Fields fs -> fs |> List.choose (fun (SynField (idOpt = id)) -> id |> Option.map _.idText) |> Set.ofList
-            | SynUnionCaseKind.FullType _ -> Set.empty
+    | :? SynUnionCase as c -> d.Cases[caseName c] <- caseFields c
     | :? SynTypeDefn as t ->
         let (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids); typeRepr = repr; members = ms; implicitConstructor = ctor)) = t
         let own =
@@ -483,18 +532,26 @@ let private calleeNamed (d: Declared) name =
     | _ when d.Classes.ContainsKey name -> classCallee d name
     | _ -> fsharpCore.Value |> Map.tryFind name |> Option.defaultValue Unknown
 
+/// What a qualified name refers to among the file's declarations whose path
+/// ends with it, by the same precedence as calleeNamed's; Unknown when none does.
+let private qualifiedCallee (d: Declared) (reversed: string list) =
+    let found =
+        d.Qualified
+        |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)
+        |> List.map snd
+    found
+    |> List.tryPick (function DeclaredCase fields -> Some (UnionCase fields) | _ -> None)
+    |> Option.orElse (if List.contains DeclaredFunction found then Some Function else None)
+    |> Option.orElse (found |> List.tryPick (function DeclaredClass name -> Some (classCallee d name) | _ -> None))
+    |> Option.defaultValue Unknown
+
 let rec private calleeOf (d: Declared) (f: SynExpr) =
     match f with
     | SynExpr.TypeApp (expr = e) -> calleeOf d e
     | SynExpr.Ident name
     | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ name ])) -> calleeNamed d name.idText
     | SynExpr.LongIdent (longDotId = SynLongIdent (id = receiver :: _ :: _ as ids)) ->
-        let name = (List.last ids).idText
-        if d.Values.Contains receiver.idText then Member
-        else
-            match d.Cases.TryGetValue name with
-            | true, fields -> UnionCase fields
-            | _ -> classCallee d name
+        if d.Values.Contains receiver.idText then Member else qualifiedCallee d (reversedNames ids)
     | SynExpr.DotGet _ -> Member
     | _ -> Function
 
@@ -513,7 +570,8 @@ let private namesIn (tree: ParsedInput) =
     let declared =
         { Values = Collections.Generic.HashSet [ "base" ]
           Cases = Collections.Generic.Dictionary ()
-          Classes = Collections.Generic.Dictionary () }
+          Classes = Collections.Generic.Dictionary ()
+          Qualified = qualifiedDeclarations tree }
     let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
     let fields = Collections.Generic.HashSet<int * int> ()
     let calls = ResizeArray<(Declared -> Callee) * SynExpr> ()

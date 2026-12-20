@@ -463,6 +463,42 @@ let f height width = Size{gap}(height = height, width = width)
                     let source = $"module M\nopen Builders\nlet a count = build{gap}(count = count)\nlet b size = build{gap}(size = size)\nlet c count = Factory.Make{gap}(count = count)\nlet d size = Factory.Make{gap}(size = size)\n"
                     Check.isEmpty (analyze [ "Build.fs", source ]).RepeatedBodies $"gap '{gap}'"
             }
+            test "an F# function or union case the file declares is found by its qualified name" {
+                let source = """module M
+module Helpers =
+    let check b = b
+type Shape =
+    | Flag of bool
+module Inner =
+    type Kind =
+        | Mark of bool
+let a x = Helpers.check (x = 1)
+let b y = Helpers.check (y = 1)
+let c x = M.Helpers.check (x = 2)
+let d y = M.Helpers.check (y = 2)
+let e x = M.Shape.Flag (x = 3)
+let f y = M.Shape.Flag (y = 3)
+let g x = Inner.Kind.Mark (x = 4)
+let h y = Inner.Kind.Mark (y = 4)
+let i x = Inner.Mark (x = 5)
+let j y = Inner.Mark (y = 5)
+"""
+                let groups = (analyze [ "Build.fs", source ]).RepeatedBodies
+                let expected = [ for a, b in [ "a", "b"; "c", "d"; "e", "f"; "g", "h"; "i", "j" ] -> [ "M." + a; "M." + b ] ]
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name) |> List.sort) expected "each compares"
+            }
+            test "an F# qualified name no declaration's path ends with is taken to name its arguments" {
+                let source = """module M
+type Command =
+    | Create of id: int
+let a count = Factory.Create(count = count)
+let b size = Factory.Create(size = size)
+let c count = Command.Create(count = count)
+let d size = Command.Create(size = size)
+"""
+                let groups = (analyze [ "Build.fs", source ]).RepeatedBodies
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.c"; "M.d" ] ] "Factory.Create isn't the case Command.Create"
+            }
             test "VB bodies match whatever their case" {
                 let source = """Class Acc
     Private _x As Integer
