@@ -363,7 +363,8 @@ let private byRefs (nodes: SyntaxNode list) : ByRefs =
                 |> List.map (fun (i, p) -> i, lower p.Identifier.Identifier.ValueText)
                 |> Set.ofList
             let total = if ps |> List.exists (has SyntaxKind.ParamArrayKeyword) then System.Int32.MaxValue else ps.Length
-            [ lower name, { Required = ps |> List.filter (has SyntaxKind.OptionalKeyword >> not) |> List.length; Total = total; ByRef = byRef } ]
+            let required (p: ParameterSyntax) = not (has SyntaxKind.OptionalKeyword p || has SyntaxKind.ParamArrayKeyword p)
+            [ lower name, { Required = ps |> List.filter required |> List.length; Total = total; ByRef = byRef } ]
         | _ -> [])
     |> List.groupBy fst
     |> List.map (fun (name, os) -> name, List.map snd os)
