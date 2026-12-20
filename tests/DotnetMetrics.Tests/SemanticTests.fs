@@ -1,0 +1,77 @@
+/// --semantic on small projects that restore offline: the F# one needs only
+/// the FSharp.Core this repository restores, the VB one only the SDK's packs.
+module DotnetMetrics.Tests.SemanticTests
+
+open System
+open System.IO
+open Fuchu
+open DotnetMetrics
+open DotnetMetrics.Tests.Support
+
+let private fixtures = Path.Combine (AppContext.BaseDirectory, "Fixtures", "Semantic")
+
+/// The fixtures copied out of the repository, since restoring writes obj/
+/// beside each project, and removed when the run ends.
+let private copied (extra: (string * string) list) =
+    let files =
+        [ for f in Directory.GetFiles (fixtures, "*", SearchOption.AllDirectories) do
+              let rel = Path.GetRelativePath(fixtures, f).Replace ('\\', '/')
+              if not (rel.Contains "/obj/" || rel.Contains "/bin/") then rel, File.ReadAllText f ]
+    let tree = new TempTree (files @ extra)
+    AppDomain.CurrentDomain.ProcessExit.Add (fun _ -> (tree :> IDisposable).Dispose ())
+    tree
+
+let private analyzed semantic (tree: TempTree) =
+    Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = semantic }
+
+let private fixture = lazy (copied [])
+let private semantic = lazy (analyzed true fixture.Value)
+let private syntaxOnly = lazy (analyzed false fixture.Value)
+
+let private groups (r: AnalysisResult) = r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)
+
+let private overturned (r: AnalysisResult) =
+    r.Semantic.Value.Overturned |> List.map (fun o -> Paths.relative fixture.Value.Root o.Path, o.Line, o.Fact, o.Settled)
+
+let private ifPatterns (r: AnalysisResult) =
+    r.Abstractions |> Option.defaultValue [] |> List.map _.Pattern |> List.filter (fun p -> p.StartsWith "If ")
+
+[<Tests>]
+let tests =
+    testList "semantic" [
+        test "without --semantic, syntax takes a comparison passed to a function of another file for a named argument" {
+            Check.equal (groups syntaxOnly.Value) [ [ "Named.g"; "Named.h" ] ] ""
+            Check.isNone syntaxOnly.Value.Semantic ""
+        }
+        test "every fixture project type-checks, and covers every F# and VB file" {
+            let s = semantic.Value.Semantic.Value
+            Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesGuessed) (2, [], 4, 0) ""
+        }
+        test "an F# name = value is a named argument only when it names a parameter of the method called" {
+            Check.equal (groups semantic.Value |> List.sort) [ [ "Named.c"; "Named.d" ]; [ "Named.g"; "Named.h" ] ] "a and b pass differently named arguments, the rest compare"
+            let named = overturned semantic.Value |> List.filter (fun (_, _, fact, _) -> fact = NamedArgument)
+            Check.equal named [ for line in 13 .. 14 -> "Named/Named.fs", line, NamedArgument, false ] "check is a function of Helpers.fs"
+        }
+        test "a VB argument is written to when the overload called takes it ByRef, in metadata too, whatever the method's name" {
+            let byRef = overturned semantic.Value |> List.filter (fun (_, _, fact, _) -> fact = ByRefArgument)
+            Check.equal byRef [ "ByRef/Calls.vb", 6, ByRefArgument, false; "ByRef/Calls.vb", 12, ByRefArgument, false; "ByRef/Calls.vb", 18, ByRefArgument, false; "ByRef/Calls.vb", 29, ByRefArgument, true ] "TryLoad takes its last ByVal; Interlocked.Increment takes ByRef; Integer.TryParse was guessed right"
+            Check.isEmpty (ifPatterns syntaxOnly.Value) "syntax takes TryLoad's last argument for its result"
+            Check.equal (ifPatterns semantic.Value) [ "If TryLoad(Read(?a, Environment.ProcessorCount), ?b) Then Fail(?b + Environment.ExitCode)" ] ""
+        }
+        test "a project that doesn't load leaves its files to syntax and is reported" {
+            use tree = new TempTree ([ "Broken/Broken.fsproj", "<Project"; "Broken/Broken.fs", "module Broken\nlet f x = ignore(x = 1)\nlet g y = ignore(y = 1)\n" ])
+            let r = analyzed true tree
+            let s = r.Semantic.Value
+            Check.equal (s.Projects, s.FilesChecked, s.FilesGuessed) (1, 0, 1) ""
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage)) [ "Broken/Broken.fsproj", Restore ] ""
+            Check.equal (groups r) (groups (analyzed false tree)) "as without --semantic"
+        }
+        test "--semantic, or semantic in the config, says on stderr what it loaded; without, nothing" {
+            use tree = new TempTree ([ "Broken/Broken.fsproj", "<Project"; "Broken/Broken.fs", "module Broken\nlet f x = x\n" ])
+            let err args = (Program.run ([ tree.Root; "--no-git" ] @ args)).Err
+            Check.isNone (err []) ""
+            Check.stringStarts (err [ "--semantic" ]).Value "semantic: 0 of 1 projects type-checked" ""
+            File.WriteAllText (Path.Combine (tree.Root, Config.fileName), """{ "semantic": true }""")
+            Check.stringStarts (err []).Value "semantic: 0 of 1 projects type-checked" "from the config"
+        }
+    ]

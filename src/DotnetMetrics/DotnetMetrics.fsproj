@@ -52,12 +52,17 @@
     <Compile Include="Baseline.fs" />
     <Compile Include="Lint.fs" />
     <Compile Include="Syntax.fs" />
+    <Compile Include="Timing.fs" />
+    <Compile Include="Projects.fs" />
     <Compile Include="Roslyn.fs" />
     <Compile Include="RoslynTests.fs" />
     <Compile Include="CSharp.fs" />
     <Compile Include="VisualBasic.fs" />
+    <Compile Include="VisualBasicCheck.fs" />
     <Compile Include="FSharpLang.fs" />
+    <Compile Include="FSharpCheck.fs" />
     <Compile Include="Language.fs" />
+    <Compile Include="Semantic.fs" />
     <Compile Include="Git.fs" />
     <Compile Include="Config.fs" />
     <Compile Include="CallGraph.fs" />
