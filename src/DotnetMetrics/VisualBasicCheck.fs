@@ -56,18 +56,19 @@ let private compile (p: Evaluated) =
     VisualBasicCompilation.Create (Path.GetFileNameWithoutExtension p.File, trees, references, parsed.CompilationOptions), trees
 
 let check (projects: Evaluated list) : Checked =
+    let project (soFar: Checked) (p: Evaluated) =
+        let compilation, trees = compile p
+        trees
+        |> List.filter (fun t -> not (soFar.Facts.ContainsKey t.FilePath))
+        |> List.fold
+            (fun acc tree ->
+                let model = compilation.GetSemanticModel tree
+                Checked.merge acc (Checked.ofFile tree.FilePath ByRefArgument (VisualBasic.byRefGuesses (tree.GetRoot ())) (byRefIn model)))
+            soFar
     projects
     |> List.fold
-        (fun (soFar: Checked) p ->
-            try
-                let compilation, trees = compile p
-                trees
-                |> List.filter (fun t -> not (soFar.Facts.ContainsKey t.FilePath))
-                |> List.fold
-                    (fun acc tree ->
-                        let model = compilation.GetSemanticModel tree
-                        Checked.merge acc (Checked.ofFile tree.FilePath ByRefArgument (VisualBasic.byRefGuesses (tree.GetRoot ())) (byRefIn model)))
-                    soFar
+        (fun soFar p ->
+            try Timing.timed ("semantic-check:" + Path.GetFileName p.File) (fun () -> project soFar p)
             with e -> { soFar with Failures = soFar.Failures @ [ { Project = p.File; Stage = TypeCheck; Reason = e.Message } ] })
         Checked.empty
 
