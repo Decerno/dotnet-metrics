@@ -36,6 +36,13 @@ let tests =
             Check.equal (unitNamed "ok" file).Cognitive 2 "the if and one run of &&"
             Check.contains (ruleNames file) "complex-condition" "the condition's operators counted"
         }
+        test "an F# let thousands deep in the value of another makes its term in linear time" {
+            let nested = [ 0 .. n / 5 - 1 ] |> List.fold (fun inner i -> $"(let a{i} = {inner} in a{i} + 1)") "0"
+            let clock = System.Diagnostics.Stopwatch.StartNew ()
+            let f = fsharp $"module M\nlet run () =\n    let r = {nested}\n    r\n" |> unitNamed "run"
+            Check.isLessThan clock.Elapsed.TotalSeconds 15.0 "reading each let's locals anew took 31 s"
+            Check.isTrue f.Term.IsSome "a term"
+        }
         test "an Expecto list of thousands of tests is read to its end" {
             let count = n / 10
             let items = [ for i in 0 .. count - 1 -> $"        test \"t{i}\" {{ Expect.equal {i} {i} \"same\" }}" ] |> String.concat "\n"
