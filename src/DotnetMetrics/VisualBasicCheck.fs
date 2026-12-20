@@ -84,7 +84,7 @@ let check (projects: Evaluated list) : Checked =
         |> List.fold
             (fun acc tree ->
                 let model = compilation.GetSemanticModel tree
-                let errors = model.GetDiagnostics () |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error)
+                let errors = model.GetDiagnostics () |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error && not d.IsWarningAsError)
                 Checked.merge
                     acc
                     (if errors then Checked.ofTypeErrors tree.FilePath

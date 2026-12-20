@@ -89,6 +89,15 @@ let tests =
             Check.equal places [ "ByRef/Calls.vb"; "Counter/Counter.vb" ] "Named.fs keeps its guesses"
             Check.stringContains (Program.semanticNotes s) "4 files checked, 2 left to syntax, 2 of them because of type errors" ""
         }
+        test "a warning made an error is no type error" {
+            let tree =
+                copied
+                    [ "Named/Helpers.fs", "let incomplete (x: int option) = match x with Some v -> v\n"
+                      "ByRef/Loader.vb", "Module Unused\n    Sub M()\n        Dim never As Integer\n    End Sub\nEnd Module\n" ]
+            File.WriteAllText (Path.Combine (tree.Root, "Directory.Build.props"), "<Project><PropertyGroup><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup></Project>")
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 6, 0) ""
+        }
         test "a project that doesn't load leaves its files to syntax and is reported" {
             use tree = new TempTree ([ "Broken/Broken.fsproj", "<Project"; "Broken/Broken.fs", "module Broken\nlet f x = ignore(x = 1)\nlet g y = ignore(y = 1)\n" ])
             let r = analyzed true tree
