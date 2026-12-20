@@ -121,6 +121,19 @@ let tests =
             let built = (analyzed true (builtIn tree [ "Lib/Lib.csproj" ])).Semantic.Value
             Check.equal (built.Failures, built.FilesChecked, built.Overturned.Length) ([], 1, 1) "once built, Shelf.Take is found to take n ByRef"
         }
+        test "a VB project is checked under its AssemblyName, which InternalsVisibleTo grants Friend members to" {
+            let sdk = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework>"
+            use tree =
+                new TempTree (
+                    [ "Shelf/Shelf.vbproj", sdk + "</PropertyGroup></Project>"
+                      "Shelf/Store.vb", "<Assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Consumer\")>\nPublic Module Store\n    Friend Sub Take(ByRef n As Integer)\n        n += 1\n    End Sub\nEnd Module\n"
+                      "App/App.vbproj", sdk + "<AssemblyName>Consumer</AssemblyName></PropertyGroup><ItemGroup><ProjectReference Include=\"../Shelf/Shelf.vbproj\" /></ItemGroup></Project>"
+                      "App/Use.vb", "Imports Shelf\n\nModule Use\n    Sub Run()\n        Dim n = 0\n        Store.Take(n)\n    End Sub\nEnd Module\n" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 2, 0) ""
+            Check.equal (s.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path, o.Settled)) [ "App/Use.vb", true ] "Store.Take takes n ByRef"
+        }
         test "a source excluded from a project checked whole adds no place settled or overturned" {
             let tree = copied []
             let s = (Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = true; Exclude = [ "Named/Named.fs" ] }).Semantic.Value

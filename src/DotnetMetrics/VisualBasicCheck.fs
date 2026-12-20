@@ -44,9 +44,10 @@ let private byRefIn (model: SemanticModel) =
         | true, b -> Some b
         | _ -> None
 
-/// Each project's compilation and its trees. A project referenced among
-/// projects is referenced through its compilation, so it need not be built;
-/// any other reference is read from its file, if there is one.
+/// Each project's compilation, named as its compiler's /out: names the
+/// assembly, and its trees. A project referenced among projects is referenced
+/// through its compilation, so it need not be built; any other reference is
+/// read from its file, if there is one.
 let private compilationsOf (projects: Evaluated list) =
     let byFile = projects |> List.map (fun p -> p.File, p) |> Map.ofList
     let made = Dictionary<string, VisualBasicCompilation * SyntaxTree list> ()
@@ -70,7 +71,8 @@ let private compilationsOf (projects: Evaluated list) =
                 |> Seq.filter (fun f -> File.Exists f.Path)
                 |> Seq.map (fun f -> VisualBasicSyntaxTree.ParseText (File.ReadAllText f.Path, parsed.ParseOptions, f.Path))
                 |> List.ofSeq
-            let c = VisualBasicCompilation.Create (Path.GetFileNameWithoutExtension p.File, trees, references, parsed.CompilationOptions), trees
+            let assemblyName = parsed.CompilationName |> Option.ofObj |> Option.defaultWith (fun () -> Path.GetFileNameWithoutExtension p.File)
+            let c = VisualBasicCompilation.Create (assemblyName, trees, references, parsed.CompilationOptions), trees
             made[p.File] <- c
             c
     compile
