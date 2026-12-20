@@ -337,7 +337,8 @@ let private boundNames (o: obj) = everything (fun _ -> true) o |> Seq.choose bou
 // constructor or a union case that has a parameter or field so called; given
 // to a function it is a comparison, and name refers. The parse tree has no
 // types, so f is looked up among what the file declares and what FSharp.Core
-// opens, and whatever is found nowhere is taken to name its arguments: a
+// opens. A qualified lowercase name found nowhere is taken for a module's
+// function, and any other name found nowhere to name its arguments: a
 // label keeps its spelling, so two bodies passing different named arguments
 // never count as copies, at the cost of missing copies that compare. Only a
 // local's tokens depend on it: any other name keeps its spelling either way.
@@ -352,7 +353,8 @@ type private Callee =
     | Constructor of names: Set<string>
     /// A method on a value: any name.
     | Member
-    /// Declared in another file or library, or a class whose base is: any name.
+    /// Declared in another file or library and not a qualified lowercase name,
+    /// or a class whose base is: any name.
     | Unknown
 
 let private takesNamed name =
@@ -532,8 +534,13 @@ let private calleeNamed (d: Declared) name =
     | _ when d.Classes.ContainsKey name -> classCallee d name
     | _ -> fsharpCore.Value |> Map.tryFind name |> Option.defaultValue Unknown
 
+/// What a qualified name the file doesn't declare is taken for: a lowercase
+/// name, such as List.contains or Expect.isTrue, for a module's curried
+/// function, and a PascalCase one for a method, which takes any name.
+let private undeclaredCallee (name: string) = if Char.IsLower name[0] then Function else Unknown
+
 /// What a qualified name refers to among the file's declarations whose path
-/// ends with it, by the same precedence as calleeNamed's; Unknown when none does.
+/// ends with it, by the same precedence as calleeNamed's, else by its case.
 let private qualifiedCallee (d: Declared) (reversed: string list) =
     let found =
         d.Qualified
@@ -543,7 +550,7 @@ let private qualifiedCallee (d: Declared) (reversed: string list) =
     |> List.tryPick (function DeclaredCase fields -> Some (UnionCase fields) | _ -> None)
     |> Option.orElse (if List.contains DeclaredFunction found then Some Function else None)
     |> Option.orElse (found |> List.tryPick (function DeclaredClass name -> Some (classCallee d name) | _ -> None))
-    |> Option.defaultValue Unknown
+    |> Option.defaultWith (fun () -> undeclaredCallee (List.head reversed))
 
 let rec private calleeOf (d: Declared) (f: SynExpr) =
     match f with
