@@ -9,8 +9,9 @@ open Microsoft.CodeAnalysis.VisualBasic.Syntax
 open DotnetMetrics.Projects
 
 /// Whether each argument of a call or construction the model resolves is
-/// passed ByRef. Arrays and properties take nothing ByRef; a late-bound or
-/// unresolved call is left to syntax.
+/// passed ByRef. Arrays and properties take nothing ByRef, and an argument in
+/// parentheses of its own is passed a copy; a late-bound or unresolved call is
+/// left to syntax.
 let private byRefIn (model: SemanticModel) =
     let settled = System.Collections.Generic.Dictionary<int * int, bool> ()
     for n in model.SyntaxTree.GetRoot().DescendantNodes () do
@@ -34,7 +35,7 @@ let private byRefIn (model: SemanticModel) =
                     let byRef =
                         passed
                         |> List.exists (fun p -> obj.ReferenceEquals (p.Syntax, a) && not (isNull p.Parameter) && p.Parameter.RefKind <> RefKind.None)
-                    settled[(Roslyn.startLine a, Roslyn.startColumn a)] <- byRef
+                    settled[(Roslyn.startLine a, Roslyn.startColumn a)] <- byRef && not (VisualBasic.passedACopy a)
             | None -> ()
         | _ -> ()
     fun at ->
