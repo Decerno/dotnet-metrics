@@ -508,15 +508,6 @@ let private movableDeclaration (s: StatementSyntax) =
         not d.IsConst && d.UsingKeyword.IsKind SyntaxKind.None && not (d.Declaration.Type :? RefTypeSyntax)
     | _ -> not (unmovable.Contains (s.Kind ()))
 
-/// The locals s leaves to the code after it.
-let private leftBehind (s: StatementSyntax) =
-    s.DescendantNodes (fun d -> obj.ReferenceEquals (d, s) || not (isLambda d || scopes.Contains (d.Kind ())))
-    |> Seq.choose (function
-        | :? VariableDeclaratorSyntax as v -> Some v.Identifier.ValueText
-        | :? SingleVariableDesignationSyntax as d -> Some d.Identifier.ValueText
-        | _ -> None)
-    |> Set.ofSeq
-
 /// Is child a statement embedded in n, which C# scopes as if in a block?
 let private embedded (n: SyntaxNode) (child: SyntaxNode) =
     child :? StatementSyntax && not (n :? BlockSyntax) && (n :? StatementSyntax || n :? ElseClauseSyntax)
@@ -541,16 +532,19 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
         |> Seq.filter (fun n -> n :? LocalFunctionStatementSyntax)
         |> Seq.collect _.DescendantTokens()
         |> Seq.filter (fun t -> t.IsKind SyntaxKind.IdentifierToken)
-        |> Seq.map _.ValueText
+        |> Seq.map (fun t -> Terms.label (Terms.localText t.ValueText))
         |> Set.ofSeq
+    // the binders, node and label, of the locals declared so far that the code
+    // after the statement being built can use: a lambda's, a nested scope's
+    // and an embedded statement's are dropped as each ends
+    let leftBehind = System.Collections.Generic.List<struct (int * int)> ()
     // bare throws with no catch of their own in the statement being built
     let mutable rethrows = 0
     // A local function has its own term. Keep its position as a barrier and
     // never offer an enclosing statement whose source would include its body.
     let mutable helpers = 0
-    // returns whether the subtree holds a jump, and whether it declares a local
-    // code after it can use, lambdas aside
-    let rec build (at: SyntaxNode) (n: SyntaxNode) : bool * bool =
+    // returns whether the subtree holds a jump, lambdas aside
+    let rec build (at: SyntaxNode) (n: SyntaxNode) : bool =
         LargeStack.guard ()
         let hole = if valuePosition at then TermFlags.Hole else TermFlags.None
         match n with
@@ -558,10 +552,10 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
         | :? MemberAccessExpressionSyntax as m when m.Expression.IsKind SyntaxKind.ThisExpression && (m.Name :? IdentifierNameSyntax) ->
             let node = b.Add (at.SpanStart, at.Span.Length)
             b.Finish (node, Terms.label (Terms.labelOf (string SyntaxKind.IdentifierName) m.Name.Identifier.ValueText), 0, hole)
-            false, false
+            false
         | :? IdentifierNameSyntax as i when locals.Contains i.Identifier.ValueText && not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) ->
             leaf (Terms.localText i.Identifier.ValueText) i.Identifier (TermFlags.Local ||| hole)
-            false, false
+            false
         | _ ->
             let declared = binderToken n
             let words = System.Text.StringBuilder (n.Kind().ToString ())
@@ -569,8 +563,8 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             let mutable count = 0
             let before = rethrows
             let helpersBefore = helpers
+            let left = leftBehind.Count
             let mutable jump = jumps.Contains (n.Kind ())
-            let mutable leaks = n :? VariableDeclaratorSyntax || n :? SingleVariableDesignationSyntax
             for c in n.ChildNodesAndTokens () do
                 if c.IsNode then
                     let child = c.AsNode ()
@@ -580,16 +574,19 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                         b.Finish (barrier, Terms.label (string SyntaxKind.LocalFunctionStatement), 0, TermFlags.None)
                         count <- count + 1
                     else
-                        let j, d = build child child
+                        let childLeft = leftBehind.Count
+                        let j = build child child
                         count <- count + 1
-                        if not (isLambda child) then
-                            jump <- jump || j
-                            leaks <- leaks || (d && not (embedded n child))
+                        if isLambda child || embedded n child then leftBehind.RemoveRange (childLeft, leftBehind.Count - childLeft)
+                        if not (isLambda child) then jump <- jump || j
                 else
                     let t = c.AsToken ()
                     match declared with
                     | Some d when t = d ->
-                        leaf (Terms.localText t.ValueText) t (TermFlags.Local ||| TermFlags.Binder)
+                        let label = Terms.localText t.ValueText
+                        leaf label t (TermFlags.Local ||| TermFlags.Binder)
+                        if n :? VariableDeclaratorSyntax || n :? SingleVariableDesignationSyntax then
+                            leftBehind.Add (struct (b.Count - 1, Terms.label label))
                         count <- count + 1
                     | _ ->
                         if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
@@ -599,7 +596,8 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             | _ -> ()
             let rethrows = rethrows > before
             let kind = n.Kind ()
-            let leaks = leaks && not (scopes.Contains kind)
+            if scopes.Contains kind then leftBehind.RemoveRange (left, leftBehind.Count - left)
+            let leaks = leftBehind.Count > left
             let containsHelper = helpers <> helpersBefore
             let root =
                 match n with
@@ -616,14 +614,12 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
             b.Finish (node, Terms.label (string words), count, flags)
             match n with
             | :? StatementSyntax as s when leaks && not containsHelper && not jump && not rethrows && movableDeclaration s ->
-                let names = leftBehind s
-                if (Set.intersect names captured).IsEmpty then
-                    let left = names |> Set.map (Terms.localText >> Terms.label)
+                let binders = [ for k in left .. leftBehind.Count - 1 -> leftBehind[k] ]
+                if binders |> List.forall (fun (struct (_, label)) -> not (captured.Contains label)) then
                     b.Mark (node, TermFlags.Declares)
-                    for struct (i, label, _, binder) in b.Locals node do
-                        if binder && left.Contains label then b.Mark (i, TermFlags.Outlives)
+                    for struct (i, _) in binders do b.Mark (i, TermFlags.Outlives)
             | _ -> ()
-            jump, leaks
+            jump
     let top = b.Add (0, 0)
     for body in bodies do build body body |> ignore
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
