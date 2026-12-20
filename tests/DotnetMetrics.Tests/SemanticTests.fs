@@ -66,6 +66,12 @@ let tests =
             Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage)) [ "Broken/Broken.fsproj", Restore ] ""
             Check.equal (groups r) (groups (analyzed false tree)) "as without --semantic"
         }
+        test "a project file ignored or excluded is neither restored nor reported" {
+            use tree = new TempTree ([ for d in [ "Kept"; "Excluded"; "Ignored" ] -> $"{d}/{d}.fsproj", "<Project" ])
+            let r = Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = true; Exclude = [ "Excluded/**" ]; Ignored = [ "Ignored/" ] }
+            let s = r.Semantic.Value
+            Check.equal (s.Projects, s.Failures |> List.map _.Project) (1, [ "Kept/Kept.fsproj" ]) ""
+        }
         test "--semantic, or semantic in the config, says on stderr what it loaded; without, nothing" {
             use tree = new TempTree ([ "Broken/Broken.fsproj", "<Project"; "Broken/Broken.fs", "module Broken\nlet f x = x\n" ])
             let err args = (Program.run ([ tree.Root; "--no-git" ] @ args)).Err

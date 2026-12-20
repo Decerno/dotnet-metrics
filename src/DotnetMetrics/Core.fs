@@ -525,13 +525,15 @@ let testProjects dir = testProjectsAmong dir (filesUnder dir)
 /// Analyze every source file under a directory. Excluded files are still read
 /// for what they refer to, so code only they call isn't reported unused; what
 /// git ignores isn't read at all. Files under a test project are tests, besides
-/// those the test paths name.
+/// those the test paths name. With --semantic, a project file ignored or
+/// excluded isn't loaded; one kept is checked whole, its excluded sources
+/// included, but those get no facts.
 let analyzeDir dir (opts: Options) =
     let files = filesUnder dir
     let opts = { opts with Root = dir; TestProjects = testProjectsAmong dir files }
-    let all = sources files |> List.filter (fun p -> not (Paths.ignored opts.Ignored (Paths.relative dir p)))
+    let unignored = files |> List.filter (fun p -> not (Paths.ignored opts.Ignored (Paths.relative dir p)))
     let globOf p = opts.Exclude |> List.tryFind (fun g -> Paths.globMatch g (Paths.relative dir p))
-    let excluded, included = all |> List.partition (globOf >> Option.isSome)
+    let excluded, included = sources unignored |> List.partition (globOf >> Option.isSome)
     let outside =
         excluded
         |> List.choose (fun p ->
@@ -542,7 +544,7 @@ let analyzeDir dir (opts: Options) =
         |> List.fold (Map.unionWith (+)) Map.empty
     let checkedFiles, semantic =
         if opts.Semantic then
-            let found, projects = Semantic.load files
+            let found, projects = Semantic.load (unignored |> List.filter (globOf >> Option.isNone))
             let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
             let pathOf full = fullPaths.TryFind full |> Option.defaultValue full
             let facts = found.Facts |> Map.toList |> List.choose (fun (full, r) -> fullPaths.TryFind full |> Option.map (fun p -> p, r)) |> Map.ofList
