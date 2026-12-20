@@ -8,8 +8,9 @@ open DotnetMetrics.Projects
 
 let private extensionOf (path: string) = Path.GetExtension(path).TrimStart('.').ToLowerInvariant ()
 
-/// What the checks settled among files, which are every file under the
-/// analyzed directory, and how many project files they read.
+/// What the checks settled among the project files in files, those under the
+/// analyzed directory that are neither ignored nor excluded, and how many
+/// project files they read.
 let load (files: string list) : Checked * int =
     let found =
         Language.checkers
