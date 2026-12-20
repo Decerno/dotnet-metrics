@@ -499,6 +499,18 @@ let d size = Command.Create(size = size)
                 let groups = (analyze [ "Build.fs", source ]).RepeatedBodies
                 Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.c"; "M.d" ] ] "Factory.Create isn't the case Command.Create"
             }
+            test "an F# qualified new constructs a class of the file only if declared under that path" {
+                let source = """module M
+type MemoryStream(count: int) =
+    member _.Count = count
+let a buffer = new System.IO.MemoryStream(buffer = buffer)
+let b capacity = new System.IO.MemoryStream(capacity = capacity)
+let c x = new M.MemoryStream(x = 1)
+let d y = new M.MemoryStream(y = 1)
+"""
+                let groups = (analyze [ "Streams.fs", source ]).RepeatedBodies
+                Check.equal (groups |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.c"; "M.d" ] ] "System.IO.MemoryStream takes buffer and capacity by name; M.MemoryStream takes only count"
+            }
             test "an F# comparison passed to a lowercase function of a module the file doesn't declare is no named argument" {
                 let source = """module M
 let t1 (x: int) (s: string) =
