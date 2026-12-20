@@ -664,6 +664,11 @@ let tests =
                   "Check", "s As String, result As Integer, level As Level", [ "Log(result)" ] ]
             Check.isNonEmpty (patterns Map.empty (inVb (call @ overloads)) |> List.filter (fun p -> p.StartsWith "If ")) "the three-argument overload is ByVal"
         }
+        test "VB: a ParamArray needs no argument, so a call without one still writes ByRef" {
+            let call = [ for i in 1 .. 3 -> $"M{i}", "", [ "Dim n = 0"; $"If Check(n) Then Fail(Settings.Default.Read(Section.Main, Kind.Port, {i}), Level.Error)"; "Use(n)" ] ]
+            let check = [ "Check", "ByRef result As Integer, ParamArray flags() As String", [ "result = 1" ] ]
+            Check.isEmpty (patterns Map.empty (inVb (call @ check)) |> List.filter (fun p -> p.StartsWith "If ")) ""
+        }
         test "VB: a member of a With's target stays in the With" {
             let files =
                 inVb [ for i in 1 .. 3 ->
