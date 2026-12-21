@@ -29,7 +29,26 @@ type private Statement =
       Before: int
       /// The most statements before it a run can hold: one further back names a
       /// local this one shadows. Int32.MaxValue if any number can.
-      MostBefore: int }
+      MostBefore: int
+      /// The locals it reads, and those it declares, assigns or calls, its own
+      /// lambdas' and loops' aside.
+      Reads: HashSet<int>
+      Writes: HashSet<int> }
+
+/// How a statement a run steps over stands to the run's statements before
+/// it, were it moved ahead of the run: one that shares no local with them
+/// can go; one that reads a local they declare or write would read it too
+/// early; one that writes a local they use would change what they read.
+type Gap =
+    | Independent
+    | ReadsRun
+    | WritesRun
+
+/// What a search for gapped runs allows: at most MaxGap statements skipped
+/// in a row on either side, and, for a run that skips any, at least
+/// MinMatched statements matched and a matched share of MinDensity of the
+/// span on each side.
+type Gaps = { MaxGap: int; MinMatched: int; MinDensity: float }
 
 // --- a definition's runs --------------------------------------------------
 
@@ -54,11 +73,13 @@ let private statementsOf (t: Term) (ends: int array) (chained: HashSet<int>) seq
             going <- false
     out.ToArray ()
 
-/// Each statement's After, Before and MostBefore.
+/// Each statement's After, Before and MostBefore, and the locals it reads and writes.
 let private needs (t: Term) (ends: int array) (nodes: int array) =
     let after = Array.zeroCreate nodes.Length
     let before = Array.zeroCreate nodes.Length
     let mostBefore = Array.create nodes.Length System.Int32.MaxValue
+    let reads = Array.init nodes.Length (fun _ -> HashSet<int> ())
+    let writes = Array.init nodes.Length (fun _ -> HashSet<int> ())
     // the last statement to declare, name and bind each local
     let declaredAt, namedAt, boundAt = Dictionary<int, int> (), Dictionary<int, int> (), Dictionary<int, int> ()
     // in the statement being read: where each open scope ends, and the
@@ -86,18 +107,23 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
                 | _ -> ()
                 declaredAt[local] <- j
             if has TermFlags.Binder flags then
-                if declares && has TermFlags.Outlives flags then boundAt[local] <- j
+                if declares && has TermFlags.Outlives flags then
+                    boundAt[local] <- j
+                    writes[j].Add local |> ignore
                 else
                     inner.Push (struct ((if scopes.Count > 0 then scopes.Peek () else ends[node]), local))
                     shadowed[local] <- shadowed.GetValueOrDefault local + 1
             elif has TermFlags.Local flags && not (has TermFlags.Hole flags) && shadowed.GetValueOrDefault local = 0 then
                 before[j] <- max before[j] (match boundAt.TryGetValue local with | true, k -> j - k | _ -> System.Int32.MaxValue)
+                writes[j].Add local |> ignore
+            elif has TermFlags.Local flags && shadowed.GetValueOrDefault local = 0 then
+                reads[j].Add local |> ignore
             if has TermFlags.Local flags then
                 match declaredAt.TryGetValue local with
                 | true, k -> after[k] <- j - k
                 | _ -> ()
                 namedAt[local] <- j)
-    after, before, mostBefore
+    after, before, mostBefore, reads, writes
 
 let private coverOf (lines: LineRange list) first last =
     if lines |> List.exists (fun r -> r.FromLine <= first && last <= r.ToLine) then Cover.Whole
@@ -119,7 +145,7 @@ let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (line
               let nodes = statementsOf t ends chained i
               let covers = Array.map cover nodes
               if covers |> Array.exists (fun c -> c <> Cover.None) then
-                  let after, before, mostBefore = needs t ends nodes
+                  let after, before, mostBefore, reads, writes = needs t ends nodes
                   let statement j =
                       { Node = nodes[j]
                         Class = classes[nodes[j]]
@@ -127,7 +153,9 @@ let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (line
                         Cover = covers[j]
                         After = after[j]
                         Before = before[j]
-                        MostBefore = mostBefore[j] }
+                        MostBefore = mostBefore[j]
+                        Reads = reads[j]
+                        Writes = writes[j] }
                   let mutable from = 0
                   for j in 0 .. nodes.Length do
                       if j = nodes.Length || not (movable nodes[j]) then
@@ -222,6 +250,205 @@ let private stretches (a: Statement array) (b: Statement array) =
               if kept then if flip then struct (j, i, n) else struct (i, j, n) ]
     intervals left needsB false @ intervals right needsA true |> List.distinct
 
+/// Statements two runs share: where each is in either run, in order. Where
+/// one side's positions skip, the run steps over statements of that side.
+type private Shared = { A: int array; B: int array }
+
+let private gapOf (reads: HashSet<int>) (writes: HashSet<int>) (s: Statement) =
+    if s.Writes.Overlaps reads || s.Writes.Overlaps writes then WritesRun
+    elif s.Reads.Overlaps writes then ReadsRun
+    else Independent
+
+/// The locals one side's matched statements read and write so far.
+type private Seen =
+    { Reads: HashSet<int>
+      Writes: HashSet<int> }
+
+    static member Of (s: Statement) = { Reads = HashSet s.Reads; Writes = HashSet s.Writes }
+
+    member x.Add (s: Statement) =
+        x.Reads.UnionWith s.Reads
+        x.Writes.UnionWith s.Writes
+
+    /// Can the statements from up to past be moved ahead of the run? Only
+    /// independent ones: one that reads or writes what the run does would
+    /// need the run cut there, or a callback for its place in it.
+    member x.Bridges (run: Statement array) from past =
+        let mutable ok = true
+        let mutable k = from
+        while ok && k < past do
+            ok <- gapOf x.Reads x.Writes run[k] = Independent
+            k <- k + 1
+        ok
+
+/// Where a run's statements touch each local: any, and those that write it.
+type private Touches =
+    { Any: Dictionary<int, List<int>>
+      Written: Dictionary<int, List<int>> }
+
+let private touchesOf (run: Statement array) =
+    let any, written = Dictionary<int, List<int>> (), Dictionary<int, List<int>> ()
+    let add (d: Dictionary<int, List<int>>) local k =
+        match d.TryGetValue local with
+        | true, ks -> if ks[ks.Count - 1] <> k then ks.Add k
+        | _ -> d[local] <- List [ k ]
+    run |> Array.iteri (fun k s ->
+        for v in s.Reads do add any v k
+        for v in s.Writes do
+            add any v k
+            add written v k)
+    { Any = any; Written = written }
+
+/// One side of a match being made: where it starts, and the statements it
+/// steps over.
+type private Side =
+    { Run: Statement array
+      Touches: Touches
+      From: int
+      Skipped: HashSet<int> }
+
+    /// Does a matched statement from From up to before k touch local, as
+    /// within finds it? Those from past up to k are being stepped over.
+    member x.MatchedTouch (within: Dictionary<int, List<int>>) local past k =
+        match within.TryGetValue local with
+        | true, ks ->
+            let mutable i = ks.BinarySearch x.From
+            if i < 0 then i <- ~~~i
+            let mutable found = false
+            while not found && i < ks.Count && ks[i] < k do
+                found <- ks[i] < past && not (x.Skipped.Contains ks[i])
+                i <- i + 1
+            found
+        | _ -> false
+
+    member x.Gap past k =
+        let s = x.Run[k]
+        if s.Writes |> Seq.exists (fun v -> x.MatchedTouch x.Touches.Any v past k) then WritesRun
+        elif s.Reads |> Seq.exists (fun v -> x.MatchedTouch x.Touches.Written v past k) then ReadsRun
+        else Independent
+
+    /// Can the run step over the statements from past up to next?
+    member x.Bridges past next = Seq.forall (fun k -> x.Gap past k = Independent) (seq { past .. next - 1 })
+
+    member x.Skip past next =
+        for k in past .. next - 1 do x.Skipped.Add k |> ignore
+
+/// A match as stretches of statements alike in a row: where each starts in
+/// either run, and how many it holds.
+type private Segments = List<struct (int * int * int)>
+
+/// From each pair of alike statements that starts a stretch of them, where
+/// no earlier match stepped to, the match that goes on to the nearest alike
+/// pair next, skipping at most maxGap statements on either side and only
+/// statements the run can do without. Only matches that skip some are kept:
+/// stretches finds those in a row. As there, a start is looked up by its key
+/// and the key before it, and a stretch's length found by comparing hashes;
+/// a step that skips tries O(maxGap²) pairs.
+let private matches maxGap (a: Statement array) (b: Statement array) =
+    let alike i j = i < a.Length && j < b.Length && a[i].Key = b[j].Key
+    let keysA, keysB = PrefixHash.stretches (a |> Array.map (fun s -> uint64 s.Key)), PrefixHash.stretches (b |> Array.map (fun s -> uint64 s.Key))
+    // how many statements from a[i] and b[j] on are alike
+    let alikeFrom i j =
+        let mutable shortest, longest = 0, min (a.Length - i) (b.Length - j)
+        while shortest < longest do
+            let n = (shortest + longest + 1) / 2
+            if keysA i n = keysB j n then shortest <- n else longest <- n - 1
+        shortest
+    // where each statement starts in b, by its key and the key before it,
+    // the first statement's apart
+    let inB = Dictionary<int64, Dictionary<int64, List<int>>> ()
+    let firsts = Dictionary<int64, int> ()
+    b |> Array.iteri (fun j s ->
+        if j = 0 then firsts[s.Key] <- 0
+        else
+            let byPrevious =
+                match inB.TryGetValue s.Key with
+                | true, d -> d
+                | _ ->
+                    let d = Dictionary<int64, List<int>> ()
+                    inB[s.Key] <- d
+                    d
+            match byPrevious.TryGetValue b[j - 1].Key with
+            | true, js -> js.Add j
+            | _ -> byPrevious[b[j - 1].Key] <- List [ j ])
+    let startsAt i =
+        [ match firsts.TryGetValue a[i].Key with
+          | true, j -> j
+          | _ -> ()
+          match inB.TryGetValue a[i].Key with
+          | true, byPrevious ->
+              for KeyValue (previous, js) in byPrevious do
+                  if i = 0 || previous <> a[i - 1].Key then yield! js
+          | _ -> () ]
+    // the skips of a step, fewest first, and as even between the sides as can be
+    let steps =
+        [| for cost in 1 .. 2 * maxGap do
+               for di in [ max 0 (cost - maxGap) .. min cost maxGap ] |> List.sortBy (fun di -> abs (2 * di - cost)) do
+                   struct (di, cost - di) |]
+    let touchesA, touchesB = lazy (touchesOf a), lazy (touchesOf b)
+    let reached = HashSet<struct (int * int)> ()
+    let found = List<Segments> ()
+    if maxGap > 0 then
+        for i in 0 .. a.Length - 1 do
+            for j in startsAt i do
+                if not (reached.Contains (struct (i, j))) then
+                    let segments = Segments ()
+                    let mutable sideA, sideB = None, None
+                    let mutable x, y = i, j
+                    let mutable going = true
+                    while going do
+                        let n = alikeFrom x y
+                        let sa = sideA |> Option.defaultWith (fun () -> { Run = a; Touches = touchesA.Value; From = i; Skipped = HashSet () })
+                        let sb = sideB |> Option.defaultWith (fun () -> { Run = b; Touches = touchesB.Value; From = j; Skipped = HashSet () })
+                        sideA <- Some sa
+                        sideB <- Some sb
+                        segments.Add (struct (x, y, n))
+                        let last, lastB = x + n - 1, y + n - 1
+                        let next =
+                            steps |> Array.tryPick (fun (struct (di, dj)) ->
+                                let i', j' = last + 1 + di, lastB + 1 + dj
+                                if alike i' j' && sa.Bridges (last + 1) i' && sb.Bridges (lastB + 1) j' then Some (struct (i', j')) else None)
+                        match next with
+                        | Some (struct (i', j')) ->
+                            sa.Skip (last + 1) i'
+                            sb.Skip (lastB + 1) j'
+                            reached.Add (struct (i', j')) |> ignore
+                            x <- i'
+                            y <- j'
+                        | None -> going <- false
+                    if segments.Count > 1 then found.Add segments
+    found
+
+/// The positions a match holds on either side.
+let private sharedOf (segments: Segments) =
+    { A = [| for struct (i, _, n) in segments do yield! [ i .. i + n - 1 ] |]
+      B = [| for struct (_, j, n) in segments do yield! [ j .. j + n - 1 ] |] }
+
+/// On each side keep the longest match at each start, omitting those
+/// contained in a longer one: alike statements can match at many offsets.
+let private longest (found: List<Segments>) =
+    let first (segments: Segments) = let struct (i, j, _) = segments[0] in struct (i, j)
+    let last (segments: Segments) = let struct (i, j, n) = segments[segments.Count - 1] in struct (i + n - 1, j + n - 1)
+    let onSide side =
+        let mutable past = -1
+        [ for m in found |> Seq.sortBy (fun m -> side (first m), -(side (last m))) do
+              if side (last m) > past then
+                  past <- side (last m)
+                  m ]
+    onSide (fun (struct (i, _)) -> i) @ onSide (fun (struct (_, j)) -> j) |> List.distinct
+
+/// The statements two runs share: the stretches they hold alike in a row,
+/// and the matches that step over statements between alike ones.
+let private sharedStretches maxGap (a: Statement array) (b: Statement array) =
+    let covered (m: Shared) = Array.exists2 (fun i j -> a[i].Cover <> Cover.None && b[j].Cover <> Cover.None) m.A m.B
+    let gapless = [ for struct (i, j, n) in stretches a b -> { A = Array.init n (fun k -> i + k); B = Array.init n (fun k -> j + k) } ]
+    let gapped =
+        matches maxGap a b
+        |> longest
+        |> List.map sharedOf
+        |> List.filter (fun m -> m.A.Length >= 2 && covered m)
+    gapless @ gapped |> List.distinct
+
 /// A statement of one run bound by what its match in the other needs too.
 let private both (a: Statement) (b: Statement) =
     { a with
@@ -229,6 +456,19 @@ let private both (a: Statement) (b: Statement) =
         After = max a.After b.After
         Before = max a.Before b.Before
         MostBefore = min a.MostBefore b.MostBefore }
+
+/// A run's statement k of a match, its needs counted in matched statements
+/// rather than in the run's: a need that a skipped statement or one past the
+/// match would meet can never be met.
+let private inMatch (run: Statement array) (at: int array) k =
+    let s = run[at[k]]
+    let n = at.Length
+    let index p = System.Array.BinarySearch (at, p)
+    let firstFrom p = let i = index p in if i >= 0 then i else ~~~i
+    { s with
+        After = if s.After = 0 then 0 else (let i = index (at[k] + s.After) in if i >= 0 then i - k else n)
+        Before = if s.Before = 0 then 0 else (let i = index (at[k] - s.Before) in if i >= 0 then k - i else k + 1)
+        MostBefore = k - firstFrom (at[k] - s.MostBefore) }
 
 /// The parts of a stretch worth trying, each from a statement up to another:
 /// what both clones cover, with and without the statements at its edges, whose
@@ -287,13 +527,30 @@ let private movable (stretch: Statement array) low high : struct (int * int) lis
             left.Push (struct (low, start))
     List.ofSeq found
 
-/// The runs two copy candidates share, as each has them.
-let private sharedAt a b =
-    [ for struct (i, j, length) in stretches a b do
-          let stretch = Array.init length (fun k -> both a[i + k] b[j + k])
+/// How many statements a stretch steps over on one side.
+let private skipped (at: int array) start n = at[start + n - 1] - at[start] + 1 - n
+
+/// The runs two copy candidates share, as each has them. A run that steps
+/// over statements needs gaps' MinMatched and MinDensity; one that falls
+/// short gives way to the gapless runs inside it.
+let private sharedAt (gaps: Gaps) a b =
+    let dense (m: Shared) start n =
+        let fits (at: int array) = float n >= gaps.MinDensity * float (n + skipped at start n)
+        n >= gaps.MinMatched && fits m.A && fits m.B
+    let slice (m: Shared) start n = { A = Array.sub m.A start n; B = Array.sub m.B start n }
+    [ for m in sharedStretches gaps.MaxGap a b do
+          let stretch = Array.init m.A.Length (fun k -> both (inMatch a m.A k) (inMatch b m.B k))
+          let gapless k = m.A[k + 1] = m.A[k] + 1 && m.B[k + 1] = m.B[k] + 1
           for struct (low, high) in ranges stretch do
               for struct (start, n) in movable stretch low high do
-                  struct (i + start, j + start, n) ]
+                  if skipped m.A start n + skipped m.B start n = 0 || dense m start n then slice m start n
+                  else
+                      let mutable from = start
+                      for k in start .. start + n - 1 do
+                          if k = start + n - 1 || not (gapless k) then
+                              for struct (s, length) in movable stretch from (k + 1) do
+                                  slice m s length
+                              from <- k + 1 ]
     |> List.distinct
 
 // --- in the graph ---------------------------------------------------------
@@ -344,7 +601,9 @@ type private RunClass =
       Unit: int
       Nodes: int array
       Occurrences: HashSet<struct (int * int)>
-      Units: List<int> }
+      Units: List<int>
+      /// The statements its occurrences step over, together.
+      mutable Gaps: int }
 
 let private extended (g: Graph) (runs: RunClass array) =
     let add (own: 'a array) (f: RunClass -> 'a) = Array.append own (Array.map f runs)
@@ -366,25 +625,29 @@ let private extended (g: Graph) (runs: RunClass array) =
       Own = g.Own
       Statements = statements }
 
-/// The graph with a class for each run copy candidates share, and the pairs of
-/// them to anti-unify.
-let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, int array>) minSize (units: (Place * Term) array) (read: string -> string) seeds =
+/// The graph with a class for each run copy candidates share, the pairs of
+/// them to anti-unify, and how many statements each run class's
+/// occurrences step over on average.
+let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, int array>) minSize (gaps: Gaps) (units: (Place * Term) array) (read: string -> string) seeds =
     let ids = Dictionary<struct (int * int array * TermFlags array), RunClass> (KidsComparer ())
     let classes = List<RunClass> ()
-    let classOf u (run: Statement array) =
-        let nodes = run |> Array.map _.Node
-        let kids = run |> Array.map _.Class
+    let classOf u (run: Statement array) (at: int array) =
+        let matched = at |> Array.map (fun k -> run[k])
+        let nodes = matched |> Array.map _.Node
+        let kids = matched |> Array.map _.Class
         let slots = nodes |> Array.map (fun n -> slotOf (snd units[u]).Flags[n])
         let key = struct (Terms.runLabel, kids, slots)
         let r =
             match ids.TryGetValue key with
             | true, r -> r
             | _ ->
-                let r = { Id = g.Own + classes.Count; Kids = kids; Slots = slots; Unit = u; Nodes = nodes; Occurrences = HashSet (); Units = List () }
+                let r = { Id = g.Own + classes.Count; Kids = kids; Slots = slots; Unit = u; Nodes = nodes; Occurrences = HashSet (); Units = List (); Gaps = 0 }
                 ids[key] <- r
                 classes.Add r
                 r
-        if r.Occurrences.Add (struct (u, nodes[0])) then r.Units.Add u
+        if r.Occurrences.Add (struct (u, nodes[0])) then
+            r.Units.Add u
+            r.Gaps <- r.Gaps + skipped at 0 at.Length
         r.Id
     let starts = remembered (read >> lineStarts)
     let runs =
@@ -394,15 +657,30 @@ let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, i
             try runsAround term nodeClasses[u] rigid (fun offset -> lineAt (starts place.Path) offset) lines with _ -> [])
     // What two runs share depends on their statements' rigid keys and needs,
     // not on where they are: runs alike in that are compared once.
+    // the pairs of keys a run holds at most MaxGap statements apart
+    let nearby (keys: int64 array) =
+        HashSet [ for k in 0 .. keys.Length - 1 do
+                      for d in 1 .. gaps.MaxGap + 1 do
+                          if k + d < keys.Length then struct (keys[k], keys[k + d]) ]
     let alike =
         remembered (fun (struct (u, lines)) ->
             let flags = (snd units[u]).Flags
             runs (struct (u, lines))
             |> List.groupBy (Array.map (fun s -> struct (s.Key, s.Cover, s.After, s.Before, s.MostBefore, slotOf flags[s.Node])))
-            |> List.map (fun (keys, same) -> HashSet (keys |> Array.map (fun (struct (k, _, _, _, _, _)) -> k) |> Array.pairwise), same)
+            |> List.map (fun (keys, same) -> nearby (keys |> Array.map (fun (struct (k, _, _, _, _, _)) -> k)), same)
             |> Array.ofList)
-    let classesOf u (same: Statement array list) i n =
-        same |> List.map (fun run -> classOf u (Array.sub run i n)) |> List.distinct |> Array.ofList
+    // runs alike in keys and needs can differ in what they skip reads or
+    // writes: each steps over statements only where its own allow
+    let bridges (run: Statement array) (at: int array) =
+        let seen = Seen.Of run[at[0]]
+        let mutable ok = true
+        for k in 1 .. at.Length - 1 do
+            if ok then
+                ok <- seen.Bridges run (at[k - 1] + 1) at[k]
+                seen.Add run[at[k]]
+        ok
+    let classesOf u (same: Statement array list) (at: int array) =
+        same |> List.filter (fun run -> bridges run at) |> List.map (fun run -> classOf u run at) |> List.distinct |> Array.ofList
     // Each class meets its twin, if the other side has one, and a few others
     // to generalize with, as candidate pairs do: all of them against all
     // would be quadratic in a long run of alike blocks.
@@ -416,10 +694,14 @@ let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, i
         [| for struct (ua, linesA, ub, linesB) in seeds do
                for keysA, sameA in alike (struct (ua, linesA)) do
                    for keysB, sameB in alike (struct (ub, linesB)) do
-                       // a shared stretch holds two statements in a row alike
+                       // a shared stretch holds two alike statements at most MaxGap apart
                        if keysA.Overlaps keysB then
                            let a, b = sameA.Head, sameB.Head
-                           for struct (i, j, n) in sharedAt a b do
-                               if Array.sumBy (fun s -> g.Size[s.Class]) (Array.sub a i n) >= minSize then
-                                   yield! partners (classesOf ua sameA i n) (classesOf ub sameB j n) |]
-    extended g (classes.ToArray ()), Array.distinct pairs
+                           for m in sharedAt gaps a b do
+                               if m.A |> Array.sumBy (fun k -> g.Size[a[k].Class]) >= minSize then
+                                   let ca, cb = classesOf ua sameA m.A, classesOf ub sameB m.B
+                                   if ca.Length > 0 && cb.Length > 0 then yield! partners ca cb |]
+    let gapsPerUse = Dictionary<int, float> ()
+    for r in classes do
+        if r.Gaps > 0 then gapsPerUse[r.Id] <- float r.Gaps / float r.Occurrences.Count
+    extended g (classes.ToArray ()), Array.distinct pairs, gapsPerUse

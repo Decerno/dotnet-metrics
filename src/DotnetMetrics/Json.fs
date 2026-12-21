@@ -121,12 +121,13 @@ let private lineRanges (ranges: LineRange list) =
 let private copySpan isTest (p: Place) =
     obj (spanFields p @ [ "test", bool' (isTest p) ])
 
-let private abstractions isTest (found: Abstraction list option) =
+let private abstractions isRun isTest (found: Abstraction list option) =
     match found with
     | None -> Null
     | Some found ->
         arr (found |> Seq.map (fun a ->
             obj [ "pattern", str a.Pattern; "size", int' a.Size; "arity", int' a.Arity; "uses", int' a.Uses; "saving", int' a.Saving
+                  if isRun then "gaps", int' a.Gaps
                   "sites", arr (a.Sites |> Seq.map (copySpan isTest)) ]))
 
 let private clone isTest (c: Clone) =
@@ -261,8 +262,8 @@ let private report (r: AnalysisResult) =
                obj [ "definition", span place; "line", int' run.FromLine; "end_line", int' run.ToLine; "gaps", int' run.Gaps
                      "source", str (Report.receiverText place run.Source); "target", str (Report.receiverText place run.Target)
                      "members", arr (run.Members |> Seq.map str) ])))
-          "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
-          "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns
+          "abstractions", abstractions false (Report.isTestPlace r) r.Abstractions
+          "shared_runs", abstractions true (Report.isTestPlace r) r.SharedRuns
           "tests", tests r.Tests
           "cleanup",
           obj [ "unused_private", arr (r.Cleanup.UnusedPrivate |> Seq.map (fun c -> namedPlace c.Path c.Name c.Line))

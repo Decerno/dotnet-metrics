@@ -176,7 +176,7 @@ let private duplicatesSection (r: AnalysisResult) top =
                                   placeCell d.B ] ]
                       moreLine top r.Duplicates.Length ]) ]
 
-let private patternsSection id title intro (r: AnalysisResult) top (found: Abstraction list option) =
+let private patternsSection isRun id title intro (r: AnalysisResult) top (found: Abstraction list option) =
     section id title
         [ para intro
           (match found with
@@ -184,16 +184,18 @@ let private patternsSection id title intro (r: AnalysisResult) top (found: Abstr
            | Some [] -> em "none"
            | Some found ->
                let isTest = Report.isTestPlace r
-               Many [ table sortable [ "Saves"; "Uses"; "Params"; "Pattern"; "Where" ]
+               Many [ table sortable ([ "Saves"; "Uses"; "Params" ] @ (if isRun then [ "Gaps" ] else []) @ [ "Pattern"; "Where" ])
                           [ for a in List.truncate top found ->
-                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity; el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText isTest a.Sites) ] ]
+                                [ intCell a.Saving; intCell a.Uses; intCell a.Arity
+                                  if isRun then intCell a.Gaps
+                                  el "td" [ codeOf a.Pattern ]; textCell (Report.sitesText isTest a.Sites) ] ]
                       moreLine top found.Length ]) ]
 
 let private abstractionsSection (r: AnalysisResult) top =
-    patternsSection "abstractions" "Abstraction opportunities" (Report.abstractionsIntro r.Thresholds r.IncludeTests) r top r.Abstractions
+    patternsSection false "abstractions" "Abstraction opportunities" (Report.abstractionsIntro r.Thresholds r.IncludeTests) r top r.Abstractions
 
 let private sharedRunsSection (r: AnalysisResult) top =
-    patternsSection "shared-runs" "Shared statement runs" (Report.sharedRunsIntro r.Thresholds) r top r.SharedRuns
+    patternsSection true "shared-runs" "Shared statement runs" (Report.sharedRunsIntro r.Thresholds) r top r.SharedRuns
 
 let private repeatedSection (r: AnalysisResult) top =
     let sites = Report.sitesText (Report.isTestPlace r)

@@ -153,12 +153,13 @@ let private uses (g: Graph) (spent: Dictionary<int, int>) c =
 /// The uses of a matched class left to pull out.
 let private rootUses (g: Graph) spent c = min g.Roots[c] (uses g spent c)
 
-/// Up to top opportunities, greedily: the one saving most is taken, the code
+/// Up to top opportunities, greedily: the one saving most, less what each
+/// use of a matched class costs besides, is taken, the code
 /// its uses take up is spent, and the rest are scored again on what is left.
 /// This stands in for Stitch's rewriting of the code after each abstraction:
 /// a use is left only where none of the code it takes up was taken already,
 /// so a pattern that holds, or sits inside, a chosen one drops out.
-let choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) minUses top =
+let choose (g: Graph) (value: int -> Shaped -> float) (cost: int -> float) (pool: Scored array) minUses top =
     let spent = Dictionary<int, int> ()
     // per class, the units of its root occurrences no chosen pattern has taken yet
     let remaining = Dictionary<int, List<int>> ()
@@ -187,7 +188,7 @@ let choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) minUs
     let score (s: Scored) =
         let lefts = lefts s
         let n = Array.sum lefts
-        let save = value n s.Shaped
+        let save = value n s.Shaped - Array.fold2 (fun total m left -> total + float left * cost m) 0.0 s.Matched lefts
         if n >= minUses && save > 0.0 then Some (s, lefts, n, save) else None
     let rec go chosen (pool: Scored list) =
         if List.length chosen >= top then List.rev chosen
@@ -210,5 +211,6 @@ let choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) minUs
                                 let inside = unitsLeft k
                                 for u in took do inside.Remove u |> ignore)
                 let live = best.Matched |> Array.indexed |> Array.filter (fun (i, _) -> lefts[i] > 0) |> Array.map snd
-                go ((best, live, n, save, sites |> Seq.distinct |> Seq.sort |> List.ofSeq) :: chosen) (pool |> List.filter (fun s -> not (obj.ReferenceEquals (s, best))))
+                let taken = Array.zip best.Matched lefts
+                go ((best, live, taken, n, save, sites |> Seq.distinct |> Seq.sort |> List.ofSeq) :: chosen) (pool |> List.filter (fun s -> not (obj.ReferenceEquals (s, best))))
     go [] (List.ofArray pool)

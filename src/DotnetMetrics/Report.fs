@@ -230,9 +230,14 @@ let abstractionsIntro (limits: Limits) inTests =
 
 let sharedRunsIntro (limits: Limits) =
     let a = Thresholds.get limits "abstractions"
+    let runs = Thresholds.get limits "shared-runs"
     let minSize, maxArity = a "min-size", a "max-arity"
-    "Consecutive statements from clones, near-duplicates and repeated bodies that could form a shared method. Patterns and savings use the same scoring as abstraction opportunities. "
+    let minMatched, density = runs "min-matched", runs "min-match-density"
+    let inARow = plural (int (runs "max-gap")) "statement"
+    "Statements from clones, near-duplicates and repeated bodies that could form a shared method. Patterns and savings use the same scoring as abstraction opportunities. "
     + "A run takes in a declaration only when no code after it uses the local. "
+    + $"A run may step over up to {inARow} in a row that touch no local it reads or writes, to be moved out of its way: "
+    + $"Gaps counts them, each costs its use a node's bits, and the pattern leaves them out; a run that steps over any matches at least {fmt minMatched} statements and {fmt (density * 100.0)}%% of its span. "
     + $"Runs of at least two statements and {fmt minSize} nodes with at most {fmt maxArity} parameters."
 
 let sitesShown = 3
@@ -242,25 +247,28 @@ let sitesText isTest (sites: Place list) =
     let shown = sites |> List.truncate sitesShown |> List.map (fun p -> $"{p.Name} ({p.Path}:{p.Line})" + if isTest p then testMark else "")
     String.concat ", " shown + if sites.Length > sitesShown then $" and {sites.Length - sitesShown} more" else ""
 
-let private patternTable (r: AnalysisResult) top (found: Abstraction list option) =
+let private patternTable isRun (r: AnalysisResult) top (found: Abstraction list option) =
     (match found with
        | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
        | Some [] -> "_none_\n"
        | Some found ->
            let isTest = isTestPlace r
-           "| Saves | Uses | Params | Pattern | Where |\n|---|---|---|---|---|\n"
+           (if isRun then "| Saves | Uses | Params | Gaps | Pattern | Where |\n|---|---|---|---|---|---|\n"
+            else "| Saves | Uses | Params | Pattern | Where |\n|---|---|---|---|---|\n")
            + (found
               |> List.truncate top
-              |> List.map (fun a -> $"| {a.Saving} | {a.Uses} | {a.Arity} | {cell (code a.Pattern)} | {cell (sitesText isTest a.Sites)} |\n")
+              |> List.map (fun a ->
+                  let gaps = if isRun then $" {a.Gaps} |" else ""
+                  $"| {a.Saving} | {a.Uses} | {a.Arity} |{gaps} {cell (code a.Pattern)} | {cell (sitesText isTest a.Sites)} |\n")
               |> lines)
            + if found.Length > top then $"\n{found.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
 let renderAbstractions (r: AnalysisResult) top =
-    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n" + patternTable r top r.Abstractions
+    "## Abstraction opportunities\n\n" + abstractionsIntro r.Thresholds r.IncludeTests + "\n\n" + patternTable false r top r.Abstractions
 
 let renderSharedRuns (r: AnalysisResult) top =
-    "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable r top r.SharedRuns
+    "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable true r top r.SharedRuns
 
 let repeatedIntro (limits: Limits) inTests =
     let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"

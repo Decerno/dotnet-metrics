@@ -17,7 +17,8 @@ let private found =
       Arity = 1
       Uses = 3
       Saving = 8
-      Sites = [ site "A.M" 1; site "A.N" 5; site "A.O" 9; site "A.P" 13 ] }
+      Sites = [ site "A.M" 1; site "A.N" 5; site "A.O" 9; site "A.P" 13 ]
+      Gaps = 0 }
 
 let private withFound list = { analyzed true with Abstractions = Some list }
 
@@ -121,7 +122,9 @@ let private runsOfCopies (a: Term * string) (b: Term * string) =
     let seed: StatementRuns.Seed = { A = place "A.cs" a; ALines = lines a; B = place "B.cs" b; BLines = lines b }
     let units = [| place "A.cs" a, fst a; place "B.cs" b, fst b |]
     let read path = snd (if path = "A.cs" then a else b)
-    let search: Abstractions.Search = { MinSize = Abstractions.minSize; MaxArity = Abstractions.maxArity; MinUses = Abstractions.minUses; MaxResults = Abstractions.maxResults }
+    let search: Abstractions.Search =
+        { MinSize = Abstractions.minSize; MaxArity = Abstractions.maxArity; MinUses = Abstractions.minUses; MaxResults = Abstractions.maxResults
+          Gaps = { MaxGap = Abstractions.maxGap; MinMatched = Abstractions.minMatched; MinDensity = Abstractions.minMatchDensity } }
     let clock = System.Diagnostics.Stopwatch.StartNew ()
     let found = Abstractions.opportunities search [ seed ] units read (fun _ -> Braces)
     found.Runs, clock.Elapsed.TotalSeconds
@@ -797,6 +800,74 @@ let tests =
             Check.isLessThan seconds 15.0 "every statement against every other took 79 s"
             Check.isNonEmpty runs ""
         }
+        testList "gapped runs" [
+            let csRun = [ "var total = o.Lines.Sum(l => l.Price * l.Qty);"; "var tax = total * o.Rate;"; "var shipping = o.Weight > 10 ? 12m : 5m;"
+                          "var grand = total + tax + shipping;"; "Printer.Print(\"Total\", grand);"; "Audit.Write(o.Id, grand);" ]
+            let vbRun = [ "Dim total = o.Lines.Sum(Function(l) l.Price * l.Qty)"; "Dim tax = total * o.Rate"; "Dim shipping = If(o.Weight > 10, 12D, 5D)"
+                          "Dim grand = total + tax + shipping"; "Printer.Print(\"Total\", grand)"; "Audit.Write(o.Id, grand)" ]
+            let fsRun = [ "printer.Print (\"Total\", total * o.Rate)"; "audit.Write (o.Id, total + o.Weight)"; "store.Save (o.Id, total - o.Rate)"; "log.Info (o.Id, total * 2m)" ]
+            let into (at: int) (extra: string list) (run: string list) = List.take at run @ extra @ List.skip at run
+            let cs (two: string list) = inCs [ "One", "Order o", String.concat " " csRun; "Two", "Order o", String.concat " " two ]
+            let vb (two: string list) = inVb [ "One", "o As Order", vbRun; "Two", "o As Order", two ]
+            let fs (two: string list) =
+                let body (lines: string list) = String.concat "" [ for l in lines -> $"    {l}\n" ]
+                inFs [ "let one (o: Order) (total: decimal) =\n" + body fsRun; "\nlet two (o: Order) (total: decimal) =\n" + body two ]
+            let fsAny files = (Core.analyzeFiles files { Core.defaultOptions with Thresholds = anyCopy }).SharedRuns |> Option.defaultValue []
+            let full (runs: Abstraction list) = runs |> List.filter (fun a -> a.Uses = 2 && a.Gaps > 0)
+            test "a run steps over a statement that touches none of its locals" {
+                let run = one (full (sharedRuns (cs (into 1 [ "Clock.Tick();" ] csRun))))
+                Check.isTrue (run.Pattern.StartsWith "var ?a = ?b.Lines.Sum(") "the first statement too"
+                Check.equal run.Gaps 1 ""
+                Check.isFalse (run.Pattern.Contains "Tick") "the pattern leaves the gap out"
+                let vbRun' = one (full (sharedRuns (vb (into 1 [ "Clock.Tick()" ] vbRun))))
+                Check.isTrue (vbRun'.Pattern.StartsWith "Dim ?a = ?b.Lines.Sum(") ""
+                let fsRun' = fsAny (fs (into 1 [ "clock.Tick ()" ] fsRun)) |> List.filter (fun a -> a.Gaps > 0) |> List.maxBy _.Size
+                Check.equal (fsRun'.Uses, fsRun'.Gaps) (2, 1) ""
+                Check.stringContains fsRun'.Pattern "log.Info" "all four statements"
+                Check.stringContains fsRun'.Pattern "printer.Print" ""
+                use doc = json (Core.analyzeFiles (cs (into 1 [ "Clock.Tick();" ] csRun)) Core.defaultOptions)
+                let runs = doc.RootElement.GetProperty "shared_runs"
+                Check.isTrue (runs.EnumerateArray () |> Seq.exists (fun r -> r.GetProperty("gaps").GetInt32 () = 1)) "JSON"
+                Check.stringContains (Report.render (Core.analyzeFiles (cs (into 1 [ "Clock.Tick();" ] csRun)) Core.defaultOptions) 25) "| Saves | Uses | Params | Gaps |" "Markdown"
+            }
+            test "a statement that writes what the run uses parts it" {
+                Check.isEmpty (full (sharedRuns (cs (into 1 [ "total = Math.Round(total, 2);" ] csRun)))) "C#"
+                Check.isEmpty (full (sharedRuns (vb (into 1 [ "total = Math.Round(total, 2)" ] vbRun)))) "VB"
+                Check.isEmpty (fsAny (fs (into 1 [ "total <- total + 1m" ] fsRun)) |> List.filter (fun a -> a.Gaps > 0)) "F#"
+            }
+            test "a statement that reads what the run declared parts it" {
+                let runs = sharedRuns (cs (into 2 [ "Console.WriteLine(tax);" ] csRun))
+                Check.isEmpty (full runs) ""
+                Check.isTrue (runs |> List.exists (fun a -> a.Gaps = 0 && a.Pattern.StartsWith "var ?a = ?b.Weight")) "the part after it still pairs"
+            }
+            test "a run that steps over any matches enough of its span" {
+                let calls = [ "Printer.Print(\"Total\", o.Total);"; "Audit.Write(o.Id, o.Rate);"; "Store.Save(o.Id, o.Weight);"; "Log.Info(o.Id, o.Total * 2);" ]
+                let files = inCs [ "One", "Order o", String.concat " " calls
+                                   "Two", "Order o", String.concat " Clock.Tick(); " calls ]
+                let at density = (Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "shared-runs" "min-match-density" density }).SharedRuns.Value
+                Check.isEmpty (full (at 0.7)) "3 of 5 at best"
+                Check.equal (one (full (at 0.6))).Gaps 2 "3 of 5"
+                Check.equal (one (full (at 0.5))).Gaps 3 "4 of 7"
+                Check.isEmpty (full (Core.analyzeFiles files { Core.defaultOptions with Thresholds = Map [ "shared-runs", Map [ "min-match-density", 0.5; "min-matched", 5.0 ] ] }).SharedRuns.Value) "5 matched"
+            }
+            test "max-gap bounds the statements stepped over in a row" {
+                let files = cs (into 1 [ "Clock.Tick();"; "Clock.Tock();" ] csRun)
+                Check.equal (one (full (sharedRuns files))).Gaps 2 "two in a row by default"
+                let one' = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "shared-runs" "max-gap" 1.0 }
+                Check.isEmpty (full one'.SharedRuns.Value) ""
+                for key, bad in [ "max-gap", -1.0; "min-matched", 1.0; "min-match-density", 0.0; "min-match-density", 1.5 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "shared-runs" key bad)) key
+            }
+            test "two copies of a long run of alike blocks, one with gaps, pair in linear time" {
+                let block i = $"        if (x == {i}) {{ Log.Write(x, {i}); Store.Save(x + {i}); }}\n"
+                let one' = String.concat "" [ for i in 0 .. 1999 -> block i ]
+                let two = String.concat "" [ for i in 0 .. 1999 -> block i + (if i % 50 = 25 then "        Clock.Tick();\n" else "") ]
+                let clock = System.Diagnostics.Stopwatch.StartNew ()
+                let r = Core.analyzeFiles (inCs [ "One", "int x", one'; "Two", "int x", two ]) Core.defaultOptions
+                Check.isLessThan clock.Elapsed.TotalSeconds 20.0 "every pair of alike statements, each matched apart, is quadratic"
+                Check.equal (r.SharedRuns.Value |> List.map _.Gaps |> List.max) 40 "the whole run, past every gap"
+            }
+        ]
         test "VB: a run takes the declarations only it uses" {
             let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
             Check.equal

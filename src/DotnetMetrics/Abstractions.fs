@@ -45,8 +45,17 @@ let maxResults = 50
 /// The fewest uses that make a pattern worth a method.
 let minUses = 2
 
-/// What a search looks for: the project's abstractions thresholds.
-type Search = { MinSize: int; MaxArity: int; MinUses: int; MaxResults: int }
+/// The most statements a shared run skips in a row on either side.
+let maxGap = 2
+
+/// The fewest statements a shared run that skips any matches.
+let minMatched = 3
+
+/// The least share of its span on each side a run that skips statements matches.
+let minMatchDensity = 0.6
+
+/// What a search looks for: the project's abstractions and shared-runs thresholds.
+type Search = { MinSize: int; MaxArity: int; MinUses: int; MaxResults: int; Gaps: StatementRuns.Gaps }
 
 /// The nodes a method's definition costs beyond its body and a node per
 /// parameter, as Stitch counts them.
@@ -76,8 +85,7 @@ type Found =
       Runs: Abstraction list }
 
 /// What so many uses of a pattern save, in bits.
-let private valueOf (g: Graph) (shapes: Shaped array) : int -> Shaped -> float =
-    let grammar = Grammar.grammarOf g
+let private valueOf (g: Graph) (grammar: Grammar.Grammar) (shapes: Shaped array) : int -> Shaped -> float =
     let measured = Dictionary<Pattern, struct (float * int voption)> (HashIdentity.Structural)
     for s in shapes do
         measured[s.Pattern] <- struct (Grammar.bitsOf g grammar s.Pattern, Grammar.rootKind g grammar s.Pattern)
@@ -116,20 +124,24 @@ let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Pla
     let own, nodeClasses = graphOf search.MinSize (Array.map snd units) (StatementRuns.unitsIn seeds)
     let labelHash = labelHashes ()
     let rigid = rigidKeys own labelHash
-    let g, runPairs = StatementRuns.add own rigid nodeClasses search.MinSize units read seeds
+    let g, runPairs, gapsPerUse = StatementRuns.add own rigid nodeClasses search.MinSize search.Gaps units read seeds
     let ids =
         [| for c in 0 .. own.Own - 1 do
                if own.Size[c] >= search.MinSize && flagged ClassFlags.Root own.Flags[c] then c |]
     let pairs = Array.append (candidatePairs g labelHash rigid ids search.MinUses) runPairs
     let shapes = patternsOf g search.MinSize search.MaxArity pairs
-    let value = valueOf g shapes
+    let grammar = Grammar.grammarOf g
+    let value = valueOf g grammar shapes
+    // a statement a use steps over moves out of the way: a node's bits each
+    let gapsOf c = gapsPerUse.GetValueOrDefault (c, 0.0)
+    let cost c = gapsOf c * grammar.PerNode
     let runs, recurring =
         shapes
         |> worthwhile g value search.MinUses (Array.append ids [| g.Own .. g.Label.Length - 1 |])
         |> Array.partition (fun s -> isRun g s.Matched[0])
     let best pool =
-        choose g value pool search.MinUses search.MaxResults
-        |> List.map (fun (s, live, uses, save, sites) ->
+        choose g value cost pool search.MinUses search.MaxResults
+        |> List.map (fun (s, live, taken, uses, save, sites) ->
             { Pattern =
                 // a file can change on disk after it was measured: then another use shows the pattern
                 let shown = live |> Seq.choose (fun c -> try Some (shownAt g units read syntaxOf s.Shaped.Pattern c) with _ -> None) |> Seq.cache
@@ -142,5 +154,6 @@ let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Pla
               Arity = s.Shaped.Arity
               Uses = uses
               Saving = int (Math.Round save)
-              Sites = sites |> List.map (fun u -> fst units[u]) })
+              Sites = sites |> List.map (fun u -> fst units[u])
+              Gaps = taken |> Array.sumBy (fun (c, n) -> float n * gapsOf c) |> Math.Round |> int })
     { Recurring = best recurring; Runs = best runs }

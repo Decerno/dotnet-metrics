@@ -447,8 +447,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
         if not opts.Abstractions then None
         else
             let limit key = int (Thresholds.get limits "abstractions" key)
+            let runs = Thresholds.get limits "shared-runs"
             let search: Abstractions.Search =
-                { MinSize = limit "min-size"; MaxArity = limit "max-arity"; MinUses = limit "min-uses"; MaxResults = limit "max-results" }
+                { MinSize = limit "min-size"; MaxArity = limit "max-arity"; MinUses = limit "min-uses"; MaxResults = limit "max-results"
+                  Gaps = { MaxGap = int (runs "max-gap"); MinMatched = int (runs "min-matched"); MinDensity = runs "min-match-density" } }
             let read = dict loaders
             let units =
                 [| for _, fn, place in candidates do

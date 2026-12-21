@@ -29,7 +29,7 @@ first, and why.
 | Property copy runs | `PropertyRuns`, the adapters | statements copying members one by one to the same-named members of another object |
 | Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
-| Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
+| Shared statement runs | `Abstractions`, `StatementRuns`, the adapters | statements that could form a shared method, in a row or stepping over a few unrelated ones, found in clones, near-duplicates and repeated bodies |
 | Cloned code | `Clones` | methods whose 20-token body windows, locals renumbered in each, recur in other methods of the same language: the share copied, and which lines on both sides, grouped into families of methods that copy the same code |
 | Test inventory | `Inventory`, the adapters | every test with its runner name, framework, traits, assertions and source hash |
 | Similar tests | `TestSimilarity` | pairs of tests whose names, assertions and text read alike |
@@ -179,6 +179,7 @@ the like are tests wherever they are.
 | `unusual` | `{ "z": 3.0 }` |
 | `duplicates` | `{ "max-distance": 0.35, "min-token-overlap": 0, "min-ordered-overlap": 0, "min-tokens": 40, "min-tokens-fsharp": 30 }` |
 | `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
+| `shared-runs` | `{ "max-gap": 2, "min-matched": 3, "min-match-density": 0.6 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `repeated-bodies` | `{ "min-tokens": 0 }` |
 | `parameterized-bodies` | `{ "min-tokens": 20 }` |
@@ -242,6 +243,29 @@ or F# `let` can move only if the run contains all subsequent uses. A jump,
 bare `throw`, constant, `using` or `use`, or write to an outside local can
 prevent extraction. C# runs respect nested block boundaries and stop at
 local function declarations.
+
+A run may also step over statements one copy has and the other lacks, or
+has differently, such as a log line or a clock tick: at most
+`shared-runs.max-gap` (default 2) in a row on either side. Only a statement
+that shares no local with the run's statements before it can be stepped
+over, since it must move out of the run's way, ahead of the call that
+replaces it. One that reads a local those statements declare or write would
+read it too early, and parts the run there; one that writes a local they
+read, write or declare would change what they read, and parts the run too:
+pulling the run out around it would take a callback for its place, which
+the search does not offer. Each part is still tried on its own. Members and
+fields are not tracked: a stepped-over statement that changes an object the
+run reads is not seen. A run that steps over any statement needs at least
+`min-matched` (default 3) statements matched and `min-match-density`
+(default 0.6) of its span matched on each side; one that falls short gives
+way to the runs in a row inside it. The pattern leaves the stepped-over
+statements out, Gaps counts them across its uses (`gaps` in JSON), and each
+costs its use one syntax node's bits of saving, so a run in a row ranks
+above one as long that steps over statements. Matching costs what the
+search in a row did: each pair of alike statements is read once along its
+stretch, and a step that skips tries at most (`max-gap` + 1)² pairs, so two
+copies of a long run of alike blocks, one with a statement added every 50
+blocks, still pair in linear time.
 
 The repeated body, near-duplicate and clone reports are independent of these
 extraction rules. They remain available with `--no-abstractions`. A shared

@@ -448,7 +448,9 @@ type Abstraction =
       /// About how many bits of the code extracting it removes.
       Saving: int
       /// The definitions it is used in.
-      Sites: Place list }
+      Sites: Place list
+      /// For a statement run, about how many statements its uses step over.
+      Gaps: int }
 
 /// Source lines FromLine..ToLine, both included.
 type LineRange = { FromLine: int; ToLine: int }

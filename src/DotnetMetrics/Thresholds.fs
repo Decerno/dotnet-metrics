@@ -27,6 +27,10 @@ let defaults: Limits =
                 "max-arity", float Abstractions.maxArity
                 "min-uses", float Abstractions.minUses
                 "max-results", float Abstractions.maxResults ]
+          "shared-runs",
+          Map [ "max-gap", float Abstractions.maxGap
+                "min-matched", float Abstractions.minMatched
+                "min-match-density", Abstractions.minMatchDensity ]
           "clones",
           Map [ "window-tokens", float Clones.window
                 "min-density", Clones.minDensity
@@ -73,6 +77,10 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
               "max-arity", (whole, "a whole number")
               "min-uses", ((fun x -> whole x && x >= 2.0), "a whole number of at least 2")
               "max-results", (positiveWhole, "a whole number above 0") ]
+        "shared-runs",
+        Map [ "max-gap", (whole, "a whole number")
+              "min-matched", ((fun x -> whole x && x >= 2.0), "a whole number of at least 2")
+              "min-match-density", (positiveShare, "above 0 and at most 1") ]
         "clones",
         Map [ "window-tokens", ((fun x -> whole x && x >= 2.0), "a whole number of at least 2")
               "min-density", (share, "between 0 and 1"); "min-shared-windows", (positiveWhole, "a whole number above 0")
