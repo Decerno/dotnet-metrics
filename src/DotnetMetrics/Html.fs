@@ -218,6 +218,18 @@ let private parameterizedSection (r: AnalysisResult) top =
                                   textCell (sites (g.Instances |> List.map _.Definition)) ] ]
                       moreLine top r.ParameterizedBodies.Length ]) ]
 
+let private propertySection (r: AnalysisResult) top =
+    let location = Report.propertyLocation (Report.isTestPlace r)
+    section "property-runs" "Property copy runs"
+        [ para Report.propertyIntro
+          (if r.PropertyRuns.IsEmpty then em "none"
+           else
+               Many [ table sortable [ "Copies"; "Source"; "Target"; "Members"; "Where" ]
+                          [ for p, run in List.truncate top r.PropertyRuns ->
+                                [ intCell run.Members.Length; textCell run.Source; textCell run.Target
+                                  textCell (String.concat ", " run.Members); textCell (location p run) ] ]
+                      moreLine top r.PropertyRuns.Length ]) ]
+
 let private clonesSection (r: AnalysisResult) top =
     let isTest = Report.isTestPlace r
     let members (f: CloneFamily) =
@@ -343,6 +355,7 @@ let render (r: AnalysisResult) top =
                     clonesSection r top
                     repeatedSection r top
                     parameterizedSection r top
+                    propertySection r top
                     abstractionsSection r top
                     sharedRunsSection r top
                     testsSection r top

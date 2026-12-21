@@ -1369,6 +1369,50 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     // definition its term, not the file its metrics
     with _ -> None
 
+/// The blocks of e that copy at least two members, F#'s a; b; c chained as
+/// nested sequentials. Only fields are reached by a bare name; self is the
+/// current instance as the copies name it.
+let private copyBlocks (fields: Set<string>) (locals: Set<string>) self (e: SynExpr) =
+    let memberOf (ids: Ident list) =
+        match ids with
+        | [ receiver; name ] -> Some (receiver.idText, name.idText)
+        | [ name ] when fields.Contains name.idText && not (locals.Contains name.idText) -> Some (self, name.idText)
+        | _ -> None
+    let copiesOf s =
+        match s with
+        | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = ids); expr = value) ->
+            let source =
+                match value with
+                | SynExpr.Ident i -> memberOf [ i ]
+                | SynExpr.LongIdent (longDotId = SynLongIdent (id = names)) -> memberOf names
+                | _ -> None
+            match memberOf ids, source with
+            | Some (target, name), Some (from, other) when name = other && from <> target -> [ { Source = from; Target = target; Member = name } ]
+            | _ -> []
+        | _ -> []
+    let blocks = ResizeArray<CopyStatement array> ()
+    let rec walk e =
+        LargeStack.guard ()
+        match e with
+        | SynExpr.Sequential _ ->
+            let statements = ResizeArray<SynExpr> ()
+            let mutable rest = e
+            let mutable going = true
+            while going do
+                match rest with
+                | SynExpr.Sequential (expr1 = a; expr2 = b) ->
+                    statements.Add a
+                    rest <- b
+                | last ->
+                    statements.Add last
+                    going <- false
+            let block = [| for s in statements -> { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Copies = copiesOf s } |]
+            if PropertyRuns.worthReading block then blocks.Add block
+            for s in statements do walk s
+        | _ -> for c in children e do walk c
+    walk e
+    List.ofSeq blocks
+
 let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
     let (SynBinding (headPat = head; expr = body; attributes = attrLists)) = b
     let r = b.RangeOfBindingWithRhs
@@ -1413,6 +1457,9 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           BodyTokens = bodyTokens structure (locals + selves) ctx.NameUses { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range))
+          CopyBlocks =
+            let self = match head with SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> receiver.idText | _ -> "this"
+            copyBlocks ctx.Fields.Bare locals self body
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1570,6 +1617,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
           BodyTokens = bodyTokens structure locals ctx.NameUses ctx.Fields body
+          CopyBlocks = c.Body |> List.collect (copyBlocks ctx.Fields.Bare locals "this")
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1677,6 +1725,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Lloc = g.Lloc + s.Lloc - 1
                           Tokens = g.Tokens @ s.Tokens
                           BodyTokens = Array.append g.BodyTokens s.BodyTokens
+                          CopyBlocks = g.CopyBlocks @ s.CopyBlocks
                           Term = Terms.merge <!> g.Term <*> s.Term <|> g.Term <|> s.Term
                           References = g.References @ s.References } ]
                 | units -> units

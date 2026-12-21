@@ -175,6 +175,22 @@ type BodyToken =
     { Line: int; Text: string; Role: BodyRole; Structure: bool }
     member t.Local = t.Role = BodyRole.Local
 
+/// One member copied from a receiver to the same-named member of another,
+/// receivers as written, the current instance as this or Me.
+type MemberCopy = { Source: string; Target: string; Member: string }
+
+/// A statement of a block as property copy runs read it: the members it
+/// copies, none for any other statement.
+type CopyStatement = { Line: int; EndLine: int; Copies: MemberCopy list }
+
+/// Consecutive copies of distinct members from one receiver to another.
+type PropertyRun =
+    { Source: string
+      Target: string
+      Members: string list
+      FromLine: int
+      ToLine: int }
+
 /// One definition as a language adapter reads it.
 type ParsedUnit =
     { Name: string
@@ -201,6 +217,8 @@ type ParsedUnit =
       Tokens: string list
       /// The body's tokens, signature aside.
       BodyTokens: BodyToken array
+      /// The blocks that copy at least two members, each statement in order.
+      CopyBlocks: CopyStatement array list
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
       References: string list
@@ -270,6 +288,7 @@ type FunctionMetrics =
       Reach: int option
       Tokens: string list
       BodyTokens: BodyToken array
+      CopyBlocks: CopyStatement array list
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
       References: string list
@@ -533,6 +552,7 @@ type Summary =
       QualifiersDifferBodies: int
       FieldRenamedBodies: int
       ParameterizedBodies: int
+      PropertyRuns: int
       Tests: int
       TestFiles: int
       SimilarTests: int
@@ -596,6 +616,8 @@ type AnalysisResult =
       RepeatedBodies: RepeatedBody list
       /// The most tokens repeated first.
       ParameterizedBodies: ParameterizedBody list
+      /// The most members first.
+      PropertyRuns: (Place * PropertyRun) list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
       Tests: TestInventory

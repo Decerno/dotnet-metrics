@@ -732,6 +732,44 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     Canonical.apply rewrites b.Term
 
 
+/// The member an assignment side names: one of a named receiver or of this,
+/// or a name that is no local.
+let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
+    match e with
+    | :? IdentifierNameSyntax as i when not (locals.Contains i.Identifier.ValueText) -> Some ("this", i.Identifier.ValueText)
+    | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
+        match m.Expression with
+        | :? IdentifierNameSyntax as i -> Some (i.Identifier.ValueText, m.Name.Identifier.ValueText)
+        | :? ThisExpressionSyntax -> Some ("this", m.Name.Identifier.ValueText)
+        | _ -> None
+    | _ -> None
+
+let private copiesOf locals (s: StatementSyntax) =
+    match s with
+    | :? ExpressionStatementSyntax as e ->
+        match e.Expression with
+        | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentExpression ->
+            match memberOf locals a.Left, memberOf locals a.Right with
+            | Some (target, name), Some (source, other) when name = other && source <> target -> [ { Source = source; Target = target; Member = name } ]
+            | _ -> []
+        | _ -> []
+    | _ -> []
+
+/// The blocks under n that copy at least two members, helpers aside.
+let private copyBlocks locals (n: SyntaxNode) =
+    within isHelper n
+    |> Seq.choose (function
+        | :? ExpressionStatementSyntax as s when not (copiesOf locals s).IsEmpty -> Some s.Parent
+        | _ -> None)
+    |> Seq.distinct
+    |> Seq.map (fun block ->
+        [| for c in block.ChildNodes () do
+               match c with
+               | :? StatementSyntax as s -> { Line = startLine s; EndLine = endLine s; Copies = copiesOf locals s }
+               | _ -> () |])
+    |> Seq.filter PropertyRuns.worthReading
+    |> List.ofSeq
+
 let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
@@ -770,6 +808,7 @@ let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Lloc = lloc isHelper n
       Tokens = normalize ls code
       BodyTokens = bodyTokens structure ls (nameUses says n) (fieldsOf n) (bodyCode helperSpans n)
+      CopyBlocks = copyBlocks ls n
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token

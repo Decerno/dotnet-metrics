@@ -881,6 +881,42 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
+/// The member an assignment side names: one of a named receiver or of Me,
+/// or a name that is no local. locals are in lower case.
+let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
+    match e with
+    | :? IdentifierNameSyntax as i when not (locals.Contains (lower i.Identifier.ValueText)) -> Some ("Me", i.Identifier.ValueText)
+    | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
+        match m.Expression with
+        | :? IdentifierNameSyntax as i -> Some (i.Identifier.ValueText, m.Name.Identifier.ValueText)
+        | :? MeExpressionSyntax -> Some ("Me", m.Name.Identifier.ValueText)
+        | _ -> None
+    | _ -> None
+
+let private copiesOf locals (s: StatementSyntax) =
+    match s with
+    | :? AssignmentStatementSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentStatement ->
+        match memberOf locals a.Left, memberOf locals a.Right with
+        | Some (target, name), Some (source, other) when sameName "vb" name other && not (sameName "vb" source target) ->
+            [ { Source = source; Target = target; Member = name } ]
+        | _ -> []
+    | _ -> []
+
+/// The blocks under n that copy at least two members.
+let private copyBlocks locals (n: SyntaxNode) =
+    n.DescendantNodes ()
+    |> Seq.choose (function
+        | :? AssignmentStatementSyntax as s when not (copiesOf locals s).IsEmpty -> Some s.Parent
+        | _ -> None)
+    |> Seq.distinct
+    |> Seq.map (fun block ->
+        [| for c in block.ChildNodes () do
+               match c with
+               | :? ExecutableStatementSyntax as s -> { Line = startLine s; EndLine = endLine s; Copies = copiesOf locals s }
+               | _ -> () |])
+    |> Seq.filter PropertyRuns.worthReading
+    |> List.ofSeq
+
 let private unitOf fieldsOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
@@ -914,6 +950,7 @@ let private unitOf fieldsOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) 
       Lloc = lloc n
       Tokens = normalize ls code
       BodyTokens = bodyTokens structure (Set.map lower ls) (nameUses says n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
+      CopyBlocks = copyBlocks (Set.map lower ls) n
       Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)

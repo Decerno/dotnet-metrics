@@ -82,6 +82,7 @@ let private summary (r: AnalysisResult) =
           "qualifiers_differ_bodies", int' s.QualifiersDifferBodies
           "field_renamed_bodies", int' s.FieldRenamedBodies
           "parameterized_bodies", int' s.ParameterizedBodies
+          "property_runs", int' s.PropertyRuns
           "tests", int' s.Tests
           "test_files", int' s.TestFiles
           "similar_tests", int' s.SimilarTests
@@ -253,6 +254,12 @@ let private report (r: AnalysisResult) =
                          obj [ "definition", span s.Definition
                                "calls", arr (s.Calls |> Seq.map str)
                                "types", arr (s.Types |> Seq.map str) ])) ])))
+          "property_runs",
+          (let span = copySpan (Report.isTestPlace r)
+           arr (r.PropertyRuns |> Seq.map (fun (place, run) ->
+               obj [ "definition", span place; "line", int' run.FromLine; "end_line", int' run.ToLine
+                     "source", str run.Source; "target", str run.Target
+                     "members", arr (run.Members |> Seq.map str) ])))
           "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
           "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns
           "tests", tests r.Tests

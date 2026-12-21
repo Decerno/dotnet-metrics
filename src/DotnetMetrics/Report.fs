@@ -335,6 +335,25 @@ let renderParameterizedBodies (r: AnalysisResult) top =
            + if r.ParameterizedBodies.Length > top then $"\n{r.ParameterizedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
+let propertyIntro =
+    "Consecutive statements that copy distinct members to the same-named members of another receiver, one run a row. Most members first."
+
+/// Where a run is: its definition and the lines it spans.
+let propertyLocation isTest (p: Place) (run: PropertyRun) =
+    $"{p.Name} ({p.Path}:{run.FromLine}-{run.ToLine})" + if isTest p then testMark else ""
+
+let renderPropertyRuns (r: AnalysisResult) top =
+    let location = propertyLocation (isTestPlace r)
+    "## Property copy runs\n\n" + propertyIntro + "\n\n"
+    + (if r.PropertyRuns.IsEmpty then "_none_\n"
+       else
+           "| Copies | Source | Target | Members | Where |\n|---|---|---|---|---|\n"
+           + (r.PropertyRuns |> List.truncate top |> List.map (fun (p, run) ->
+                let members = String.concat ", " run.Members
+                $"| {run.Members.Length} | {cell run.Source} | {cell run.Target} | {cell members} | {cell (location p run)} |\n") |> lines)
+           + if r.PropertyRuns.Length > top then $"\n{r.PropertyRuns.Length - top} more in the JSON output.\n" else "")
+    + "\n"
+
 let private windows n = plural n "window"
 
 let clonesIntro (limits: Limits) inTests =
@@ -525,6 +544,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Qualifier-differing body groups", string s.QualifiersDifferBodies
       "Field-renamed body groups", string s.FieldRenamedBodies
       "Parameterized body groups", string s.ParameterizedBodies
+      "Property copy runs", string s.PropertyRuns
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
       "Lint findings", string s.Lints ]
@@ -598,6 +618,7 @@ let render (r: AnalysisResult) top =
     + renderClones r top
     + renderRepeatedBodies r top
     + renderParameterizedBodies r top
+    + renderPropertyRuns r top
     + renderAbstractions r top
     + renderSharedRuns r top
     + renderTests r top

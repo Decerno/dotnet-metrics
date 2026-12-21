@@ -364,6 +364,74 @@ let second (y: B) = y.Bring<Stone>()
                 Check.equal (List.exactlyOne all.ParameterizedBodies).Instances.Length 3 ""
             }
         ]
+        testList "property copy runs" [
+            test "runs keep source, target, lines and member order" {
+                let r = analyze [ "A.cs", """class A {
+                    int Red, Blue;
+                    void Flow(A a, A b) {
+                        a.Red = Red;
+                        // trivia does not interrupt the run
+                        a.Blue = this.Blue;
+                        Work();
+                        this.Red = b.Red; Blue = b.Blue;
+                        a.Red = b.Red; a.Blue = b.Blue;
+                    }
+                }""" ]
+                Check.equal (r.PropertyRuns |> List.map (fun (_, a) -> a.Source, a.Target, a.Members, a.FromLine, a.ToLine))
+                    [ "this", "a", [ "Red"; "Blue" ], 4, 6
+                      "b", "this", [ "Red"; "Blue" ], 8, 8
+                      "b", "a", [ "Red"; "Blue" ], 9, 9 ] ""
+                Check.equal r.Summary.PropertyRuns 3 ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "Property copy runs" ""
+                    Check.stringContains report "Red, Blue" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let run = doc.RootElement.GetProperty("property_runs").[0]
+                Check.equal (run.GetProperty("source").GetString (), run.GetProperty("end_line").GetInt32 ()) ("this", 6) ""
+                Check.equal (run.GetProperty("members").GetArrayLength ()) 2 ""
+            }
+            test "copies need same-named members on one pair of receivers" {
+                let r = analyze [ "A.cs", """class A {
+                    void Flow(A a, A b, A c, int Pink, int Gold) {
+                        a.Red = b.Red; a.Red = b.Red;
+                        a.Blue = b.Red; a.Green = Transform(b.Green);
+                        a.Green = b.Green; a.Black = c.Black;
+                        b.White = c.White; Work(); b.Gray = c.Gray;
+                        b.Pink = Pink; b.Gold = Gold;
+                        a.X = a.X; a.Y = a.Y;
+                        if (true) a.A = b.A;
+                        a.B = b.B;
+                    }
+                }""" ]
+                Check.isEmpty r.PropertyRuns ""
+            }
+            test "VB members match whatever their case" {
+                let r = analyze [ "A.vb", """Class A
+    Sub Map(a As A, b As A)
+        a.Blue = b.BLUE
+        A.Red = B.red
+    End Sub
+End Class""" ]
+                Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Blue"; "Red" ] ""
+            }
+            test "F# member assignments in sequence" {
+                let r = analyze [ "A.fs", """module M
+let flow (a: A) (b: A) =
+    a.Red <- b.Red
+    a.Blue <- b.Blue
+    work ()
+    a.Green <- b.Green
+""" ]
+                Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Red"; "Blue" ] ""
+            }
+            test "test and generated files are left out unless asked for" {
+                let code name = $"class {name} {{ void Copy(X a, X b) {{ a.R = b.R; a.S = b.S; }} }}"
+                let files = [ "A.cs", code "A"; "tests/B.cs", code "B"; "C.g.cs", code "C" ]
+                Check.equal (analyze files).Summary.PropertyRuns 1 ""
+                let all = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true; IncludeGenerated = true }
+                Check.equal all.PropertyRuns.Length 3 ""
+            }
+        ]
         testList "repeated bodies" [
             test "fields have their own slots, and new groups can overlap exact copies" {
                 let files =

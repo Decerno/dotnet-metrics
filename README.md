@@ -26,6 +26,7 @@ first, and why.
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Repeated bodies | `RepeatedBodies` | whole bodies repeated after renaming locals, with a second comparison that also renames declared fields |
 | Parameterized bodies | `RepeatedBodies` | whole bodies that share a structure while the methods they call or the types they name vary |
+| Property copy runs | `PropertyRuns`, the adapters | statements copying members one by one to the same-named members of another object |
 | Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
@@ -398,10 +399,26 @@ before sharing code. The section follows the same test and generated-file
 selection and `repeated-bodies.min-tokens` as repeated bodies, and supplies
 no seeds to the shared statement search.
 
+The **Property copy runs** section lists each run of two or more
+consecutive statements that copy members to the same-named members of
+another receiver, such as `target.X = source.X;` then
+`target.Y = source.Y;`: what a mapping method or copy constructor could do
+in one call. The receivers and direction must stay the same. A member read
+under another name, a transformed value, another statement or a member
+copied twice ends the run; comments and blank lines do not. Each row gives
+the receivers, the members in order and the lines the run spans, whatever
+the rest of the method holds. C# and VB take an unqualified name that is
+not a local for a member of the current instance, inherited ones included;
+F# takes its declared fields. The check follows the same test and
+generated-file selection as repeated bodies and supplies no seeds to the
+shared statement search.
+
 JSON schema version 6 adds `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
 `calls_vary`, `types_vary` and `instances`, each with its `definition` and
-the `calls` and `types` in slot order.
+the `calls` and `types` in slot order. It adds `property_runs` too, counted
+in `summary.property_runs`, each with its `definition`, `line`,
+`end_line`, `source`, `target` and `members`.
 
 #### Lint rules
 
