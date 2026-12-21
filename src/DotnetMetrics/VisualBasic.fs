@@ -587,32 +587,44 @@ let private labelled (kind: SyntaxKind) (keywords: SyntaxKind list) =
 let private spelled (kind: SyntaxKind) = labelled kind []
 
 /// Is the expression a Boolean, never Nothing, by its syntax alone? A comparison
-/// isn't: with a nullable operand it can be Nothing.
-let rec private boolean (e: ExpressionSyntax) =
+/// isn't: with a nullable operand it can be Nothing. Each answer is kept in
+/// known, so that a chain of Nots is read once, not once for each Not.
+let rec private boolean (known: System.Collections.Generic.Dictionary<ExpressionSyntax, bool>) (e: ExpressionSyntax) =
     LargeStack.guard ()
-    match e with
-    | :? ParenthesizedExpressionSyntax as p -> boolean p.Expression
-    | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.AndAlsoExpression || b.IsKind SyntaxKind.OrElseExpression ->
-        boolean b.Left && boolean b.Right
-    | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression -> boolean u.Operand
+    match known.TryGetValue e with
+    | true, b -> b
     | _ ->
-        match e.Kind () with
-        | SyntaxKind.IsExpression
-        | SyntaxKind.IsNotExpression
-        | SyntaxKind.TypeOfIsExpression
-        | SyntaxKind.TypeOfIsNotExpression
-        | SyntaxKind.TrueLiteralExpression
-        | SyntaxKind.FalseLiteralExpression -> true
-        | _ -> false
+        let b =
+            match e with
+            | :? ParenthesizedExpressionSyntax as p -> boolean known p.Expression
+            | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.AndAlsoExpression || b.IsKind SyntaxKind.OrElseExpression ->
+                boolean known b.Left && boolean known b.Right
+            | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression -> boolean known u.Operand
+            | _ ->
+                match e.Kind () with
+                | SyntaxKind.IsExpression
+                | SyntaxKind.IsNotExpression
+                | SyntaxKind.TypeOfIsExpression
+                | SyntaxKind.TypeOfIsNotExpression
+                | SyntaxKind.TrueLiteralExpression
+                | SyntaxKind.FalseLiteralExpression -> true
+                | _ -> false
+        known[e] <- b
+        b
+
+let rec private unparenthesized (e: ExpressionSyntax) =
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> unparenthesized p.Expression
+    | _ -> e
 
 /// A Not the rewrites may read as a logical one: of a Boolean, or of = or <>,
 /// which Not (a = b) as a <> b keeps right when either is Nothing. Any other
 /// Not may be bitwise, or of Nothing, so If Not c Then A Else B isn't If c Then B Else A.
-let private logicalNot (n: SyntaxNode) =
+let private logicalNot known (n: SyntaxNode) =
     match n with
     | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression ->
-        let operand = match u.Operand with :? ParenthesizedExpressionSyntax as p -> p.Expression | o -> o
-        boolean operand || operand.IsKind SyntaxKind.EqualsExpression || operand.IsKind SyntaxKind.NotEqualsExpression
+        let operand = unparenthesized u.Operand
+        boolean known operand || operand.IsKind SyntaxKind.EqualsExpression || operand.IsKind SyntaxKind.NotEqualsExpression
     | _ -> false
 
 let private logicalMark = " logical"
@@ -678,6 +690,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
     let b = Terms.Builder ()
     let locals = Set.map lower locals
     let result = resultName n
+    let booleans = System.Collections.Generic.Dictionary<ExpressionSyntax, bool> ()
     // what a For without As loops over is declared by it, unless it is here
     let declared =
         n.DescendantNodes ()
@@ -772,7 +785,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
                         count <- count + 1
                     | _ -> word t |> Option.iter (fun w -> words.Append(' ').Append w |> ignore)
             close ()
-            if logicalNot n then words.Append logicalMark |> ignore
+            if logicalNot booleans n then words.Append logicalMark |> ignore
             match n with
             | :? WithBlockSyntax
             | :? ConditionalAccessExpressionSyntax -> targets <- targetsLeft
