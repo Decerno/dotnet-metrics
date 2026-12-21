@@ -1,0 +1,271 @@
+/// Spellings that mean the same, rewritten as a term is built so that both
+/// make one term: b > a as a < b, !(a == b) as a != b, every null test as
+/// x == null or x != null, x = x + e as x += e, if (!c) A else B as
+/// if (c) B else A, and the operands of && and || in an order of their own.
+/// One pass, bottom up, each node rewritten at most once. Only terms change:
+/// token streams keep the source's order, and each node keeps its own span.
+module DotnetMetrics.Canonical
+
+open System.Collections.Concurrent
+open System.Collections.Generic
+
+/// What the node in a shape's slot stands for.
+type Role =
+    | Operand = 0
+    | Condition = 1
+    | Then = 2
+    | Else = 3
+
+/// A node of a label with these children, or any node in a slot.
+type Shape =
+    | Node of label: int * kids: Shape list
+    | Slot of Role
+
+/// A null test as a comparison, x first, and its other spellings, each with
+/// its Operand the x and its last fixed leaf what becomes the null.
+type NullTest = { Comparison: int; Spellings: Shape list }
+
+/// An assignment, and each operator with its compound assignment, as + with +=.
+type Compound = { Assign: int; Operators: (int * int) list }
+
+/// How a language spells what the rewrites read and write, as term labels.
+type Spelling =
+    { /// Each comparison and what it is with its operands swapped, as > and <.
+      Flipped: (int * int) list
+      /// Comparisons that negate each other, as == and !=.
+      Negations: (int * int) list
+      /// How a negation is written, its Operand what it negates.
+      Not: Shape list
+      Null: int
+      IsNull: NullTest
+      IsNotNull: NullTest
+      /// Operators whose operands may come in either order: && and ||.
+      Commuting: int list
+      /// None where the language has no compound assignment.
+      Compound: Compound option
+      /// An if with an else, by Condition, Then and Else.
+      Ifs: Shape list }
+
+type private Rule =
+    | Flip of int
+    | Negate of Shape * Dictionary<int, int>
+    | NullLast
+    | NullSpelling of Shape * comparison: int
+    | Commute
+    | Compound of Dictionary<int, int>
+    | SwapBranches of Shape * nots: Shape list
+
+/// A language's rewrites, by the label of the node each applies at.
+type Rewrites = private { Rules: Dictionary<int, Rule list>; Null: int }
+
+let private rootLabel shape =
+    match shape with
+    | Node (label, _) -> label
+    | Slot _ -> invalidArg (nameof shape) "a rule's shape starts at a node"
+
+let rewrites (s: Spelling) =
+    let rules = Dictionary<int, Rule list> ()
+    let add label rule =
+        rules[label] <- (match rules.TryGetValue label with | true, rs -> rs @ [ rule ] | _ -> [ rule ])
+    let negations = Dictionary<int, int> ()
+    for a, b in s.Negations do
+        negations[a] <- b
+        negations[b] <- a
+    for from, into in s.Flipped do add from (Flip into)
+    for shape in s.Not do add (rootLabel shape) (Negate (shape, negations))
+    for test in [ s.IsNull; s.IsNotNull ] do
+        add test.Comparison NullLast
+        for shape in test.Spellings do add (rootLabel shape) (NullSpelling (shape, test.Comparison))
+    for label in s.Commuting do add label Commute
+    for c in Option.toList s.Compound do add c.Assign (Compound (Dictionary (dict c.Operators)))
+    for shape in s.Ifs do add (rootLabel shape) (SwapBranches (shape, s.Not))
+    { Rules = rules; Null = s.Null }
+
+let private labelHashes = ConcurrentDictionary<int, int64> ()
+
+/// A label's hash by its text: ids depend on the order files were read in.
+let private labelHash label =
+    match labelHashes.TryGetValue label with
+    | true, h -> h
+    | _ -> labelHashes.GetOrAdd (label, Fnv.text Fnv.offset (Terms.labelText label))
+
+/// What stands in a subtree's hash for any local, so that renamed copies order alike.
+let private anyLocal = 1L
+
+let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
+
+/// The term with its spellings rewritten.
+let apply (r: Rewrites) (t: Term) =
+    let n = t.Labels.Length
+    if r.Rules.Count = 0 || not (t.Labels |> Array.exists r.Rules.ContainsKey) then t
+    else
+    let ends = Terms.ends t
+    let labels = Array.copy t.Labels
+    let flags = Array.copy t.Flags
+    let rewritten = Dictionary<int, int array> ()
+    let hashes = Array.zeroCreate<int64> n
+    let binds = Array.zeroCreate<bool> n
+    let kidsOf i =
+        match rewritten.TryGetValue i with
+        | true, ks -> ks
+        | _ ->
+            let ks = Array.zeroCreate t.Children[i]
+            let mutable k = i + 1
+            for j in 0 .. ks.Length - 1 do
+                ks[j] <- k
+                k <- ends[k]
+            ks
+    let rehash i =
+        let ks = kidsOf i
+        let mutable h = if has TermFlags.Local flags[i] then anyLocal else labelHash labels[i]
+        h <- Fnv.step h (int64 ks.Length)
+        for k in ks do h <- Fnv.step h hashes[k]
+        hashes[i] <- h
+    /// The nodes in each slot, and the shape's own nodes in preorder, if node i has the shape.
+    let matches shape i =
+        let slots = Dictionary<Role, int> ()
+        let own = List<int> ()
+        let rec go shape i =
+            match shape with
+            | Slot s ->
+                slots[s] <- i
+                true
+            | Node (label, kids) ->
+                own.Add i
+                let ks = kidsOf i
+                labels[i] = label && ks.Length = kids.Length && List.forall2 go kids (List.ofArray ks)
+        if go shape i then Some (slots, own) else None
+    /// The labels of the locals a subtree binds, and of those it uses.
+    let localsIn i =
+        let bound, used = HashSet<int> (), HashSet<int> ()
+        for j in i .. ends[i] - 1 do
+            if has TermFlags.Binder t.Flags[j] then bound.Add t.Labels[j] |> ignore
+            elif has TermFlags.Local t.Flags[j] then used.Add t.Labels[j] |> ignore
+        bound, used
+    /// Would putting b before a move a use of a local before what binds it?
+    let crosses a b =
+        (binds[a] || binds[b])
+        && (let boundA, usedA = localsIn a
+            let boundB, usedB = localsIn b
+            boundA.Overlaps usedB || boundB.Overlaps usedA)
+    let same a b =
+        let todo = Stack<struct (int * int)> ()
+        todo.Push (struct (a, b))
+        let mutable alike = true
+        while alike && todo.Count > 0 do
+            let struct (x, y) = todo.Pop ()
+            let kx, ky = kidsOf x, kidsOf y
+            alike <- hashes[x] = hashes[y] && labels[x] = labels[y] && kx.Length = ky.Length
+            if alike then Array.iter2 (fun x y -> todo.Push (struct (x, y))) kx ky
+        alike
+    let binary i =
+        match kidsOf i with
+        | [| a; b |] -> ValueSome (struct (a, b))
+        | _ -> ValueNone
+    let isNull i = labels[i] = r.Null && t.Children[i] = 0 && not (rewritten.ContainsKey i)
+    let negated (nots: Shape list) i =
+        nots |> List.tryPick (fun shape -> matches shape i |> Option.map (fun (slots, _) -> slots[Role.Operand]))
+    let tryRule i rule =
+        match rule with
+        | Flip into ->
+            match binary i with
+            | ValueSome (struct (a, b)) when not (crosses a b) ->
+                labels[i] <- into
+                rewritten[i] <- [| b; a |]
+                true
+            | _ -> false
+        | Negate (shape, negations) ->
+            match matches shape i with
+            | Some (slots, _) ->
+                let o = slots[Role.Operand]
+                match negations.TryGetValue labels[o] with
+                | true, opposite when (kidsOf o).Length = 2 ->
+                    labels[i] <- opposite
+                    rewritten[i] <- kidsOf o
+                    true
+                | _ -> false
+            | None -> false
+        | NullLast ->
+            match binary i with
+            | ValueSome (struct (a, b)) when isNull a && not (isNull b) ->
+                rewritten[i] <- [| b; a |]
+                true
+            | _ -> false
+        | NullSpelling (shape, comparison) ->
+            match matches shape i with
+            | Some (slots, own) ->
+                let x = slots[Role.Operand]
+                let nul = own |> Seq.filter (fun j -> t.Children[j] = 0) |> Seq.last
+                labels[nul] <- r.Null
+                flags[nul] <- if has TermFlags.Hole flags[x] then TermFlags.Hole ||| TermFlags.Root else TermFlags.None
+                rehash nul
+                labels[i] <- comparison
+                rewritten[i] <- [| x; nul |]
+                true
+            | None -> false
+        | Commute ->
+            match binary i with
+            | ValueSome (struct (a, b)) when hashes[b] < hashes[a] && not (crosses a b) ->
+                rewritten[i] <- [| b; a |]
+                true
+            | _ -> false
+        | Compound compounds ->
+            match binary i with
+            | ValueSome (struct (target, value)) ->
+                match compounds.TryGetValue labels[value], binary value with
+                | (true, compound), ValueSome (struct (again, e)) when same target again ->
+                    labels[i] <- compound
+                    rewritten[i] <- [| target; e |]
+                    true
+                | _ -> false
+            | ValueNone -> false
+        | SwapBranches (shape, nots) ->
+            match matches shape i with
+            | Some (slots, own) ->
+                let a, b = slots[Role.Then], slots[Role.Else]
+                match negated nots slots[Role.Condition] with
+                | Some c when not (crosses a b) ->
+                    let into = Dictionary<int, int> ()
+                    into[slots[Role.Condition]] <- c
+                    into[a] <- b
+                    into[b] <- a
+                    let skeleton = own.ToArray ()
+                    let kids = skeleton |> Array.map (fun j -> kidsOf j |> Array.map (fun k -> match into.TryGetValue k with | true, x -> x | _ -> k))
+                    Array.iter2 (fun j ks -> rewritten[j] <- ks) skeleton kids
+                    for j in Array.rev skeleton do rehash j
+                    true
+                | _ -> false
+            | None -> false
+    let mutable changed = false
+    for i in n - 1 .. -1 .. 0 do
+        let mutable b = has TermFlags.Binder t.Flags[i]
+        let mutable k = i + 1
+        for _ in 1 .. t.Children[i] do
+            b <- b || binds[k]
+            k <- ends[k]
+        binds[i] <- b
+        rehash i
+        match r.Rules.TryGetValue labels[i] with
+        | true, rules when rules |> List.exists (tryRule i) ->
+            changed <- true
+            rehash i
+        | _ -> ()
+    if not changed then t
+    else
+    let order = List<int> (n)
+    let counts = List<int> (n)
+    let todo = Stack<int> ()
+    todo.Push 0
+    while todo.Count > 0 do
+        let i = todo.Pop ()
+        let ks = kidsOf i
+        order.Add i
+        counts.Add ks.Length
+        for j in ks.Length - 1 .. -1 .. 0 do todo.Push ks[j]
+    let pick (xs: 'x array) = order |> Seq.map (fun i -> xs[i]) |> Array.ofSeq
+    { t with
+        Labels = pick labels
+        Children = counts.ToArray ()
+        Flags = pick flags
+        Starts = pick t.Starts
+        Lengths = pick t.Lengths }

@@ -836,3 +836,101 @@ let tests =
             Check.stringContains (Report.renderSharedRuns off 25) "Not looked for (`--no-abstractions`)." ""
         }
     ]
+
+/// The one pattern methods make that say the same in different spellings,
+/// the first spelling shown, and how many use it.
+let private shared files =
+    let a = one (search Map.empty files)
+    a.Pattern, a.Uses
+
+/// Each spelling as the body of a C# method of its own.
+let private spellings parameters bodies = inCs (bodies |> List.mapi (fun i body -> $"M{i}", parameters, body))
+
+/// A definition's term as its labels and child counts.
+let private termOf path source =
+    let term = (Core.analyzeSource path source).Functions.Head.Term.Value
+    Array.zip (term.Labels |> Array.map Terms.labelText) term.Children
+
+let private csTerm body = termOf "A.cs" $"class A {{ void M(Order o, int a, int b) {{ {body} }} }}"
+
+[<Tests>]
+let canonical =
+    testList "equivalent spellings" [
+        test "C#: a flipped comparison is the one it flips" {
+            for canonical, flipped, pattern in [ "o.Total < limit", "limit > o.Total", "?a.Total < ?b"; "o.Total <= limit", "limit >= o.Total", "?a.Total <= ?b" ] do
+                let body condition = $"if ({condition}) Audit.Flag(o, Level.High, Clock.Now);"
+                Check.equal (shared (spellings "Order o, int limit" [ body canonical; body flipped ])) ($"if ({pattern}) Audit.Flag(?a, Level.High, Clock.Now);", 2) canonical
+        }
+        test "C#: a negated == is a !=, and a negated != an ==" {
+            let body condition = $"if ({condition}) Audit.Flag(o, Level.High, Clock.Now);"
+            Check.equal (shared (spellings "Order o, int code" [ body "o.Code != code"; body "!(o.Code == code)" ])) ("if (?a.Code != ?b) Audit.Flag(?a, Level.High, Clock.Now);", 2) "!="
+            Check.equal (shared (spellings "Order o, int code" [ body "o.Code == code"; body "!(o.Code != code)" ])) ("if (?a.Code == ?b) Audit.Flag(?a, Level.High, Clock.Now);", 2) "=="
+        }
+        test "C#: every null test is x == null, and every not-null test x != null" {
+            let body condition = $"if ({condition}) Audit.Flag(o, Level.High, Clock.Now);"
+            Check.equal (shared (spellings "Order o" [ for c in [ "o.Owner == null"; "o.Owner is null"; "null == o.Owner" ] -> body c ])) ("if (?a.Owner == null) Audit.Flag(?a, Level.High, Clock.Now);", 3) "null"
+            let notNull = [ "o.Owner != null"; "o.Owner is not null"; "null != o.Owner"; "!(o.Owner is null)"; "!(o.Owner == null)" ]
+            Check.equal (shared (spellings "Order o" [ for c in notNull -> body c ])) ("if (?a.Owner != null) Audit.Flag(?a, Level.High, Clock.Now);", 5) "not null"
+        }
+        test "C#: x = x op e is x op= e" {
+            for op in [ "+"; "-"; "*"; "/"; "%"; "&"; "|"; "^"; "<<"; ">>"; ">>>"; "??" ] do
+                let bodies = [ $"o.Total {op}= Fee(o.Lines, Region.Default, Clock.Now);"; $"o.Total = o.Total {op} Fee(o.Lines, Region.Default, Clock.Now);" ]
+                Check.equal (shared (spellings "Order o" bodies)) ($"?a.Total {op}= Fee(?a.Lines, Region.Default, Clock.Now);", 2) op
+            Check.isFalse (csTerm "a = b + a;" = csTerm "a += b;") "+ isn't taken to commute"
+            Check.isFalse (csTerm "a = b - 1;" = csTerm "a -= 1;") "only the target itself"
+        }
+        test "C#: if (!c) A else B is if (c) B else A" {
+            let bodies = [ "if (o.Paid) Ship(o, Carrier.Default); else Hold(o, Reason.Unpaid);"; "if (!o.Paid) Hold(o, Reason.Unpaid); else Ship(o, Carrier.Default);" ]
+            Check.equal (shared (spellings "Order o" bodies)) ("if (?a.Paid) Ship(?a, Carrier.Default); else Hold(?a, Reason.Unpaid);", 2) ""
+            Check.isFalse (csTerm "if (!o.Paid) Hold(o);" = csTerm "if (o.Paid) Hold(o);") "not without an else"
+        }
+        test "C#: && and || take their operands in one order" {
+            for op in [ "&&"; "||" ] do
+                let bodies = [ $"if (o.Paid {op} o.Lines.Any()) Ship(o, Carrier.Default, Clock.Now);"; $"if (o.Lines.Any() {op} o.Paid) Ship(o, Carrier.Default, Clock.Now);" ]
+                Check.equal (csTerm bodies[0]) (csTerm bodies[1]) op
+                Check.equal (snd (shared (spellings "Order o" bodies))) 2 op
+        }
+        test "C#: && and || keep their order where one operand uses what the other declares" {
+            for op in [ "&&"; "||" ] do
+                for declares in [ "o.Owner is Person p"; "!(o.Owner is Person p)" ] do
+                    Check.isFalse (csTerm $"Ship({declares} {op} p.Active);" = csTerm $"Ship(p.Active {op} {declares});") $"{declares} {op} p.Active"
+        }
+        test "C#: + keeps its operands' order, and < is not <=" {
+            Check.isFalse (csTerm "Log(a + b);" = csTerm "Log(b + a);") "+"
+            Check.isFalse (csTerm "Log(a * b);" = csTerm "Log(b * a);") "*"
+            Check.isFalse (csTerm "Log(a < b);" = csTerm "Log(a <= b);") "< and <="
+            Check.isFalse (csTerm "Log(a < b);" = csTerm "Log(a > b);") "< and >"
+            Check.equal (csTerm "Log(a < b);") (csTerm "Log(b > a);") "a flip"
+        }
+        test "VB: flipped comparisons, Not, Nothing tests, compound assignment and If Not are spelled one way" {
+            let vb condition = [ $"If {condition} Then Audit.Flag(o, Level.High, Clock.Now)" ]
+            let sharedVb parameters bodies = shared (inVb (bodies |> List.mapi (fun i body -> $"M{i}", parameters, body)))
+            Check.equal (sharedVb "o As Order, limit As Integer" [ vb "o.Total < limit"; vb "limit > o.Total" ]) ("If ?a.Total < ?b Then Audit.Flag(?a, Level.High, Clock.Now)", 2) "flip"
+            Check.equal (sharedVb "o As Order, code As Integer" [ vb "o.Code <> code"; vb "Not (o.Code = code)" ]) ("If ?a.Code <> ?b Then Audit.Flag(?a, Level.High, Clock.Now)", 2) "Not ="
+            Check.equal (sharedVb "o As Order" [ vb "o.Owner Is Nothing"; vb "Nothing Is o.Owner" ]) ("If ?a.Owner Is Nothing Then Audit.Flag(?a, Level.High, Clock.Now)", 2) "Is Nothing"
+            Check.equal (sharedVb "o As Order" [ vb "o.Owner IsNot Nothing"; vb "Not o.Owner Is Nothing"; vb "Nothing IsNot o.Owner" ]) ("If ?a.Owner IsNot Nothing Then Audit.Flag(?a, Level.High, Clock.Now)", 3) "IsNot Nothing"
+            Check.equal (sharedVb "o As Order" [ [ "o.Total += Fee(o.Lines, Region.Default, Clock.Now)" ]; [ "o.Total = o.Total + Fee(o.Lines, Region.Default, Clock.Now)" ] ]) ("?a.Total += Fee(?a.Lines, Region.Default, Clock.Now)", 2) "+="
+            let ifElse condition a b = [ $"If {condition} Then"; $"    {a}"; "Else"; $"    {b}"; "End If" ]
+            let ship, hold = "Ship(o, Carrier.Default, Clock.Now)", "Hold(o, Reason.Unpaid, Clock.Now)"
+            let found, uses = sharedVb "o As Order" [ ifElse "o.Paid" ship hold; ifElse "Not o.Paid" hold ship ]
+            Check.equal uses 2 found
+            Check.stringStarts found "If ?a.Paid Then" "If Not"
+            let found, uses = sharedVb "o As Order" [ vb $"o.Paid AndAlso o.Lines.Any()"; vb "o.Lines.Any() AndAlso o.Paid" ]
+            Check.equal uses 2 found
+        }
+        test "F#: flipped comparisons, not, null tests and if not are spelled one way" {
+            let fs = termOf "A.fs"
+            let body text = $"module A\nlet f (o: Order) a b =\n    {text}\n"
+            Check.equal (fs (body "if a < b then 1 else 2")) (fs (body "if b > a then 1 else 2")) ">"
+            Check.equal (fs (body "if a <= b then 1 else 2")) (fs (body "if b >= a then 1 else 2")) ">="
+            Check.equal (fs (body "a <> b")) (fs (body "not (a = b)")) "not ="
+            Check.equal (fs (body "a = b")) (fs (body "a <> b |> not")) "not <>"
+            Check.equal (fs (body "o.Owner = null")) (fs (body "isNull o.Owner")) "isNull"
+            Check.equal (fs (body "o.Owner = null")) (fs (body "null = o.Owner")) "null first"
+            Check.equal (fs (body "o.Owner <> null")) (fs (body "not (isNull o.Owner)")) "not isNull"
+            Check.equal (fs (body "if a then o.Ship () else o.Hold ()")) (fs (body "if not a then o.Hold () else o.Ship ()")) "if not"
+            Check.equal (fs (body "o.Paid && o.Lines.IsEmpty")) (fs (body "o.Lines.IsEmpty && o.Paid")) "&&"
+            Check.isFalse (fs (body "a + b") = fs (body "b + a")) "+"
+            Check.isFalse (fs (body "a < b") = fs (body "a <= b")) "<="
+        }
+    ]

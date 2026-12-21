@@ -1107,6 +1107,25 @@ let private movableLet (e: SynExpr) =
 
 let private identifiers = Text.RegularExpressions.Regex (@"[\w']+", Text.RegularExpressions.RegexOptions.Compiled)
 
+let private rewrites =
+    let infix op = Terms.label (Terms.madeUp Terms.MadeUp.Infix (PrettyNaming.CompileOpName op))
+    let applied name = Canonical.Node (Terms.label (nameof SynExpr.App), [ Canonical.Node (Terms.label (Terms.labelOf (nameof SynExpr.Ident) name), []); Canonical.Slot Canonical.Role.Operand ])
+    let isNull = { Canonical.Comparison = infix "="; Canonical.Spellings = [ applied (nameof isNull) ] }
+    Canonical.rewrites
+        { Flipped = [ infix ">", infix "<"; infix ">=", infix "<=" ]
+          Negations = [ infix "=", infix "<>" ]
+          Not = [ applied (nameof not) ]
+          Null = Terms.label (nameof SynExpr.Null)
+          IsNull = isNull
+          IsNotNull = { isNull with Comparison = infix "<>"; Spellings = [] }
+          Commuting = [ infix "&&"; infix "||" ]
+          Compound = None
+          Ifs =
+            [ Canonical.Node (
+                  Terms.label (nameof SynExpr.IfThenElse),
+                  [ Canonical.Slot Canonical.Role.Condition; Canonical.Slot Canonical.Role.Then; Canonical.Slot Canonical.Role.Else ]
+              ) ] }
+
 /// A definition's body as a term: parentheses and pipes seen through, locals
 /// as locals, a lambda as written rather than as the compiler desugars it.
 let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (body: SynExpr) =
@@ -1293,7 +1312,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
         let top = b.Add (0, 0)
         build true body |> ignore
         b.Finish (top, Terms.label Terms.bodyText, 1, TermFlags.None)
-        let t = b.Term
+        let t = Canonical.apply rewrites b.Term
         // code holding a helper would show it, though it was never compared
         let helper = Terms.label (string Terms.MadeUp.Helper)
         let before = Array.zeroCreate (t.Labels.Length + 1)
