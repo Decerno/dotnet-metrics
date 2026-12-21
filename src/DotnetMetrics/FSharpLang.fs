@@ -1422,7 +1422,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
 /// named arguments that build a type, new Fish(Size = s.Size) or Fish(...)
 /// where the file declares Fish, in it: elsewhere F# writes named arguments
 /// and comparisons alike. Only fields are reached by a bare name; selves are
-/// the identifiers that name the current instance.
+/// the identifiers that name the current instance. F# has no jumps.
 let private copyBlocks (uses: NameUses) (fields: Set<string>) (locals: Set<string>) (selves: Set<string>) (e: SynExpr) =
     let constructs (i: Ident) =
         match uses.TryGetValue (struct (i.idRange.StartLine, i.idRange.StartColumn + 1)) with
@@ -1474,16 +1474,53 @@ let private copyBlocks (uses: NameUses) (fields: Set<string>) (locals: Set<strin
         | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident t; argExpr = args) when constructs t -> arguments (created t.idText e.Range) args
         | SynExpr.New (targetType = t; expr = args) -> arguments (created (typeName t) e.Range) args
         | _ -> []
+    let receiverOf (i: Ident) = if selves.Contains i.idText then Self else Named i.idText
+    let rec objectOf e =
+        match e with
+        | SynExpr.Ident i -> [ receiverOf i ]
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: _)) -> [ receiverOf first ]
+        | SynExpr.DotGet (expr = inner)
+        | SynExpr.DotIndexedGet (objectExpr = inner)
+        | SynExpr.Paren (expr = inner) -> objectOf inner
+        | _ -> []
+    /// What e may change itself: by <-, or as a method called on a receiver.
+    let ownWrites e =
+        match e with
+        | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = [ name ])) when not (locals.Contains name.idText) -> [ Self; Named name.idText ]
+        | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = first :: _)) -> [ receiverOf first ]
+        | SynExpr.DotSet (targetExpr = target)
+        | SynExpr.Set (targetExpr = target)
+        | SynExpr.DotIndexedSet (objectExpr = target) -> objectOf target
+        | SynExpr.App (isInfix = false; funcExpr = SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: _ :: _)))
+        | SynExpr.App (isInfix = false; funcExpr = SynExpr.DotGet (expr = SynExpr.Ident first)) -> [ receiverOf first ]
+        | _ -> []
     let blocks = ResizeArray<CopyStatement array> ()
+    // what a statement may change, read only for the blocks worth reading
+    let writesOf s =
+        let writes = ResizeArray<Receiver> ()
+        let rec walk e =
+            LargeStack.guard ()
+            match e with
+            | SynExpr.Lambda _ -> ()
+            | _ ->
+                writes.AddRange (ownWrites e)
+                for c in children e do walk c
+        walk s
+        List.ofSeq (Seq.distinct writes)
     let rec block (statements: SynExpr list) =
-        let read = [| for s in statements -> { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Copies = statement s } |]
-        if PropertyRuns.worthReading read then blocks.Add read
-    and statement s =
+        let copies = statements |> List.map copiesOf
+        if copies |> List.sumBy List.length >= 2 then
+            blocks.Add
+                [| for s, c in List.zip statements copies ->
+                       { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Copies = c; Writes = writesOf s; Jumps = false } |]
+    /// A statement's own copies; a nested sequence or lambda is a block of its own.
+    and copiesOf s =
         let found = ResizeArray<MemberCopy> ()
         let rec walk e =
             LargeStack.guard ()
             match e with
             | SynExpr.Sequential _ -> block (sequence e)
+            | SynExpr.Lambda _ -> for c in children e do block (sequence c)
             | _ ->
                 found.AddRange (ownCopies e)
                 for c in children e do walk c

@@ -5,9 +5,6 @@ module DotnetMetrics.PropertyRuns
 
 open System
 
-/// The blocks worth reading: those with at least two copies.
-let worthReading (block: CopyStatement array) = (block |> Array.sumBy _.Copies.Length) >= 2
-
 /// The fewest members a run copies.
 let minMembers = 2
 
@@ -17,33 +14,62 @@ let private sameReceiver (comparer: StringComparer) a b =
     | Named x, Named y -> comparer.Equals (x, y)
     | _ -> a = b
 
-/// The runs in one block. A statement that copies nothing, copies between
-/// other receivers or copies a member the run already has ends the run. The
-/// copies of one statement, as an initializer's, follow one another.
-let private inBlock minMembers (comparer: StringComparer) (block: CopyStatement array) =
+/// The most statements between two members of a run.
+let maxGap = 1
+
+/// A run still taking members.
+type private Open =
+    { Source: Receiver
+      Target: Receiver
+      Members: ResizeArray<string>
+      FromLine: int
+      mutable ToLine: int
+      /// The statement its last member is copied in.
+      mutable At: int
+      mutable Gaps: int }
+
+/// The runs in one block, one for each pair of receivers at a time, so
+/// interleaved pairs do not end each other. A run ends at a member it has
+/// already, and before a statement that jumps, that may change either
+/// receiver, or that would leave more than maxGap statements since its
+/// last member. Linear in the statements, times the runs open at once.
+let private inBlock minMembers maxGap (comparer: StringComparer) (block: CopyStatement array) =
+    let same = sameReceiver comparer
     let runs = ResizeArray<PropertyRun> ()
-    let members = ResizeArray<string> ()
-    let mutable source, target, first, last = Self, Self, 0, 0
-    let close () =
-        if members.Count >= minMembers then
-            runs.Add { Source = source; Target = target; Members = List.ofSeq members; FromLine = first; ToLine = last }
-        members.Clear ()
-    for s in block do
-        if s.Copies.IsEmpty then close ()
+    let live = ResizeArray<Open> ()
+    let close (r: Open) =
+        live.Remove r |> ignore
+        if r.Members.Count >= minMembers then
+            runs.Add { Source = r.Source; Target = r.Target; Members = List.ofSeq r.Members; Gaps = r.Gaps; FromLine = r.FromLine; ToLine = r.ToLine }
+    let start (c: MemberCopy) at (s: CopyStatement) =
+        let r = { Source = c.Source; Target = c.Target; Members = ResizeArray [ c.Member ]; FromLine = s.Line; ToLine = s.EndLine; At = at; Gaps = 0 }
+        live.Add r
+        r
+    block |> Array.iteri (fun at s ->
+        let fed = ResizeArray<Open> ()
         for c in s.Copies do
-            if not (sameReceiver comparer c.Source source && sameReceiver comparer c.Target target) || members.Exists (fun m -> comparer.Equals (m, c.Member)) then
-                close ()
-            if members.Count = 0 then
-                source <- c.Source
-                target <- c.Target
-                first <- s.Line
-            members.Add c.Member
-            last <- s.EndLine
-    close ()
+            let r =
+                match live |> Seq.tryFind (fun r -> same r.Source c.Source && same r.Target c.Target) with
+                | Some r when r.Members.Exists (fun m -> comparer.Equals (m, c.Member)) ->
+                    close r
+                    start c at s
+                | Some r ->
+                    r.Gaps <- r.Gaps + max 0 (at - r.At - 1)
+                    r.Members.Add c.Member
+                    r.ToLine <- s.EndLine
+                    r.At <- at
+                    r
+                | None -> start c at s
+            fed.Add r
+        for r in List.ofSeq live do
+            if not (fed.Contains r)
+               && (s.Jumps || at - r.At > maxGap || s.Writes |> List.exists (fun w -> same w r.Source || same w r.Target)) then
+                close r)
+    for r in List.ofSeq live do close r
     List.ofSeq runs
 
 /// The runs of at least minMembers members in a definition's blocks, in
 /// order. VB names ignore case.
-let find minMembers ignoreCase (blocks: CopyStatement array list) =
+let find minMembers maxGap ignoreCase (blocks: CopyStatement array list) =
     let comparer = if ignoreCase then StringComparer.OrdinalIgnoreCase else StringComparer.Ordinal
-    blocks |> List.collect (inBlock minMembers comparer)
+    blocks |> List.collect (inBlock minMembers maxGap comparer)

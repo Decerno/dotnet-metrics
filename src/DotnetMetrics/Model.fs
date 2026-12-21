@@ -188,14 +188,17 @@ type Receiver =
 type MemberCopy = { Source: Receiver; Target: Receiver; Member: string }
 
 /// A statement of a block as property copy runs read it: the members it
-/// copies, none for any other statement.
-type CopyStatement = { Line: int; EndLine: int; Copies: MemberCopy list }
+/// copies, the receivers whose members it may change, by assignment or a
+/// call, and whether it jumps.
+type CopyStatement = { Line: int; EndLine: int; Copies: MemberCopy list; Writes: Receiver list; Jumps: bool }
 
-/// Consecutive copies of distinct members from one receiver to another.
+/// Copies of distinct members from one receiver to another in one block,
+/// with Gaps other statements between them.
 type PropertyRun =
     { Source: Receiver
       Target: Receiver
       Members: string list
+      Gaps: int
       FromLine: int
       ToLine: int }
 

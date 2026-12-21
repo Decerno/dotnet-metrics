@@ -347,7 +347,9 @@ let renderParameterizedBodies (r: AnalysisResult) top =
 
 let propertyIntro (limits: Limits) =
     let minMembers = Thresholds.get limits "property-runs" "min-members"
-    $"Consecutive statements that copy at least {fmt minMembers} distinct members to the same-named members of another receiver, one run a row. Most members first."
+    let gapText = plural (int (Thresholds.get limits "property-runs" "max-gap")) "other statement"
+    $"Statements of one block that copy at least {fmt minMembers} distinct members to the same-named members of another receiver, one run a row, "
+    + $"with at most {gapText} between two members and none that jumps or may change either receiver. Gaps counts those statements. Most members, then fewest gaps, first."
 
 /// A receiver as the place's language writes the current instance.
 let receiverText (p: Place) (r: Receiver) =
@@ -365,10 +367,10 @@ let renderPropertyRuns (r: AnalysisResult) top =
     "## Property copy runs\n\n" + propertyIntro r.Thresholds + "\n\n"
     + (if r.PropertyRuns.IsEmpty then "_none_\n"
        else
-           "| Copies | Source | Target | Members | Where |\n|---|---|---|---|---|\n"
+           "| Copies | Gaps | Source | Target | Members | Where |\n|---|---|---|---|---|---|\n"
            + (r.PropertyRuns |> List.truncate top |> List.map (fun (p, run) ->
                 let members = String.concat ", " run.Members
-                $"| {run.Members.Length} | {cell (receiverText p run.Source)} | {cell (receiverText p run.Target)} | {cell members} | {cell (location p run)} |\n") |> lines)
+                $"| {run.Members.Length} | {run.Gaps} | {cell (receiverText p run.Source)} | {cell (receiverText p run.Target)} | {cell members} | {cell (location p run)} |\n") |> lines)
            + if r.PropertyRuns.Length > top then $"\n{r.PropertyRuns.Length - top} more in the JSON output.\n" else "")
     + "\n"
 

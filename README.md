@@ -435,27 +435,39 @@ to one call, its arguments names, member reads or literals, as
 `_bed.Plant(s)` or F#'s `Some x`, needs the default 20 tokens even when the
 key is set lower.
 
-The **Property copy runs** section lists each run of at least
-`property-runs.min-members` (default 2, at least 2) consecutive statements that copy members to the same-named members of
-another receiver, such as `target.X = source.X;` then
-`target.Y = source.Y;`: what a mapping method or copy constructor could do
-in one call. Copies also come from object initializers,
-`new T { X = s.X, Y = s.Y }` and VB's `New T With {.X = s.X}`, VB `With t`
-blocks, F# record expressions `{ X = s.X; Y = s.Y }`, and named arguments
-building a type, `new Fish(Size = s.Size)` or `Fish(Size = s.Size)` where
-the file declares `Fish`: elsewhere F# writes named arguments and comparisons
-alike. A source may be read through `?.` (C# and VB; F# has none), and with
-a literal default after `??` or in VB's `If(s?.X, 0)`. Two objects built
-apart are two targets. The receivers and direction must stay the same. A member read
-under another name, a transformed value, another statement or a member
-copied twice ends the run; comments and blank lines do not. Each row gives
-the receivers, the members in order and the lines the run spans, whatever
-the rest of the method holds. The current instance is one receiver however
-it is reached, shown as `this` or `Me`: C# and VB take an unqualified name
-that is not a local for one of its members, inherited ones included, and F#
-its declared fields and any self identifier. The check follows the same test and
-generated-file selection as repeated bodies and supplies no seeds to the
-shared statement search.
+The **Property copy runs** section lists each run of statements in one
+block that copy at least `property-runs.min-members` (default 2, at least 2)
+members to the same-named members of another receiver, such as
+`target.X = source.X;` then `target.Y = source.Y;`: what a mapping method or
+copy constructor could do in one call. Copies also come from object
+initializers, `new T { X = s.X, Y = s.Y }` and VB's `New T With {.X = s.X}`,
+VB `With t` blocks, F# record expressions `{ X = s.X; Y = s.Y }`, and named
+arguments building a type, `new Fish(Size = s.Size)` or `Fish(Size = s.Size)`
+where the file declares `Fish`: elsewhere F# writes named arguments and
+comparisons alike. A source may be read through `?.` (C# and VB; F# has
+none), and with a literal default after `??` or in VB's `If(s?.X, 0)`. A
+member read under another name or a transformed value is no copy. Two
+objects built apart are two targets. The current instance is one receiver
+however it is reached, shown as `this` or `Me`: C# and VB take an
+unqualified name that is not a local for one of its members, inherited ones
+included, and F# its declared fields and any self identifier.
+
+A run may step over up to `property-runs.max-gap` (default 1) other
+statements between two members, such as a log line, and Gaps counts them; 0
+asks for copies in a row. Comments and blank lines are no statements. Each
+pair of receivers has a run of its own, so pairs copied in turn,
+`t.A = s.A; u.A = v.A; t.B = s.B; u.B = v.B;`, make two runs rather than
+none. A run ends at a member it has already, and before a statement that
+jumps (`return`, `break`, `throw`, …; F# has none), that assigns or
+increments either receiver or one of their members, or that calls a method
+on either: a call on the current instance, or a bare call in C# and VB, may
+change it. Reading either receiver, or calling anything else, does not. Each
+row gives the receivers, the members in order, the gaps and the lines the
+run spans, whatever the rest of the method holds; most members come first,
+then fewest gaps. Each block is read once, statement by statement, against
+the runs it has open. The check follows the same test and generated-file
+selection as repeated bodies and supplies no seeds to the shared statement
+search.
 
 JSON schema version 6 adds `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
@@ -463,7 +475,7 @@ JSON schema version 6 adds `parameterized_bodies`, counted in
 `instances`, each with its `definition` and the `calls`, `types` and
 `fields` in slot order. It adds `property_runs` too, counted
 in `summary.property_runs`, each with its `definition`, `line`,
-`end_line`, `source`, `target` and `members`.
+`end_line`, `gaps`, `source`, `target` and `members`.
 
 #### Lint rules
 

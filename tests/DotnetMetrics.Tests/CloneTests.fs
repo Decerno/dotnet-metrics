@@ -600,7 +600,8 @@ let wrapC (x: int) = ignore x
                         a.B = b.B;
                     }
                 }""" ]
-                Check.isEmpty r.PropertyRuns ""
+                Check.equal (r.PropertyRuns |> List.map (fun (_, run) -> run.Source, run.Target, run.Members, run.Gaps))
+                    [ Named "c", Named "b", [ "White"; "Gray" ], 1 ] "Work() changes neither, so it is a gap"
             }
             test "VB members match whatever their case" {
                 let r = analyze [ "A.vb", """Class A
@@ -611,15 +612,17 @@ let wrapC (x: int) = ignore x
 End Class""" ]
                 Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Blue"; "Red" ] ""
             }
-            test "F# member assignments in sequence" {
-                let r = analyze [ "A.fs", """module M
+            test "F# member assignments in sequence, past a call that changes neither" {
+                let source = """module M
 let flow (a: A) (b: A) =
     a.Red <- b.Red
     a.Blue <- b.Blue
     work ()
     a.Green <- b.Green
-""" ]
-                Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Red"; "Blue" ] ""
+"""
+                let r = analyze [ "A.fs", source ]
+                let run = snd (List.exactlyOne r.PropertyRuns)
+                Check.equal (run.Members, run.Gaps) ([ "Red"; "Blue"; "Green" ], 1) ""
             }
             test "the current instance is the same receiver however it is reached" {
                 let fs = """module M
@@ -641,7 +644,7 @@ End Class"""
                 for path, source in [ "A.fs", fs; "A.vb", vb ] do
                     let _, run = List.exactlyOne (analyze [ path, source ]).PropertyRuns
                     Check.equal (run.Source, run.Target, run.Members) (Named "s", Self, [ "Size"; "Tag" ]) path
-                Check.stringContains (Report.render (analyze [ "A.vb", vb ]) 10) "| 2 | s | Me | Size, Tag |" ""
+                Check.stringContains (Report.render (analyze [ "A.vb", vb ]) 10) "| 2 | 0 | s | Me | Size, Tag |" ""
             }
             test "initializers, With blocks, records and named constructor arguments copy too" {
                 let runs path source =
@@ -678,6 +681,93 @@ let four (s: Fish) = check (Size = s.Size, Tag = s.Tag)
                 Check.equal (runs "A.fs" fs)
                     [ "s", "new record", [ "Size"; "Tag" ]; "s", "new Fish", [ "Size"; "Tag" ]; "s", "new Fish", [ "Size"; "Tag" ] ]
                     "a function's arguments may be comparisons"
+            }
+            test "a run goes on past a statement that leaves both receivers alone" {
+                let summary path source =
+                    (analyze [ path, source ]).PropertyRuns |> List.map (fun (p, run) -> p.Name, Report.receiverText p run.Target, run.Members, run.Gaps)
+                let cs = """class A {
+                    void Interrupted(Seed t, Seed s) {
+                        t.Depth = s.Depth;
+                        Console.WriteLine("copying");
+                        t.Name = s.Name;
+                        t.Water = s.Water;
+                        if (s.Light > 0) Console.WriteLine("bright");
+                        t.Light = s.Light;
+                    }
+                    void Alternating(Seed t, Seed s) {
+                        t.Depth = s.Depth; Log(1); t.Name = s.Name; Log(2); t.Water = s.Water;
+                    }
+                    void Interleaved(Seed t, Seed s, Seed u, Seed v) {
+                        t.Depth = s.Depth; u.Depth = v.Depth;
+                        t.Name = s.Name; u.Name = v.Name;
+                    }
+                }"""
+                Check.equal (summary "A.cs" cs)
+                    [ "A.Interrupted", "t", [ "Depth"; "Name"; "Water"; "Light" ], 2
+                      "A.Alternating", "t", [ "Depth"; "Name"; "Water" ], 2
+                      "A.Interleaved", "t", [ "Depth"; "Name" ], 1
+                      "A.Interleaved", "u", [ "Depth"; "Name" ], 1 ] ""
+                let vb = """Class A
+    Sub Interrupted(t As Tool, s As Tool)
+        t.Weight = s.Weight
+        Console.WriteLine("x")
+        t.Label = s.Label
+        t.Edge = s.Edge
+    End Sub
+End Class"""
+                Check.equal (summary "A.vb" vb) [ "A.Interrupted", "t", [ "Weight"; "Label"; "Edge" ], 1 ] ""
+                let fs = """module M
+let interrupted (t: Fish) (s: Fish) =
+    t.Size <- s.Size
+    printfn "copying"
+    t.Tag <- s.Tag
+    t.Fins <- s.Fins
+"""
+                Check.equal (summary "A.fs" fs) [ "M.interrupted", "t", [ "Size"; "Tag"; "Fins" ], 1 ] ""
+            }
+            test "a run ends before a jump, a change to either receiver or a longer gap" {
+                let members source = (analyze [ "A.cs", source ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)
+                let body middle = $"class A {{ void F(Seed t, Seed s, bool b) {{ t.A = s.A; t.B = s.B; {middle} t.C = s.C; t.D = s.D; }} }}"
+                for middle in [ "if (b) return;"; "t.Z = 0;"; "s = null;"; "t.Reset();"; "s.Value++;"; "Log(1); Log(2);" ] do
+                    Check.equal (members (body middle)) [ [ "A"; "B" ]; [ "C"; "D" ] ] middle
+                Check.equal (members (body "Log(t.Z);")) [ [ "A"; "B"; "C"; "D" ] ] "reading is no change"
+                let vb = """Class A
+    Sub F(t As Tool, s As Tool, b As Boolean)
+        t.A = s.A
+        t.B = s.B
+        If b Then Return
+        t.C = s.C
+        t.D = s.D
+        t.Reset()
+        t.E = s.E
+        t.F = s.F
+    End Sub
+End Class"""
+                Check.equal ((analyze [ "A.vb", vb ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)) [ [ "A"; "B" ]; [ "C"; "D" ]; [ "E"; "F" ] ] ""
+                let fs = """module M
+let f (t: Fish) (s: Fish) =
+    t.A <- s.A
+    t.B <- s.B
+    t.Z <- 0
+    t.C <- s.C
+    t.D <- s.D
+"""
+                Check.equal ((analyze [ "A.fs", fs ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)) [ [ "A"; "B" ]; [ "C"; "D" ] ] "F# has no jumps"
+            }
+            test "max-gap sets how many statements a run spans between members" {
+                let files = [ "A.cs", "class A { void F(Seed t, Seed s) { t.A = s.A; Log(1); Log(2); t.B = s.B; Log(3); t.C = s.C; } }" ]
+                let at gap = (Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "property-runs" "max-gap" gap }).PropertyRuns |> List.map (fun (_, r) -> r.Members, r.Gaps)
+                Check.equal (at 0.0) [] "consecutive copies only"
+                Check.equal (at 1.0) [ [ "B"; "C" ], 1 ] ""
+                Check.equal (at 2.0) [ [ "A"; "B"; "C" ], 3 ] ""
+                for bad in [ -1.0; 1.5 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "property-runs" "max-gap" bad)) (string bad)
+            }
+            test "more members rank first, then fewer gaps" {
+                let r = analyze [ "A.cs", "class A { void G(Seed t, Seed s) { t.A = s.A; Log(1); t.B = s.B; } void F(Seed t, Seed s) { t.A = s.A; t.B = s.B; } void H(Seed t, Seed s) { t.A = s.A; t.B = s.B; t.C = s.C; } }" ]
+                Check.equal (r.PropertyRuns |> List.map (fun (p, _) -> p.Name)) [ "A.H"; "A.F"; "A.G" ] ""
+                use doc = JsonDocument.Parse (Json.render r)
+                Check.equal (doc.RootElement.GetProperty("property_runs").[2].GetProperty("gaps").GetInt32 ()) 1 ""
             }
             test "a run copies at least min-members members" {
                 let files = [ "A.cs", "class A { void Two(A a, A b) { a.R = b.R; a.S = b.S; } void Three(A a, A b) { a.R = b.R; a.S = b.S; a.T = b.T; } }" ]

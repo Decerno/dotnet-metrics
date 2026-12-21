@@ -224,9 +224,9 @@ let private propertySection (r: AnalysisResult) top =
         [ para (Report.propertyIntro r.Thresholds)
           (if r.PropertyRuns.IsEmpty then em "none"
            else
-               Many [ table sortable [ "Copies"; "Source"; "Target"; "Members"; "Where" ]
+               Many [ table sortable [ "Copies"; "Gaps"; "Source"; "Target"; "Members"; "Where" ]
                           [ for p, run in List.truncate top r.PropertyRuns ->
-                                [ intCell run.Members.Length; textCell (Report.receiverText p run.Source); textCell (Report.receiverText p run.Target)
+                                [ intCell run.Members.Length; intCell run.Gaps; textCell (Report.receiverText p run.Source); textCell (Report.receiverText p run.Target)
                                   textCell (String.concat ", " run.Members); textCell (location p run) ] ]
                       moreLine top r.PropertyRuns.Length ]) ]
 

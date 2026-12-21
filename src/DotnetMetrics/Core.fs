@@ -437,10 +437,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let candidates = copyCandidates opts.IncludeTests files
     let repeated, repeatedSeeds, parameterized = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let propertyRuns =
-        let minMembers = int (Thresholds.get limits "property-runs" "min-members")
+        let limit key = int (Thresholds.get limits "property-runs" key)
         [ for f, fn, place in candidates do
-              for run in PropertyRuns.find minMembers (Syntax.caseInsensitive f.Language) fn.CopyBlocks -> place, run ]
-        |> List.sortBy (fun (place, run) -> -run.Members.Length, Clones.byPlace place, run.FromLine)
+              for run in PropertyRuns.find (limit "min-members") (limit "max-gap") (Syntax.caseInsensitive f.Language) fn.CopyBlocks -> place, run ]
+        |> List.sortBy (fun (place, run) -> -run.Members.Length, run.Gaps, Clones.byPlace place, run.FromLine)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
     let found =
