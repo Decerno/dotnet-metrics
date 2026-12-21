@@ -192,18 +192,38 @@ let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
 
 let private slotted (t: BodyToken) = t.Role = BodyRole.Call || t.Role = BodyRole.TypeName
 
+/// The fewest tokens a parameterized body has. The method that replaces such
+/// copies takes the varying call or type as an argument, `Shared(s, x =>
+/// x.Plant(s))` or `Shared<Acorn>()`, about ten tokens: a body under twice
+/// that is about as long as the call replacing it.
+let parameterizedMinTokens = 20
+
+let private forwarding = set [ "."; "?."; "("; ")"; ","; "<"; ">"; ";" ]
+
+let private isLiteral (text: string) = text <> "" && (System.Char.IsDigit text[0] || text[0] = '"' || text[0] = '\'')
+
+/// One call that passes on what it is given: names, member reads and
+/// literals, around a single call and nothing else, as `_bed.Plant(s)` or
+/// F#'s `Some x`.
+let private forwards (ts: BodyToken array) =
+    (ts |> Array.filter (fun t -> t.Role = BodyRole.Call)).Length = 1
+    && ts |> Array.forall (fun t ->
+        t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || (isName t.Text && t.Text <> "new"))
+
 /// Bodies alike once calls and type names are numbered too, each in slots of
 /// its own. A group needs a call or type slot that varies, so that field-only
-/// matches stay with repeated bodies.
+/// matches stay with repeated bodies. A body that only forwards to one call
+/// needs parameterizedMinTokens even where minTokens is lower.
 let parameterizedGroups minTokens (bodies: Body seq) =
     let minimum = max 1 minTokens
+    let long (ts: BodyToken array) = ts.Length >= minimum && (ts.Length >= parameterizedMinTokens || not (forwards ts))
     bodies
     |> Seq.filter (fun b -> b.Tokens.Length >= minimum && Array.exists slotted b.Tokens)
     |> Seq.choose (fun b ->
         let ts = withoutSelves b.Tokens
-        let key, names = numbered parameterPrefixes ts
-        if ts.Length < minimum then None
+        if not (long ts) then None
         else
+            let key, names = numbered parameterPrefixes ts
             let instance = { Definition = b.Place; Calls = List.ofSeq names[int BodyRole.Call]; Types = List.ofSeq names[int BodyRole.TypeName] }
             Some ((b.Language, key, ts.Length), instance))
     |> Seq.groupBy fst

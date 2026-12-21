@@ -181,6 +181,7 @@ the like are tests wherever they are.
 | `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `repeated-bodies` | `{ "min-tokens": 0 }` |
+| `parameterized-bodies` | `{ "min-tokens": 20 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
 `duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
@@ -396,8 +397,18 @@ A group needs a call or type slot that varies; groups where only fields vary
 stay with repeated bodies. The Varies column lists the names each varying
 slot takes. Alike structure can hide different operations: read the calls
 before sharing code. The section follows the same test and generated-file
-selection and `repeated-bodies.min-tokens` as repeated bodies, and supplies
-no seeds to the shared statement search.
+selection as repeated bodies, and supplies no seeds to the shared statement
+search.
+
+`parameterized-bodies.min-tokens` (default 20) is the fewest body tokens a
+copy has. The method that would replace the copies takes the varying call or
+type as an argument, `Shared(s, x => x.Plant(s))` or `Shared<Acorn>()`,
+about ten tokens, so a shorter body is about as long as the call replacing
+it: at 0, every one-line forwarder in a type, `_bed.Plant(s)`,
+`_bed.Prune(s)`, `_hose.Spray(s)`, made one group. A body that only forwards
+to one call, its arguments names, member reads or literals, as
+`_bed.Plant(s)` or F#'s `Some x`, needs the default 20 tokens even when the
+key is set lower.
 
 The **Property copy runs** section lists each run of two or more
 consecutive statements that copy members to the same-named members of

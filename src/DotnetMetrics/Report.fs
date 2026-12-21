@@ -303,9 +303,11 @@ let renderRepeatedBodies (r: AnalysisResult) top =
            + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
-let parameterizedIntro =
+let parameterizedIntro (limits: Limits) inTests =
+    let minTokens = Thresholds.get limits "parameterized-bodies" "min-tokens"
     "Whole bodies alike once calls (@) and type names (^) are numbered too, each name keeping its slot wherever it recurs. "
-    + "Alike structure can hide different operations: read the calls before sharing code. Most tokens repeated first."
+    + "Alike structure can hide different operations: read the calls before sharing code. Most tokens repeated first. "
+    + copiesScope inTests $"{fmt minTokens} body tokens"
 
 /// The slots whose names differ between instances, with the names each takes.
 let variations (g: ParameterizedBody) =
@@ -326,7 +328,7 @@ let variations (g: ParameterizedBody) =
 
 let renderParameterizedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)
-    "## Parameterized bodies\n\n" + parameterizedIntro + "\n\n"
+    "## Parameterized bodies\n\n" + parameterizedIntro r.Thresholds r.IncludeTests + "\n\n"
     + (if r.ParameterizedBodies.IsEmpty then "_none_\n"
        else
            "| Varies | Tokens | Copies | Definitions |\n|---|---|---|---|\n"

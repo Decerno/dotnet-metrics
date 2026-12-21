@@ -316,7 +316,7 @@ let private repeatedBodies limits candidates =
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
                 RepeatedBodies.Tokens = fn.BodyTokens } ]
     let repeated, seeds = RepeatedBodies.find minimum bodies
-    repeated, seeds, RepeatedBodies.parameterizedGroups minimum bodies
+    repeated, seeds, RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens")) bodies
 
 let private nearDuplicates limits candidates =
     let limit = Thresholds.get limits "duplicates"

@@ -35,6 +35,7 @@ let defaults: Limits =
                 "min-shared-windows-fsharp", float Clones.minSharedWindowsFSharp
                 "min-entropy", Clones.minEntropy ]
           "repeated-bodies", Map [ "min-tokens", float RepeatedBodies.minTokens ]
+          "parameterized-bodies", Map [ "min-tokens", float RepeatedBodies.parameterizedMinTokens ]
           "similar-tests", Map [ "min-similarity", TestSimilarity.minSimilarity; "max-neighbours", float TestSimilarity.maxNeighbours ] ]
 
 /// The rules over counts, where higher is worse and limits are whole numbers.
@@ -78,6 +79,7 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
               "min-shared-windows-fsharp", (positiveWhole, "a whole number above 0")
               "min-entropy", ((fun x -> x >= 0.0), "a number of at least 0") ]
         "repeated-bodies", Map [ "min-tokens", (whole, "a whole number") ]
+        "parameterized-bodies", Map [ "min-tokens", (positiveWhole, "a whole number above 0") ]
         "similar-tests", Map [ "min-similarity", (positiveShare, "above 0 and at most 1"); "max-neighbours", (whole, "a whole number") ] ]
     |> Map.ofList
 

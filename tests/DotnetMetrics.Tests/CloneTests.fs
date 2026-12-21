@@ -277,6 +277,7 @@ let f x =
             }
         ]
         testList "parameterized bodies" [
+            let short files = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "parameterized-bodies" "min-tokens" 1.0 }
             test "arbitrary call and type names vary independently with first-use slots" {
                 let r = analyze [ "A.cs", """class A {
                     Pipe east, west;
@@ -315,10 +316,10 @@ let f x =
                 Check.equal (List.exactlyOne r.RepeatedBodies).Match FieldsRenamed ""
             }
             test "generic and cast types can vary without changing a call" {
-                let r = analyze [ "A.cs", """class A {
-                    object One(object a) => Wrap<Stone>((Stone)a);
-                    object Two(object b) => Wrap<Leaf>((Leaf)b);
-                    object Three(object b) => Wrap<Leaf>((Sand)b);
+                let r = short [ "A.cs", """class A {
+                    object One(object a) { var s = (Stone)a; return Wrap<Stone>(s, s); }
+                    object Two(object b) { var s = (Leaf)b; return Wrap<Leaf>(s, s); }
+                    object Three(object b) { var s = (Sand)b; return Wrap<Leaf>(s, s); }
                 }""" ]
                 let group = List.exactlyOne r.ParameterizedBodies
                 Check.equal (group.CallsVary, group.TypesVary, group.Instances.Length) (false, true, 2) ""
@@ -329,9 +330,9 @@ let f x =
                     void Two(int b) { Down(b); Down(b); }
                     void Three(int c) { Up(c); Down(c); }
                 }""" ]
-                let g = List.exactlyOne (analyze files).ParameterizedBodies
+                let g = List.exactlyOne (short files).ParameterizedBodies
                 Check.equal (g.CallsVary, g.TypesVary, g.Instances.Length) (true, false, 2) ""
-                let high = { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 11.0 }
+                let high = { Core.defaultOptions with Thresholds = limit "parameterized-bodies" "min-tokens" 11.0 }
                 Check.isEmpty (Core.analyzeFiles files high).ParameterizedBodies ""
             }
             test "VB calls and types match whatever their case" {
@@ -345,22 +346,63 @@ let f x =
         GoUp(Of Lime)(y)
     End Sub
 End Class"""
-                let g = List.exactlyOne (analyze [ "A.vb", source ]).ParameterizedBodies
+                let g = List.exactlyOne (short [ "A.vb", source ]).ParameterizedBodies
                 Check.isTrue (g.CallsVary && g.TypesVary) ""
             }
             test "F# applications and explicit type arguments" {
                 let source = """module M
-let first (x: A) = x.Sweep<Wood>()
-let second (y: B) = y.Bring<Stone>()
+let first (x: A) = x.Sweep<Wood>() + 1
+let second (y: B) = y.Bring<Stone>() + 1
 """
-                let g = List.exactlyOne (analyze [ "A.fs", source ]).ParameterizedBodies
+                let g = List.exactlyOne (short [ "A.fs", source ]).ParameterizedBodies
                 Check.isTrue (g.CallsVary && g.TypesVary) ""
             }
+            test "one-call forwarders stay out, however low the floor" {
+                let cs = """class A {
+                        Bed _bed; Hose _hose;
+                        void Plant(Seed s) => _bed.Plant(s);
+                        void Prune(Seed s) => _bed.Prune(s);
+                        void Water(Seed s) { _hose.Spray(s); }
+                        Seed Find(int id) { return _bed.Find(id, "x"); }
+                        Seed Seek(int id) { return _bed.Seek(id, "y"); }
+                    }"""
+                let vb = """Class B
+    Private _rack As Rack
+    Sub Hang(t As Tool)
+        _rack.Hang(t)
+    End Sub
+    Sub Drop(t As Tool)
+        _rack.Drop(t)
+    End Sub
+End Class"""
+                let fs = """module C
+let wrapA (x: int) = Some x
+let wrapB (x: int) = string x
+let wrapC (x: int) = ignore x
+"""
+                let files = [ "A.cs", cs; "B.vb", vb; "C.fs", fs ]
+                Check.isEmpty (analyze files).ParameterizedBodies "under the default floor"
+                Check.isEmpty (short files).ParameterizedBodies "a forwarder needs the default floor"
+            }
+            test "bodies under the floor are left out" {
+                let files = [ "A.cs", """class A {
+                    string One(Seed s) { Check(s); return Describe(s); }
+                    string Two(Seed s) { Check(s); return Summarize(s); }
+                }""" ]
+                Check.isEmpty (analyze files).ParameterizedBodies "13 tokens"
+                Check.equal (List.exactlyOne (short files).ParameterizedBodies).Instances.Length 2 ""
+            }
+            test "the floor is a whole number above 0" {
+                for bad in [ 0.0; 1.5; -3.0 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "parameterized-bodies" "min-tokens" bad)) (string bad)
+                Check.isEmpty (Thresholds.problems (limit "parameterized-bodies" "min-tokens" 1.0)) ""
+                Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "parameterized-bodies" "min-tokens") 20.0 ""
+            }
             test "test and generated files are left out unless asked for" {
-                let code name = $"class {name} {{ void Go() {{ {name}Now(); }} }}"
+                let code name = $"class {name} {{ void Go() {{ {name}Now(); {name}Now(); }} }}"
                 let files = [ "A.cs", code "A"; "tests/B.cs", code "B"; "C.g.cs", code "C" ]
-                Check.isEmpty (analyze files).ParameterizedBodies ""
-                let all = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true; IncludeGenerated = true }
+                Check.isEmpty (short files).ParameterizedBodies ""
+                let all = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true; IncludeGenerated = true; Thresholds = limit "parameterized-bodies" "min-tokens" 1.0 }
                 Check.equal (List.exactlyOne all.ParameterizedBodies).Instances.Length 3 ""
             }
         ]

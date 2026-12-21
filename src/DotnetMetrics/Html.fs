@@ -209,7 +209,7 @@ let private repeatedSection (r: AnalysisResult) top =
 let private parameterizedSection (r: AnalysisResult) top =
     let sites = Report.sitesText (Report.isTestPlace r)
     section "parameterized-bodies" "Parameterized bodies"
-        [ para Report.parameterizedIntro
+        [ para (Report.parameterizedIntro r.Thresholds r.IncludeTests)
           (if r.ParameterizedBodies.IsEmpty then em "none"
            else
                Many [ table sortable [ "Varies"; "Tokens"; "Copies"; "Definitions" ]
