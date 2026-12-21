@@ -1,7 +1,8 @@
 /// Spellings that mean the same, rewritten as a term is built so that both
 /// make one term: b > a as a < b, !(a == b) as a != b, every null test as
-/// x == null or x != null, x = x + e as x += e, and if (!c) A else B as
-/// if (c) B else A. && and || keep their operands' order.
+/// x == null or x != null, x = x + e as x += e where x runs no code and
+/// isn't an initializer's member, and if (!c) A else B as if (c) B else A.
+/// && and || keep their operands' order.
 /// One pass, bottom up, each node rewritten at most once. Only terms change:
 /// token streams keep the source's order, and each node keeps its own span.
 module DotnetMetrics.Canonical
@@ -26,7 +27,15 @@ type Shape =
 type NullTest = { Comparison: int; Spellings: Shape list }
 
 /// An assignment, and each operator with its compound assignment, as + with +=.
-type Compound = { Assign: int; Operators: (int * int) list }
+type Compound =
+    { Assign: int
+      Operators: (int * int) list
+      /// Nodes whose assignments set a member of the object being made, as
+      /// new Order { Total = Total + e } sets the new Total from another.
+      Initializers: int list
+      /// The kinds of node a target may hold, none that runs code:
+      /// a[i++] = a[i++] + 1 runs i++ twice, a[i++] += 1 once.
+      Plain: string list }
 
 /// How a language spells what the rewrites read and write, as term labels.
 type Spelling =
@@ -49,7 +58,7 @@ type private Rule =
     | Negate of Shape * Dictionary<int, int>
     | NullLast
     | NullSpelling of Shape * comparison: int
-    | Compound of Dictionary<int, int>
+    | Compound of Dictionary<int, int> * initializers: HashSet<int> * plain: HashSet<string>
     | SwapBranches of Shape * nots: Shape list
 
 /// A language's rewrites, by the label of the node each applies at.
@@ -73,7 +82,8 @@ let rewrites (s: Spelling) =
     for test in [ s.IsNull; s.IsNotNull ] do
         add test.Comparison NullLast
         for shape in test.Spellings do add (rootLabel shape) (NullSpelling (shape, test.Comparison))
-    for c in Option.toList s.Compound do add c.Assign (Compound (Dictionary (dict c.Operators)))
+    for c in Option.toList s.Compound do
+        add c.Assign (Compound (Dictionary (dict c.Operators), HashSet c.Initializers, HashSet c.Plain))
     for shape in s.Ifs do add (rootLabel shape) (SwapBranches (shape, s.Not))
     { Rules = rules; Null = s.Null }
 
@@ -87,6 +97,13 @@ let private labelHash label =
 
 /// What stands in a subtree's hash for any local, so that renamed copies hash alike.
 let private anyLocal = 1L
+
+let private kinds = ConcurrentDictionary<int, string> ()
+
+let private kindOf label =
+    match kinds.TryGetValue label with
+    | true, k -> k
+    | _ -> kinds.GetOrAdd (label, Terms.kindOf (Terms.labelText label))
 
 let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
 
@@ -173,6 +190,16 @@ let apply (r: Rewrites) (t: Term) =
         match kidsOf i with
         | [| a; b |] -> ValueSome (struct (a, b))
         | _ -> ValueNone
+    /// Each node's parent in the term as written, the root its own.
+    let parents =
+        lazy
+            let p = Array.zeroCreate n
+            for i in 0 .. n - 1 do
+                let mutable k = i + 1
+                for _ in 1 .. t.Children[i] do
+                    p[k] <- i
+                    k <- ends[k]
+            p
     let isNull i = labels[i] = r.Null && t.Children[i] = 0 && not (rewritten.ContainsKey i)
     /// What a negation at i negates, and the negation's own nodes.
     let negated (nots: Shape list) i =
@@ -217,17 +244,18 @@ let apply (r: Rewrites) (t: Term) =
                 rewritten[i] <- [| x; nul |]
                 true
             | None -> false
-        | Compound compounds ->
+        | Compound (compounds, initializers, plain) ->
             match binary i with
-            | ValueSome (struct (target, value)) ->
+            | ValueSome (struct (target, value)) when not (initializers.Contains labels[parents.Value[i]]) ->
+                let readOnce j = has TermFlags.Local flags[j] || plain.Contains (kindOf labels[j])
                 match compounds.TryGetValue labels[value], binary value with
-                | (true, compound), ValueSome (struct (again, e)) when same target again ->
+                | (true, compound), ValueSome (struct (again, e)) when same target again && Seq.forall readOnce (subtree target) ->
                     fold i (Seq.append [ value ] (subtree again))
                     labels[i] <- compound
                     rewritten[i] <- [| target; e |]
                     true
                 | _ -> false
-            | ValueNone -> false
+            | _ -> false
         | SwapBranches (shape, nots) ->
             match matches shape i with
             | Some (slots, own) ->
