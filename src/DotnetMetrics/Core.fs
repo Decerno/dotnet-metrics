@@ -318,7 +318,8 @@ let private repeatedBodies limits candidates =
                 RepeatedBodies.Tokens = fn.BodyTokens
                 RepeatedBodies.Spellings = fn.Spellings } ]
     let repeated, seeds = RepeatedBodies.find minimum bodies
-    repeated, seeds, RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens")) bodies
+    let parameterized = RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens")) bodies
+    RepeatedBodies.outside parameterized repeated, seeds, parameterized
 
 let private nearDuplicates limits candidates =
     let limit = Thresholds.get limits "duplicates"

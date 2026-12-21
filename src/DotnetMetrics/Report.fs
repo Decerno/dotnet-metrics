@@ -267,7 +267,8 @@ let repeatedIntro (limits: Limits) inTests =
     "Exact groups match after renaming locals and blanking strings; two methods returning different strings can match. "
     + "Qualifiers-differ groups also match a field with and without this or Me. "
     + "Field-renamed groups also number fields declared on the containing type. "
-    + "None counts bodies that only read, write or return one name. Groups can overlap. Most tokens repeated first. "
+    + "Bodies that only read, write or return one name are left out, and so are groups whose copies all belong to one parameterized group, which lists them. "
+    + "Groups can overlap. Most tokens repeated first. "
     + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
        elif inTests then "Test code included, marked (test); empty bodies aside."
        else "Tests aside, and empty bodies.")

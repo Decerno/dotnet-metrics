@@ -212,6 +212,23 @@ let private forwards (ts: BodyToken array) =
     && ts |> Array.forall (fun t ->
         t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || (isName t.Text && t.Text <> "new"))
 
+/// The tokens the parameterized comparison reads: self qualifiers dropped,
+/// before fields as for fieldKey and before calls too, so that this.Run(a)
+/// and Run(a) read alike. An F# member always names its self identifier, so
+/// F# has no self qualifier: a bare call there is a function's, not the same
+/// call.
+let private parameterTokens (body: Body) =
+    let selves = body.SelfQualifiers
+    let ts = withoutSelves body.Tokens
+    let kept = ResizeArray<BodyToken> (ts.Length)
+    let mutable i = 0
+    while i < ts.Length do
+        if i + 2 < ts.Length && ts[i + 2].Role = BodyRole.Call && ts[i + 1].Text = "." && selves.Contains ts[i].Text then i <- i + 2
+        else
+            kept.Add ts[i]
+            i <- i + 1
+    kept.ToArray ()
+
 /// numbered's key as an Fnv hash, without the string: nearly every body
 /// has a call or type, and few share their key with another.
 let private hashOf (prefixes: string array) (ids: Dictionary<string, int> array) (ts: BodyToken array) =
@@ -247,14 +264,14 @@ let parameterizedGroups minTokens (bodies: Body seq) =
     let byHash = Dictionary<struct (string * int64 * int), ResizeArray<Body>> ()
     for b in bodies do
         if b.Tokens.Length >= minimum && Array.exists slotted b.Tokens then
-            let ts = withoutSelves b.Tokens
+            let ts = parameterTokens b
             if long ts then
                 let key = struct (b.Language, hashOf parameterPrefixes ids ts, ts.Length)
                 match byHash.TryGetValue key with
                 | true, same -> same.Add b
                 | _ -> byHash[key] <- ResizeArray [ b ]
     let instance (b: Body) =
-        let key, names = numbered parameterPrefixes (withoutSelves b.Tokens)
+        let key, names = numbered parameterPrefixes (parameterTokens b)
         let spelled name = b.Spellings |> Map.tryFind name |> Option.defaultValue name
         let named (role: BodyRole) = names[int role] |> Seq.map spelled |> List.ofSeq
         key, { Definition = b.Place; Calls = named BodyRole.Call; Types = named BodyRole.TypeName; Fields = named BodyRole.Field }
@@ -268,3 +285,14 @@ let parameterizedGroups minTokens (bodies: Body seq) =
                   if varying &&& (Varying.Calls ||| Varying.Types) <> Varying.None then
                       { Language = language; TokenCount = count; Varies = varying; Instances = sites } ]
     |> List.sortBy (fun g -> -(int64 (g.Instances.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Instances.Head.Definition)
+
+/// The repeated-body groups that are not all copies within one
+/// parameterized group, which lists them already.
+let outside (parameterized: ParameterizedBody list) (repeated: RepeatedBody list) =
+    let groupOf = Dictionary<Place, int> ()
+    parameterized |> List.iteri (fun i g -> for s in g.Instances do groupOf[s.Definition] <- i)
+    let within (g: RepeatedBody) =
+        match g.Definitions |> List.map (fun p -> match groupOf.TryGetValue p with | true, i -> i | _ -> -1) |> List.distinct with
+        | [ i ] -> i >= 0
+        | _ -> false
+    repeated |> List.filter (within >> not)

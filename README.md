@@ -416,7 +416,11 @@ only through a self identifier, so the question does not arise there.
 A group needs a call or type slot that varies; groups where only fields vary
 stay with repeated bodies. The Varies column lists the names each varying
 call, type and field slot takes, such as `@0 = Blue, Turn / #0 = east, west`. Alike structure can hide different operations: read the calls
-before sharing code. The section follows the same test and generated-file
+before sharing code. `this.Run(a)` and `Run(a)` read alike, as do `Me.`
+and `MyClass.` calls in VB; an F# member always names its self identifier,
+so a bare call there is a function's. A repeated-body group whose copies all
+belong to one parameterized group is listed there and not again under
+repeated bodies. The section follows the same test and generated-file
 selection as repeated bodies, and supplies no seeds to the shared statement
 search.
 

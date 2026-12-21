@@ -480,6 +480,38 @@ End Class"""
                 Check.equal (calls "A.fs" "module M\nlet f (xs: int list) = g xs[0] + h [ 0 ]" "f") [ "g"; "h" ] "xs[0] indexes, h [ 0 ] applies"
                 Check.equal (calls "A.cs" "class A { int[] xs; int F() => xs[0] + G(0); }" "F") [ "G" ] "C# indexes with its own syntax"
             }
+            test "copies inside a parameterized group are listed once" {
+                let r = short [ "A.cs", """class A {
+                    Pipe east, west;
+                    int One(int n) { var q = Blue(n, n + 1); return q * 2; }
+                    int Two(int n) { var q = Blue(n, n + 1); return q * 2; }
+                    int Three(int n) { var q = Turn(n, n + 1); return q * 2; }
+                    int Four(int n) { var q = east.Mix(n); return q * 2; }
+                    int Five(int n) { var q = west.Mix(n); return q * 2; }
+                }""" ]
+                Check.equal (List.exactlyOne r.ParameterizedBodies).Instances.Length 3 ""
+                Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions.Length)) [ FieldsRenamed, 2 ] "One and Two are in the parameterized group"
+                Check.equal r.Summary.RepeatedBodies 0 ""
+            }
+            test "a call through the current instance reads as the bare call" {
+                let cs = """class A {
+                    int One(int a) { var q = this.Run(a); return this.Run(q + 1); }
+                    int Two(int a) { var q = Walk(a); return Walk(q + 1); }
+                }"""
+                let vb = """Class A
+    Function One(a As Integer) As Integer
+        Dim q = Me.Run(a)
+        Return Me.Run(q + 1)
+    End Function
+    Function Two(a As Integer) As Integer
+        Dim q = Walk(a)
+        Return Walk(q + 1)
+    End Function
+End Class"""
+                for path, source in [ "A.cs", cs; "A.vb", vb ] do
+                    let g = List.exactlyOne (short [ path, source ]).ParameterizedBodies
+                    Check.equal (g.Instances |> List.map _.Calls) [ [ "Run" ]; [ "Walk" ] ] path
+            }
             test "one-call forwarders stay out, however low the floor" {
                 let cs = """class A {
                         Bed _bed; Hose _hose;
