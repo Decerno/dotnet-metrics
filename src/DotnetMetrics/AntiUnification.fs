@@ -18,11 +18,12 @@ let sketchDepth = 3
 let pairsPerTask = 512
 
 /// A pattern as anti-unification builds it: a class kept whole, the variable
-/// for a pair of classes, or a node over child patterns.
+/// for a pair of classes, or a node over child patterns, weighing what the
+/// lighter of its pair's nodes weighs.
 type private Pat =
     | Whole of int
     | Var of int64
-    | Node of label: int * wrapper: bool * kids: Pat array
+    | Node of label: int * weight: int * kids: Pat array
 
 /// What a pattern needs: its variables, those it declares, and those standing
 /// where a parameter cannot.
@@ -91,7 +92,7 @@ type private Unifier (g: Graph, maxArity: int) =
                 ok <- arityOf needs <= maxArity
             | ValueNone -> ok <- false
             i <- i + 1
-        if ok then ValueSome (struct (Node (g.Label[a], flagged ClassFlags.Wrapper g.Flags[a], kids), needs)) else ValueNone
+        if ok then ValueSome (struct (Node (g.Label[a], min g.Weight[a] g.Weight[b], kids), needs)) else ValueNone
 
     /// The most specific pattern a and b share, rooted in a node.
     member _.Root (a, b) = if sameShape a b then node depth a b else ValueNone
@@ -115,7 +116,7 @@ let rec private sizeOf (g: Graph) =
     function
     | Whole c -> g.Size[c]
     | Var _ -> 0
-    | Node (_, wrapper, kids) -> (if wrapper then 0 else 1) + Array.sumBy (sizeOf g) kids
+    | Node (_, weight, kids) -> weight + Array.sumBy (sizeOf g) kids
 
 /// The pattern, its variables numbered, and the number each variable got.
 let private numbered (p: Pat) =

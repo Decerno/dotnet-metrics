@@ -140,7 +140,10 @@ type Term =
       Flags: TermFlags array
       /// Each node's span in the source, start and length.
       Starts: int array
-      Lengths: int array }
+      Lengths: int array
+      /// Per node, the nodes of the code as written that a rewrite folded
+      /// into it, as !(a == b) is a != b: sizes count them.
+      Folded: int array }
 
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or

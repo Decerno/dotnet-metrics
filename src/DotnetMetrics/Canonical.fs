@@ -102,6 +102,7 @@ let apply (r: Rewrites) (t: Term) =
     let ends = Terms.ends t
     let labels = Array.copy t.Labels
     let flags = Array.copy t.Flags
+    let folded = Array.copy t.Folded
     let rewritten = Dictionary<int, int array> ()
     let hashes = Array.zeroCreate<int64> n
     let binds = Array.zeroCreate<bool> n
@@ -115,6 +116,20 @@ let apply (r: Rewrites) (t: Term) =
                 ks[j] <- k
                 k <- ends[k]
             ks
+    /// The nodes of the code as written that node j stands for, its subtree aside.
+    let weight j = (if has TermFlags.Wrapper flags[j] then 0 else 1) + folded[j]
+    /// Folds the nodes a rewrite at i leaves out into i, so that sizes still count them.
+    let fold i (dropped: int seq) =
+        for j in dropped do folded[i] <- folded[i] + weight j
+    /// The nodes of a subtree as it now stands.
+    let subtree j =
+        let found = List<int> ()
+        let todo = Stack<int> [ j ]
+        while todo.Count > 0 do
+            let k = todo.Pop ()
+            found.Add k
+            for c in kidsOf k do todo.Push c
+        found
     let rehash i =
         let ks = kidsOf i
         let mutable h = if has TermFlags.Local flags[i] then anyLocal else labelHash labels[i]
@@ -163,8 +178,9 @@ let apply (r: Rewrites) (t: Term) =
         | [| a; b |] -> ValueSome (struct (a, b))
         | _ -> ValueNone
     let isNull i = labels[i] = r.Null && t.Children[i] = 0 && not (rewritten.ContainsKey i)
+    /// What a negation at i negates, and the negation's own nodes.
     let negated (nots: Shape list) i =
-        nots |> List.tryPick (fun shape -> matches shape i |> Option.map (fun (slots, _) -> slots[Role.Operand]))
+        nots |> List.tryPick (fun shape -> matches shape i |> Option.map (fun (slots, own) -> slots[Role.Operand], own))
     let tryRule i rule =
         match rule with
         | Flip into ->
@@ -176,10 +192,11 @@ let apply (r: Rewrites) (t: Term) =
             | _ -> false
         | Negate (shape, negations) ->
             match matches shape i with
-            | Some (slots, _) ->
+            | Some (slots, own) ->
                 let o = slots[Role.Operand]
                 match negations.TryGetValue labels[o] with
                 | true, opposite when (kidsOf o).Length = 2 ->
+                    fold i (Seq.append (Seq.filter ((<>) i) own) [ o ])
                     labels[i] <- opposite
                     rewritten[i] <- kidsOf o
                     true
@@ -196,6 +213,7 @@ let apply (r: Rewrites) (t: Term) =
             | Some (slots, own) ->
                 let x = slots[Role.Operand]
                 let nul = own |> Seq.filter (fun j -> t.Children[j] = 0) |> Seq.last
+                fold i (own |> Seq.filter (fun j -> j <> i && j <> nul))
                 labels[nul] <- r.Null
                 flags[nul] <- if has TermFlags.Hole flags[x] then TermFlags.Hole ||| TermFlags.Root else TermFlags.None
                 rehash nul
@@ -214,6 +232,7 @@ let apply (r: Rewrites) (t: Term) =
             | ValueSome (struct (target, value)) ->
                 match compounds.TryGetValue labels[value], binary value with
                 | (true, compound), ValueSome (struct (again, e)) when same target again ->
+                    fold i (Seq.append [ value ] (subtree again))
                     labels[i] <- compound
                     rewritten[i] <- [| target; e |]
                     true
@@ -224,7 +243,8 @@ let apply (r: Rewrites) (t: Term) =
             | Some (slots, own) ->
                 let a, b = slots[Role.Then], slots[Role.Else]
                 match negated nots slots[Role.Condition] with
-                | Some c when not (crosses a b) ->
+                | Some (c, negation) when not (crosses a b) ->
+                    fold i negation
                     let into = Dictionary<int, int> ()
                     into[slots[Role.Condition]] <- c
                     into[a] <- b
@@ -268,4 +288,5 @@ let apply (r: Rewrites) (t: Term) =
         Children = counts.ToArray ()
         Flags = pick flags
         Starts = pick t.Starts
-        Lengths = pick t.Lengths }
+        Lengths = pick t.Lengths
+        Folded = pick folded }

@@ -109,7 +109,8 @@ let private copies (lead: string) (group: string) times =
             Children = nodes |> Array.mapi (fun n (struct (i, _)) -> if n = 1 then leading.Length + times * grouped.Length else parsed.Children[i])
             Flags = nodes |> Array.map (fun (struct (i, _)) -> parsed.Flags[i])
             Starts = nodes |> Array.map (fun (struct (i, shift)) -> parsed.Starts[i] + shift)
-            Lengths = nodes |> Array.map (fun (struct (i, _)) -> parsed.Lengths[i]) }
+            Lengths = nodes |> Array.map (fun (struct (i, _)) -> parsed.Lengths[i])
+            Folded = nodes |> Array.map (fun (struct (i, _)) -> parsed.Folded[i]) }
     term, header + lead + String.replicate times group + footer
 
 /// The shared runs of two methods made by copies, only the search timed.
@@ -853,6 +854,14 @@ let private termOf path source =
 
 let private csTerm body = termOf "A.cs" $"class A {{ void M(Order o, int a, int b) {{ {body} }} }}"
 
+/// The nodes of a C# method's body as written, as pattern sizes count them.
+let private csSize body =
+    let term = (Core.analyzeSource "A.cs" $"class A {{ void M(Order o, int a, int b) {{ {body} }} }}").Functions.Head.Term.Value
+    Array.map2 (fun (f: TermFlags) folded -> (if f.HasFlag TermFlags.Wrapper then 0 else 1) + folded) term.Flags term.Folded |> Array.sum
+
+/// The patterns found, with their uses and size.
+let private foundIn files = search Map.empty files |> List.map (fun a -> a.Pattern, a.Uses, a.Size)
+
 [<Tests>]
 let canonical =
     testList "equivalent spellings" [
@@ -932,5 +941,21 @@ let canonical =
             Check.equal (fs (body "o.Paid && o.Lines.IsEmpty")) (fs (body "o.Lines.IsEmpty && o.Paid")) "&&"
             Check.isFalse (fs (body "a + b") = fs (body "b + a")) "+"
             Check.isFalse (fs (body "a < b") = fs (body "a <= b")) "<="
+        }
+        test "C#: a pattern's size and the min-size gate count the code as written, not its rewritten term" {
+            let asserts test = spellings "Order o" [ for p in [ "Owner"; "Payer"; "Carrier" ] -> $"Debug.Assert(o.{p} {test});" ]
+            Check.contains (foundIn (asserts "is not null")) ("Debug.Assert(?a is not null);", 3, 8) "is not null"
+            Check.equal (foundIn (asserts "!= null")) [] "!= null is smaller"
+            for written, rewritten, folded in
+                [ "Log(a > b);", "Log(b < a);", 0
+                  "Log(!(a == b));", "Log(a != b);", 1
+                  "Log(o.Owner is not null);", "Log(o.Owner != null);", 2
+                  "Log(o.Owner is null);", "Log(o.Owner == null);", 1
+                  "Log(null == o.Owner);", "Log(o.Owner == null);", 0
+                  "a = a + b;", "a += b;", 2
+                  "o.Total = o.Total + b;", "o.Total += b;", 4
+                  "if (!o.Paid) Hold(o); else Ship(o);", "if (o.Paid) Ship(o); else Hold(o);", 1
+                  "Log(o.Lines.Any() && o.Paid);", "Log(o.Paid && o.Lines.Any());", 0 ] do
+                Check.equal (csSize written) (csSize rewritten + folded) written
         }
     ]

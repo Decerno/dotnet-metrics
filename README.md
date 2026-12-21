@@ -220,7 +220,9 @@ effects: `o != null && o.Ok` and `o.Ok && o != null` make one pattern, though
 only the first is safe when `o` is null, so check the order at each use before
 extracting. `+` and `*` keep their order: without types, adding numbers can't
 be told from joining strings or an overloaded operator. A pattern shows its
-first use as written. Shared statement runs see through the same spellings;
+first use as written, and its size counts the nodes of the code as written,
+so a rewrite to a shorter spelling never drops a pattern under `min-size`.
+Shared statement runs see through the same spellings;
 repeated bodies, near-duplicates and clones compare the code as written.
 
 Shared statement runs (`shared_runs` in JSON) use the same limits and have
