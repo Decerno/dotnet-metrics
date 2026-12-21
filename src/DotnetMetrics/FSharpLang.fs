@@ -1118,7 +1118,6 @@ let private rewrites =
           Null = Terms.label (nameof SynExpr.Null)
           IsNull = isNull
           IsNotNull = { isNull with Comparison = infix "<>"; Spellings = [] }
-          Commuting = [ infix "&&"; infix "||" ]
           Compound = None
           Ifs =
             [ Canonical.Node (

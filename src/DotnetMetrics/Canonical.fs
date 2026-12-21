@@ -1,7 +1,7 @@
 /// Spellings that mean the same, rewritten as a term is built so that both
 /// make one term: b > a as a < b, !(a == b) as a != b, every null test as
-/// x == null or x != null, x = x + e as x += e, if (!c) A else B as
-/// if (c) B else A, and the operands of && and || in an order of their own.
+/// x == null or x != null, x = x + e as x += e, and if (!c) A else B as
+/// if (c) B else A. && and || keep their operands' order.
 /// One pass, bottom up, each node rewritten at most once. Only terms change:
 /// token streams keep the source's order, and each node keeps its own span.
 module DotnetMetrics.Canonical
@@ -39,8 +39,6 @@ type Spelling =
       Null: int
       IsNull: NullTest
       IsNotNull: NullTest
-      /// Operators whose operands may come in either order: && and ||.
-      Commuting: int list
       /// None where the language has no compound assignment.
       Compound: Compound option
       /// An if with an else, by Condition, Then and Else.
@@ -51,7 +49,6 @@ type private Rule =
     | Negate of Shape * Dictionary<int, int>
     | NullLast
     | NullSpelling of Shape * comparison: int
-    | Commute
     | Compound of Dictionary<int, int>
     | SwapBranches of Shape * nots: Shape list
 
@@ -76,7 +73,6 @@ let rewrites (s: Spelling) =
     for test in [ s.IsNull; s.IsNotNull ] do
         add test.Comparison NullLast
         for shape in test.Spellings do add (rootLabel shape) (NullSpelling (shape, test.Comparison))
-    for label in s.Commuting do add label Commute
     for c in Option.toList s.Compound do add c.Assign (Compound (Dictionary (dict c.Operators)))
     for shape in s.Ifs do add (rootLabel shape) (SwapBranches (shape, s.Not))
     { Rules = rules; Null = s.Null }
@@ -89,7 +85,7 @@ let private labelHash label =
     | true, h -> h
     | _ -> labelHashes.GetOrAdd (label, Fnv.text Fnv.offset (Terms.labelText label))
 
-/// What stands in a subtree's hash for any local, so that renamed copies order alike.
+/// What stands in a subtree's hash for any local, so that renamed copies hash alike.
 let private anyLocal = 1L
 
 let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
@@ -221,12 +217,6 @@ let apply (r: Rewrites) (t: Term) =
                 rewritten[i] <- [| x; nul |]
                 true
             | None -> false
-        | Commute ->
-            match binary i with
-            | ValueSome (struct (a, b)) when hashes[b] < hashes[a] && not (crosses a b) ->
-                rewritten[i] <- [| b; a |]
-                true
-            | _ -> false
         | Compound compounds ->
             match binary i with
             | ValueSome (struct (target, value)) ->
