@@ -354,6 +354,7 @@ let receiverText (p: Place) (r: Receiver) =
     match r with
     | Self -> if (Language.ofPath p.Path |> Option.map _.Id) = Some "vb" then "Me" else "this"
     | Named name -> name
+    | Created (typeName, _, _) -> "new " + typeName
 
 /// Where a run is: its definition and the lines it spans.
 let propertyLocation isTest (p: Place) (run: PropertyRun) =

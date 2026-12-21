@@ -15,10 +15,11 @@ let private sameReceiver (comparer: StringComparer) a b =
     match a, b with
     | Self, Self -> true
     | Named x, Named y -> comparer.Equals (x, y)
-    | _ -> false
+    | _ -> a = b
 
 /// The runs in one block. A statement that copies nothing, copies between
-/// other receivers or copies a member the run already has ends the run.
+/// other receivers or copies a member the run already has ends the run. The
+/// copies of one statement, as an initializer's, follow one another.
 let private inBlock minMembers (comparer: StringComparer) (block: CopyStatement array) =
     let runs = ResizeArray<PropertyRun> ()
     let members = ResizeArray<string> ()
@@ -28,8 +29,8 @@ let private inBlock minMembers (comparer: StringComparer) (block: CopyStatement 
             runs.Add { Source = source; Target = target; Members = List.ofSeq members; FromLine = first; ToLine = last }
         members.Clear ()
     for s in block do
-        match s.Copies with
-        | [ c ] ->
+        if s.Copies.IsEmpty then close ()
+        for c in s.Copies do
             if not (sameReceiver comparer c.Source source && sameReceiver comparer c.Target target) || members.Exists (fun m -> comparer.Equals (m, c.Member)) then
                 close ()
             if members.Count = 0 then
@@ -38,7 +39,6 @@ let private inBlock minMembers (comparer: StringComparer) (block: CopyStatement 
                 first <- s.Line
             members.Add c.Member
             last <- s.EndLine
-        | _ -> close ()
     close ()
     List.ofSeq runs
 

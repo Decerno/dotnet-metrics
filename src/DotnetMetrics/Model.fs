@@ -180,6 +180,9 @@ type Receiver =
     /// The current instance, by this, Me, a self identifier or a bare member name.
     | Self
     | Named of string
+    /// The object an initializer, a record expression or named constructor
+    /// arguments build, by its type as written and where it starts.
+    | Created of typeName: string * line: int * column: int
 
 /// One member copied from a receiver to the same-named member of another.
 type MemberCopy = { Source: Receiver; Target: Receiver; Member: string }

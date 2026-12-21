@@ -643,6 +643,42 @@ End Class"""
                     Check.equal (run.Source, run.Target, run.Members) (Named "s", Self, [ "Size"; "Tag" ]) path
                 Check.stringContains (Report.render (analyze [ "A.vb", vb ]) 10) "| 2 | s | Me | Size, Tag |" ""
             }
+            test "initializers, With blocks, records and named constructor arguments copy too" {
+                let runs path source =
+                    (analyze [ path, source ]).PropertyRuns
+                    |> List.map (fun (p, run) -> Report.receiverText p run.Source, Report.receiverText p run.Target, run.Members)
+                let cs = """class A {
+                    Seed One(Seed s) => new Seed { Depth = s.Depth, Name = s.Name };
+                    void Two(Seed t, Seed s) { t.Depth = s?.Depth ?? 0; t.Name = s?.Name; }
+                    void Three(Seed s) { var a = new Seed { Depth = s.Depth }; var b = new Seed { Name = s.Name }; }
+                }"""
+                Check.equal (runs "A.cs" cs) [ "s", "new Seed", [ "Depth"; "Name" ]; "s", "t", [ "Depth"; "Name" ] ] "two objects built apart are two targets"
+                let vb = """Class A
+    Function One(s As Tool) As Tool
+        Return New Tool With {.Weight = s.Weight, .Label = s.Label}
+    End Function
+    Sub Two(t As Tool, s As Tool)
+        With t
+            .Weight = s.Weight
+            .Label = s?.Label
+        End With
+    End Sub
+End Class"""
+                Check.equal (runs "A.vb" vb) [ "s", "new Tool", [ "Weight"; "Label" ]; "s", "t", [ "Weight"; "Label" ] ] ""
+                let fs = """module M
+type Fish() =
+    member val Size = 0 with get, set
+    member val Tag = "" with get, set
+type Rec = { Size: int; Tag: string }
+let one (s: Fish) = { Size = s.Size; Tag = s.Tag }
+let two (s: Fish) = Fish(Size = s.Size, Tag = s.Tag)
+let three (s: Fish) = new Fish(Size = s.Size, Tag = s.Tag)
+let four (s: Fish) = check (Size = s.Size, Tag = s.Tag)
+"""
+                Check.equal (runs "A.fs" fs)
+                    [ "s", "new record", [ "Size"; "Tag" ]; "s", "new Fish", [ "Size"; "Tag" ]; "s", "new Fish", [ "Size"; "Tag" ] ]
+                    "a function's arguments may be comparisons"
+            }
             test "a run copies at least min-members members" {
                 let files = [ "A.cs", "class A { void Two(A a, A b) { a.R = b.R; a.S = b.S; } void Three(A a, A b) { a.R = b.R; a.S = b.S; a.T = b.T; } }" ]
                 Check.equal (analyze files).PropertyRuns.Length 2 ""

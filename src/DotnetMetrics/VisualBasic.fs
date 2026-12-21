@@ -951,33 +951,82 @@ let private sameReceiver a b =
     | Named x, Named y -> sameName "vb" x y
     | _ -> a = b
 
-/// The member an assignment side names: one of a named receiver or of Me,
-/// or a name that is no local. locals are in lower case.
+/// What a With block's .Member reaches.
+let private withTarget (n: SyntaxNode) =
+    n.Ancestors ()
+    |> Seq.tryPick (function :? WithBlockSyntax as w -> Some w.WithStatement.Expression | _ -> None)
+    |> Option.bind (fun e ->
+        match e with
+        | :? IdentifierNameSyntax as i -> Some (Named i.Identifier.ValueText)
+        | :? MeExpressionSyntax -> Some Self
+        | _ -> None)
+
+/// The member an assignment side names: one of a named receiver, of Me or
+/// of a With block's object, or a name that is no local, which VB reaches
+/// through Me. locals are in lower case.
 let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
     match e with
     | :? IdentifierNameSyntax as i when not (locals.Contains (lower i.Identifier.ValueText)) -> Some (Self, i.Identifier.ValueText)
     | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
         match m.Expression with
+        | null -> withTarget m |> Option.map (fun r -> r, m.Name.Identifier.ValueText)
         | :? IdentifierNameSyntax as i -> Some (Named i.Identifier.ValueText, m.Name.Identifier.ValueText)
         | :? MeExpressionSyntax -> Some (Self, m.Name.Identifier.ValueText)
         | _ -> None
     | _ -> None
 
-let private copiesOf locals (s: StatementSyntax) =
-    match s with
-    | :? AssignmentStatementSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentStatement ->
-        match memberOf locals a.Left, memberOf locals a.Right with
-        | Some (target, name), Some (source, other) when sameName "vb" name other && not (sameReceiver source target) ->
-            [ { Source = source; Target = target; Member = name } ]
-        | _ -> []
+/// The member a copy reads: as memberOf, through ?. too, with or without a
+/// literal default in If(a, b).
+let rec private sourceOf locals (e: ExpressionSyntax) =
+    match e with
+    | :? BinaryConditionalExpressionSyntax as b when (b.SecondExpression :? LiteralExpressionSyntax) -> sourceOf locals b.FirstExpression
+    | :? ConditionalAccessExpressionSyntax as c ->
+        match c.Expression, c.WhenNotNull with
+        | (:? IdentifierNameSyntax as i), (:? MemberAccessExpressionSyntax as m) when isNull m.Expression -> Some (Named i.Identifier.ValueText, m.Name.Identifier.ValueText)
+        | (:? MeExpressionSyntax), (:? MemberAccessExpressionSyntax as m) when isNull m.Expression -> Some (Self, m.Name.Identifier.ValueText)
+        | _ -> None
+    | _ -> memberOf locals e
+
+let private copy target name source =
+    match source with
+    | Some (from, other) when sameName "vb" name other && not (sameReceiver from target) -> [ { Source = from; Target = target; Member = name } ]
     | _ -> []
 
-/// The blocks under n that copy at least two members.
+let private ownsCopies (d: SyntaxNode) = d :? ExecutableStatementSyntax || d :? LambdaExpressionSyntax
+
+/// The copies a statement makes, in order: an assignment's, and those of the
+/// object initializers in it. A nested statement or lambda has its own.
+let private copiesOf locals (s: SyntaxNode) =
+    let assigned =
+        match s with
+        | :? AssignmentStatementSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentStatement ->
+            match memberOf locals a.Left with
+            | Some (target, name) -> copy target name (sourceOf locals a.Right)
+            | None -> []
+        | _ -> []
+    let initialized =
+        [ for d in s.DescendantNodes (fun d -> d = s || not (ownsCopies d)) do
+              match d with
+              | :? ObjectCreationExpressionSyntax as c ->
+                  match c.Initializer with
+                  | :? ObjectMemberInitializerSyntax as init ->
+                      let target = Created (c.Type.ToString (), startLine c, startColumn c)
+                      for f in init.Initializers do
+                          match f with
+                          | :? NamedFieldInitializerSyntax as named ->
+                              yield! copy target named.Name.Identifier.ValueText (sourceOf locals named.Expression)
+                          | _ -> ()
+                  | _ -> ()
+              | _ -> () ]
+    assigned @ initialized
+
+/// The blocks under n that copy at least two members: the statements of
+/// each block node in order.
 let private copyBlocks locals (n: SyntaxNode) =
     n.DescendantNodes ()
-    |> Seq.choose (function
-        | :? AssignmentStatementSyntax as s when not (copiesOf locals s).IsEmpty -> Some s.Parent
-        | _ -> None)
+    |> Seq.filter (fun d -> d :? AssignmentStatementSyntax || (d :? ObjectCreationExpressionSyntax && not (isNull (d :?> ObjectCreationExpressionSyntax).Initializer)))
+    |> Seq.choose (fun d -> d.AncestorsAndSelf () |> Seq.tryFind (fun a -> a :? ExecutableStatementSyntax))
+    |> Seq.map _.Parent
     |> Seq.distinct
     |> Seq.map (fun block ->
         [| for c in block.ChildNodes () do

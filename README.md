@@ -439,7 +439,14 @@ The **Property copy runs** section lists each run of at least
 `property-runs.min-members` (default 2, at least 2) consecutive statements that copy members to the same-named members of
 another receiver, such as `target.X = source.X;` then
 `target.Y = source.Y;`: what a mapping method or copy constructor could do
-in one call. The receivers and direction must stay the same. A member read
+in one call. Copies also come from object initializers,
+`new T { X = s.X, Y = s.Y }` and VB's `New T With {.X = s.X}`, VB `With t`
+blocks, F# record expressions `{ X = s.X; Y = s.Y }`, and named arguments
+building a type, `new Fish(Size = s.Size)` or `Fish(Size = s.Size)` where
+the file declares `Fish`: elsewhere F# writes named arguments and comparisons
+alike. A source may be read through `?.` (C# and VB; F# has none), and with
+a literal default after `??` or in VB's `If(s?.X, 0)`. Two objects built
+apart are two targets. The receivers and direction must stay the same. A member read
 under another name, a transformed value, another statement or a member
 copied twice ends the run; comments and blank lines do not. Each row gives
 the receivers, the members in order and the lines the run spans, whatever

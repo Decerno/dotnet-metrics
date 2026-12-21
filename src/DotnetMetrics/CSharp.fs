@@ -779,29 +779,78 @@ let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
         | _ -> None
     | _ -> None
 
-let private copiesOf locals (s: StatementSyntax) =
-    match s with
-    | :? ExpressionStatementSyntax as e ->
-        match e.Expression with
-        | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentExpression ->
-            match memberOf locals a.Left, memberOf locals a.Right with
-            | Some (target, name), Some (source, other) when name = other && source <> target -> [ { Source = source; Target = target; Member = name } ]
+/// The member a copy reads: as memberOf, through ?. too, with or without a
+/// literal after ??.
+let rec private sourceOf locals (e: ExpressionSyntax) =
+    match e with
+    | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.CoalesceExpression && (b.Right :? LiteralExpressionSyntax) -> sourceOf locals b.Left
+    | :? ConditionalAccessExpressionSyntax as c ->
+        match c.Expression, c.WhenNotNull with
+        | (:? IdentifierNameSyntax as i), (:? MemberBindingExpressionSyntax as m) -> Some (Named i.Identifier.ValueText, m.Name.Identifier.ValueText)
+        | (:? ThisExpressionSyntax), (:? MemberBindingExpressionSyntax as m) -> Some (Self, m.Name.Identifier.ValueText)
+        | _ -> None
+    | _ -> memberOf locals e
+
+let private copy target name source =
+    match source with
+    | Some (from, other) when other = name && from <> target -> [ { Source = from; Target = target; Member = name } ]
+    | _ -> []
+
+let private ownsCopies (d: SyntaxNode) = d :? StatementSyntax || d :? AnonymousFunctionExpressionSyntax
+
+/// The copies a statement makes, in order: an assignment's, and those of the
+/// object initializers in it. A nested statement or lambda has its own.
+let private copiesOf locals (s: SyntaxNode) =
+    let assigned =
+        match s with
+        | :? ExpressionStatementSyntax as e ->
+            match e.Expression with
+            | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentExpression ->
+                match memberOf locals a.Left with
+                | Some (target, name) -> copy target name (sourceOf locals a.Right)
+                | None -> []
             | _ -> []
         | _ -> []
-    | _ -> []
+    let initialized =
+        [ for d in s.DescendantNodes (fun d -> d = s || not (ownsCopies d)) do
+              match d with
+              | :? BaseObjectCreationExpressionSyntax as c when not (isNull c.Initializer) && c.Initializer.IsKind SyntaxKind.ObjectInitializerExpression ->
+                  let typeName = match c with :? ObjectCreationExpressionSyntax as o -> o.Type.ToString () | _ -> "new()"
+                  let target = Created (typeName, startLine c, startColumn c)
+                  for e in c.Initializer.Expressions do
+                      match e with
+                      | :? AssignmentExpressionSyntax as a when (a.Left :? IdentifierNameSyntax) ->
+                          yield! copy target (a.Left :?> IdentifierNameSyntax).Identifier.ValueText (sourceOf locals a.Right)
+                      | _ -> ()
+              | _ -> () ]
+    assigned @ initialized
+
+/// The statement a copy belongs to, an arrow body's expression being one.
+let private statementOf (n: SyntaxNode) (d: SyntaxNode) =
+    d.AncestorsAndSelf () |> Seq.tryFind (fun a -> a :? StatementSyntax || a :? ArrowExpressionClauseSyntax || a = n)
+
+/// The statements of the block a statement stands in; one standing alone is
+/// a block of its own.
+let private blockOf (s: SyntaxNode) =
+    match s.Parent with
+    | :? BlockSyntax
+    | :? SwitchSectionSyntax -> s.Parent, [ for c in s.Parent.ChildNodes () do if c :? StatementSyntax then c ]
+    | _ -> s, [ s ]
 
 /// The blocks under n that copy at least two members, helpers aside.
 let private copyBlocks locals (n: SyntaxNode) =
     within isHelper n
-    |> Seq.choose (function
-        | :? ExpressionStatementSyntax as s when not (copiesOf locals s).IsEmpty -> Some s.Parent
-        | _ -> None)
+    |> Seq.filter (fun d ->
+        match d with
+        | :? ExpressionStatementSyntax as e -> e.Expression :? AssignmentExpressionSyntax
+        | :? BaseObjectCreationExpressionSyntax as c -> not (isNull c.Initializer)
+        | _ -> false)
+    |> Seq.choose (statementOf n)
     |> Seq.distinct
-    |> Seq.map (fun block ->
-        [| for c in block.ChildNodes () do
-               match c with
-               | :? StatementSyntax as s -> { Line = startLine s; EndLine = endLine s; Copies = copiesOf locals s }
-               | _ -> () |])
+    |> Seq.map blockOf
+    |> Seq.distinctBy fst
+    |> Seq.map (fun (_, statements) ->
+        [| for s in statements -> { Line = startLine s; EndLine = endLine s; Copies = copiesOf locals s } |])
     |> Seq.filter PropertyRuns.worthReading
     |> List.ofSeq
 

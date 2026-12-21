@@ -1417,48 +1417,92 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     with _ -> None
 
 /// The blocks of e that copy at least two members, F#'s a; b; c chained as
-/// nested sequentials. Only fields are reached by a bare name; selves are
+/// nested sequentials, and e itself a block of one. A statement copies by
+/// assignment, and through the record expressions and the applications with
+/// named arguments that build a type, new Fish(Size = s.Size) or Fish(...)
+/// where the file declares Fish, in it: elsewhere F# writes named arguments
+/// and comparisons alike. Only fields are reached by a bare name; selves are
 /// the identifiers that name the current instance.
-let private copyBlocks (fields: Set<string>) (locals: Set<string>) (selves: Set<string>) (e: SynExpr) =
+let private copyBlocks (uses: NameUses) (fields: Set<string>) (locals: Set<string>) (selves: Set<string>) (e: SynExpr) =
+    let constructs (i: Ident) =
+        match uses.TryGetValue (struct (i.idRange.StartLine, i.idRange.StartColumn + 1)) with
+        | true, NameUse.TypeName -> true
+        | _ -> false
+    let typeName t =
+        match t with
+        | SynType.LongIdent (SynLongIdent (id = ids))
+        | SynType.App (typeName = SynType.LongIdent (SynLongIdent (id = ids))) when not ids.IsEmpty -> (List.last ids).idText
+        | _ -> "object"
     let memberOf (ids: Ident list) =
         match ids with
         | [ receiver; name ] when selves.Contains receiver.idText -> Some (Self, name.idText)
         | [ receiver; name ] -> Some (Named receiver.idText, name.idText)
         | [ name ] when fields.Contains name.idText && not (locals.Contains name.idText) -> Some (Self, name.idText)
         | _ -> None
-    let copiesOf s =
-        match s with
+    let sourceOf value =
+        match value with
+        | SynExpr.Ident i -> memberOf [ i ]
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = names)) -> memberOf names
+        | _ -> None
+    let copy target (name: Ident) source =
+        match source with
+        | Some (from, other) when name.idText = other && from <> target -> [ { Source = from; Target = target; Member = name.idText } ]
+        | _ -> []
+    let created typeName (r: range) = Created (typeName, r.StartLine, r.StartColumn + 1)
+    let named target arg =
+        match arg with
+        | Infix ("op_Equality", SynExpr.Ident name, value) -> copy target name (sourceOf value)
+        | _ -> []
+    let arguments target args =
+        match args with
+        | SynExpr.Paren (expr = SynExpr.Tuple (exprs = es)) -> es |> List.collect (named target)
+        | SynExpr.Paren (expr = e) -> named target e
+        | _ -> []
+    /// The copies e makes itself, not those of its parts.
+    let ownCopies e =
+        match e with
         | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = ids); expr = value) ->
-            let source =
-                match value with
-                | SynExpr.Ident i -> memberOf [ i ]
-                | SynExpr.LongIdent (longDotId = SynLongIdent (id = names)) -> memberOf names
-                | _ -> None
-            match memberOf ids, source with
-            | Some (target, name), Some (from, other) when name = other && from <> target -> [ { Source = from; Target = target; Member = name } ]
-            | _ -> []
+            match memberOf ids with
+            | Some (target, _) -> copy target (List.last ids) (sourceOf value)
+            | None -> []
+        | SynExpr.Record (recordFields = fs) ->
+            let target = created "record" e.Range
+            [ for SynExprRecordField (fieldName = (SynLongIdent (id = ids), _); expr = value) in fs do
+                  match value with
+                  | Some value when not ids.IsEmpty -> yield! copy target (List.last ids) (sourceOf value)
+                  | _ -> () ]
+        | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident t; argExpr = args) when constructs t -> arguments (created t.idText e.Range) args
+        | SynExpr.New (targetType = t; expr = args) -> arguments (created (typeName t) e.Range) args
         | _ -> []
     let blocks = ResizeArray<CopyStatement array> ()
-    let rec walk e =
-        LargeStack.guard ()
-        match e with
-        | SynExpr.Sequential _ ->
-            let statements = ResizeArray<SynExpr> ()
-            let mutable rest = e
-            let mutable going = true
-            while going do
-                match rest with
-                | SynExpr.Sequential (expr1 = a; expr2 = b) ->
-                    statements.Add a
-                    rest <- b
-                | last ->
-                    statements.Add last
-                    going <- false
-            let block = [| for s in statements -> { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Copies = copiesOf s } |]
-            if PropertyRuns.worthReading block then blocks.Add block
-            for s in statements do walk s
-        | _ -> for c in children e do walk c
-    walk e
+    let rec block (statements: SynExpr list) =
+        let read = [| for s in statements -> { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Copies = statement s } |]
+        if PropertyRuns.worthReading read then blocks.Add read
+    and statement s =
+        let found = ResizeArray<MemberCopy> ()
+        let rec walk e =
+            LargeStack.guard ()
+            match e with
+            | SynExpr.Sequential _ -> block (sequence e)
+            | _ ->
+                found.AddRange (ownCopies e)
+                for c in children e do walk c
+        walk s
+        List.ofSeq found
+    and sequence e =
+        let statements = ResizeArray<SynExpr> ()
+        let mutable rest = e
+        let mutable going = true
+        while going do
+            match rest with
+            | SynExpr.Sequential (expr1 = a; expr2 = b) ->
+                statements.Add a
+                rest <- b
+            | last ->
+                statements.Add last
+                going <- false
+        List.ofSeq statements
+    block (sequence e)
     List.ofSeq blocks
 
 let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
@@ -1505,7 +1549,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           BodyTokens = bodyTokens structure (locals + selves) ctx.NameUses { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range))
-          CopyBlocks = copyBlocks ctx.Fields.Bare locals selves body
+          CopyBlocks = copyBlocks ctx.NameUses ctx.Fields.Bare locals selves body
           Spellings = Map.empty
           Term = termOf ctx locals helperRanges body
           References = references locals referring
@@ -1664,7 +1708,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
           BodyTokens = bodyTokens structure locals ctx.NameUses ctx.Fields body
-          CopyBlocks = c.Body |> List.collect (copyBlocks ctx.Fields.Bare locals ctx.Fields.Selves)
+          CopyBlocks = c.Body |> List.collect (copyBlocks ctx.NameUses ctx.Fields.Bare locals ctx.Fields.Selves)
           Spellings = Map.empty
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
