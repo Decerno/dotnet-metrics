@@ -1417,13 +1417,14 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     with _ -> None
 
 /// The blocks of e that copy at least two members, F#'s a; b; c chained as
-/// nested sequentials. Only fields are reached by a bare name; self is the
-/// current instance as the copies name it.
-let private copyBlocks (fields: Set<string>) (locals: Set<string>) self (e: SynExpr) =
+/// nested sequentials. Only fields are reached by a bare name; selves are
+/// the identifiers that name the current instance.
+let private copyBlocks (fields: Set<string>) (locals: Set<string>) (selves: Set<string>) (e: SynExpr) =
     let memberOf (ids: Ident list) =
         match ids with
-        | [ receiver; name ] -> Some (receiver.idText, name.idText)
-        | [ name ] when fields.Contains name.idText && not (locals.Contains name.idText) -> Some (self, name.idText)
+        | [ receiver; name ] when selves.Contains receiver.idText -> Some (Self, name.idText)
+        | [ receiver; name ] -> Some (Named receiver.idText, name.idText)
+        | [ name ] when fields.Contains name.idText && not (locals.Contains name.idText) -> Some (Self, name.idText)
         | _ -> None
     let copiesOf s =
         match s with
@@ -1504,9 +1505,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
           BodyTokens = bodyTokens structure (locals + selves) ctx.NameUses { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range))
-          CopyBlocks =
-            let self = match head with SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> receiver.idText | _ -> "this"
-            copyBlocks ctx.Fields.Bare locals self body
+          CopyBlocks = copyBlocks ctx.Fields.Bare locals selves body
           Spellings = Map.empty
           Term = termOf ctx locals helperRanges body
           References = references locals referring
@@ -1665,7 +1664,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
           BodyTokens = bodyTokens structure locals ctx.NameUses ctx.Fields body
-          CopyBlocks = c.Body |> List.collect (copyBlocks ctx.Fields.Bare locals "this")
+          CopyBlocks = c.Body |> List.collect (copyBlocks ctx.Fields.Bare locals ctx.Fields.Selves)
           Spellings = Map.empty
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with

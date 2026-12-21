@@ -175,9 +175,14 @@ type BodyToken =
     { Line: int; Text: string; Role: BodyRole; Structure: bool }
     member t.Local = t.Role = BodyRole.Local
 
-/// One member copied from a receiver to the same-named member of another,
-/// receivers as written, the current instance as this or Me.
-type MemberCopy = { Source: string; Target: string; Member: string }
+/// Whose members a copy reads or writes.
+type Receiver =
+    /// The current instance, by this, Me, a self identifier or a bare member name.
+    | Self
+    | Named of string
+
+/// One member copied from a receiver to the same-named member of another.
+type MemberCopy = { Source: Receiver; Target: Receiver; Member: string }
 
 /// A statement of a block as property copy runs read it: the members it
 /// copies, none for any other statement.
@@ -185,8 +190,8 @@ type CopyStatement = { Line: int; EndLine: int; Copies: MemberCopy list }
 
 /// Consecutive copies of distinct members from one receiver to another.
 type PropertyRun =
-    { Source: string
-      Target: string
+    { Source: Receiver
+      Target: Receiver
       Members: string list
       FromLine: int
       ToLine: int }

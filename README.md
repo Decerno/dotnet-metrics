@@ -182,6 +182,7 @@ the like are tests wherever they are.
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `repeated-bodies` | `{ "min-tokens": 0 }` |
 | `parameterized-bodies` | `{ "min-tokens": 20 }` |
+| `property-runs` | `{ "min-members": 2 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
 `duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
@@ -434,17 +435,18 @@ to one call, its arguments names, member reads or literals, as
 `_bed.Plant(s)` or F#'s `Some x`, needs the default 20 tokens even when the
 key is set lower.
 
-The **Property copy runs** section lists each run of two or more
-consecutive statements that copy members to the same-named members of
+The **Property copy runs** section lists each run of at least
+`property-runs.min-members` (default 2, at least 2) consecutive statements that copy members to the same-named members of
 another receiver, such as `target.X = source.X;` then
 `target.Y = source.Y;`: what a mapping method or copy constructor could do
 in one call. The receivers and direction must stay the same. A member read
 under another name, a transformed value, another statement or a member
 copied twice ends the run; comments and blank lines do not. Each row gives
 the receivers, the members in order and the lines the run spans, whatever
-the rest of the method holds. C# and VB take an unqualified name that is
-not a local for a member of the current instance, inherited ones included;
-F# takes its declared fields. The check follows the same test and
+the rest of the method holds. The current instance is one receiver however
+it is reached, shown as `this` or `Me`: C# and VB take an unqualified name
+that is not a local for one of its members, inherited ones included, and F#
+its declared fields and any self identifier. The check follows the same test and
 generated-file selection as repeated bodies and supplies no seeds to the
 shared statement search.
 

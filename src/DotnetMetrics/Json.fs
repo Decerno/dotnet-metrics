@@ -259,7 +259,7 @@ let private report (r: AnalysisResult) =
           (let span = copySpan (Report.isTestPlace r)
            arr (r.PropertyRuns |> Seq.map (fun (place, run) ->
                obj [ "definition", span place; "line", int' run.FromLine; "end_line", int' run.ToLine
-                     "source", str run.Source; "target", str run.Target
+                     "source", str (Report.receiverText place run.Source); "target", str (Report.receiverText place run.Target)
                      "members", arr (run.Members |> Seq.map str) ])))
           "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
           "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns

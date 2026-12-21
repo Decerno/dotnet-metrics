@@ -345,8 +345,15 @@ let renderParameterizedBodies (r: AnalysisResult) top =
            + if r.ParameterizedBodies.Length > top then $"\n{r.ParameterizedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
-let propertyIntro =
-    "Consecutive statements that copy distinct members to the same-named members of another receiver, one run a row. Most members first."
+let propertyIntro (limits: Limits) =
+    let minMembers = Thresholds.get limits "property-runs" "min-members"
+    $"Consecutive statements that copy at least {fmt minMembers} distinct members to the same-named members of another receiver, one run a row. Most members first."
+
+/// A receiver as the place's language writes the current instance.
+let receiverText (p: Place) (r: Receiver) =
+    match r with
+    | Self -> if (Language.ofPath p.Path |> Option.map _.Id) = Some "vb" then "Me" else "this"
+    | Named name -> name
 
 /// Where a run is: its definition and the lines it spans.
 let propertyLocation isTest (p: Place) (run: PropertyRun) =
@@ -354,13 +361,13 @@ let propertyLocation isTest (p: Place) (run: PropertyRun) =
 
 let renderPropertyRuns (r: AnalysisResult) top =
     let location = propertyLocation (isTestPlace r)
-    "## Property copy runs\n\n" + propertyIntro + "\n\n"
+    "## Property copy runs\n\n" + propertyIntro r.Thresholds + "\n\n"
     + (if r.PropertyRuns.IsEmpty then "_none_\n"
        else
            "| Copies | Source | Target | Members | Where |\n|---|---|---|---|---|\n"
            + (r.PropertyRuns |> List.truncate top |> List.map (fun (p, run) ->
                 let members = String.concat ", " run.Members
-                $"| {run.Members.Length} | {cell run.Source} | {cell run.Target} | {cell members} | {cell (location p run)} |\n") |> lines)
+                $"| {run.Members.Length} | {cell (receiverText p run.Source)} | {cell (receiverText p run.Target)} | {cell members} | {cell (location p run)} |\n") |> lines)
            + if r.PropertyRuns.Length > top then $"\n{r.PropertyRuns.Length - top} more in the JSON output.\n" else "")
     + "\n"
 

@@ -575,16 +575,16 @@ let wrapC (x: int) = ignore x
                     }
                 }""" ]
                 Check.equal (r.PropertyRuns |> List.map (fun (_, a) -> a.Source, a.Target, a.Members, a.FromLine, a.ToLine))
-                    [ "this", "a", [ "Red"; "Blue" ], 4, 6
-                      "b", "this", [ "Red"; "Blue" ], 8, 8
-                      "b", "a", [ "Red"; "Blue" ], 9, 9 ] ""
+                    [ Self, Named "a", [ "Red"; "Blue" ], 4, 6
+                      Named "b", Self, [ "Red"; "Blue" ], 8, 8
+                      Named "b", Named "a", [ "Red"; "Blue" ], 9, 9 ] ""
                 Check.equal r.Summary.PropertyRuns 3 ""
                 for report in [ Report.render r 10; Html.render r 10 ] do
                     Check.stringContains report "Property copy runs" ""
                     Check.stringContains report "Red, Blue" ""
                 use doc = JsonDocument.Parse (Json.render r)
                 let run = doc.RootElement.GetProperty("property_runs").[0]
-                Check.equal (run.GetProperty("source").GetString (), run.GetProperty("end_line").GetInt32 ()) ("this", 6) ""
+                Check.equal (run.GetProperty("source").GetString (), run.GetProperty("end_line").GetInt32 ()) ("this", 6) "the current instance as C# writes it"
                 Check.equal (run.GetProperty("members").GetArrayLength ()) 2 ""
             }
             test "copies need same-named members on one pair of receivers" {
@@ -620,6 +620,36 @@ let flow (a: A) (b: A) =
     a.Green <- b.Green
 """ ]
                 Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Red"; "Blue" ] ""
+            }
+            test "the current instance is the same receiver however it is reached" {
+                let fs = """module M
+type Fish() =
+    member val Size = 0 with get, set
+    member val Tag = "" with get, set
+    member x.CopyFrom (s: Fish) =
+        x.Size <- s.Size
+        x.Tag <- s.Tag
+"""
+                let vb = """Class Fish
+    Property Size As Integer
+    Property Tag As String
+    Sub CopyFrom(s As Fish)
+        Me.Size = s.Size
+        Tag = s.Tag
+    End Sub
+End Class"""
+                for path, source in [ "A.fs", fs; "A.vb", vb ] do
+                    let _, run = List.exactlyOne (analyze [ path, source ]).PropertyRuns
+                    Check.equal (run.Source, run.Target, run.Members) (Named "s", Self, [ "Size"; "Tag" ]) path
+                Check.stringContains (Report.render (analyze [ "A.vb", vb ]) 10) "| 2 | s | Me | Size, Tag |" ""
+            }
+            test "a run copies at least min-members members" {
+                let files = [ "A.cs", "class A { void Two(A a, A b) { a.R = b.R; a.S = b.S; } void Three(A a, A b) { a.R = b.R; a.S = b.S; a.T = b.T; } }" ]
+                Check.equal (analyze files).PropertyRuns.Length 2 ""
+                let three = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "property-runs" "min-members" 3.0 }
+                Check.equal (three.PropertyRuns |> List.map (fun (p, _) -> p.Name)) [ "A.Three" ] ""
+                for bad in [ 1.0; 2.5 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "property-runs" "min-members" bad)) (string bad)
             }
             test "test and generated files are left out unless asked for" {
                 let code name = $"class {name} {{ void Copy(X a, X b) {{ a.R = b.R; a.S = b.S; }} }}"

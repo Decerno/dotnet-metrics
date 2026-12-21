@@ -221,12 +221,12 @@ let private parameterizedSection (r: AnalysisResult) top =
 let private propertySection (r: AnalysisResult) top =
     let location = Report.propertyLocation (Report.isTestPlace r)
     section "property-runs" "Property copy runs"
-        [ para Report.propertyIntro
+        [ para (Report.propertyIntro r.Thresholds)
           (if r.PropertyRuns.IsEmpty then em "none"
            else
                Many [ table sortable [ "Copies"; "Source"; "Target"; "Members"; "Where" ]
                           [ for p, run in List.truncate top r.PropertyRuns ->
-                                [ intCell run.Members.Length; textCell run.Source; textCell run.Target
+                                [ intCell run.Members.Length; textCell (Report.receiverText p run.Source); textCell (Report.receiverText p run.Target)
                                   textCell (String.concat ", " run.Members); textCell (location p run) ] ]
                       moreLine top r.PropertyRuns.Length ]) ]
 

@@ -946,15 +946,20 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
+let private sameReceiver a b =
+    match a, b with
+    | Named x, Named y -> sameName "vb" x y
+    | _ -> a = b
+
 /// The member an assignment side names: one of a named receiver or of Me,
 /// or a name that is no local. locals are in lower case.
 let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
     match e with
-    | :? IdentifierNameSyntax as i when not (locals.Contains (lower i.Identifier.ValueText)) -> Some ("Me", i.Identifier.ValueText)
+    | :? IdentifierNameSyntax as i when not (locals.Contains (lower i.Identifier.ValueText)) -> Some (Self, i.Identifier.ValueText)
     | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
         match m.Expression with
-        | :? IdentifierNameSyntax as i -> Some (i.Identifier.ValueText, m.Name.Identifier.ValueText)
-        | :? MeExpressionSyntax -> Some ("Me", m.Name.Identifier.ValueText)
+        | :? IdentifierNameSyntax as i -> Some (Named i.Identifier.ValueText, m.Name.Identifier.ValueText)
+        | :? MeExpressionSyntax -> Some (Self, m.Name.Identifier.ValueText)
         | _ -> None
     | _ -> None
 
@@ -962,7 +967,7 @@ let private copiesOf locals (s: StatementSyntax) =
     match s with
     | :? AssignmentStatementSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentStatement ->
         match memberOf locals a.Left, memberOf locals a.Right with
-        | Some (target, name), Some (source, other) when sameName "vb" name other && not (sameName "vb" source target) ->
+        | Some (target, name), Some (source, other) when sameName "vb" name other && not (sameReceiver source target) ->
             [ { Source = source; Target = target; Member = name } ]
         | _ -> []
     | _ -> []

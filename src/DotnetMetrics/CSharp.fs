@@ -768,14 +768,14 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
 
 
 /// The member an assignment side names: one of a named receiver or of this,
-/// or a name that is no local.
+/// or a name that is no local, which C# reaches through this.
 let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
     match e with
-    | :? IdentifierNameSyntax as i when not (locals.Contains i.Identifier.ValueText) -> Some ("this", i.Identifier.ValueText)
+    | :? IdentifierNameSyntax as i when not (locals.Contains i.Identifier.ValueText) -> Some (Self, i.Identifier.ValueText)
     | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
         match m.Expression with
-        | :? IdentifierNameSyntax as i -> Some (i.Identifier.ValueText, m.Name.Identifier.ValueText)
-        | :? ThisExpressionSyntax -> Some ("this", m.Name.Identifier.ValueText)
+        | :? IdentifierNameSyntax as i -> Some (Named i.Identifier.ValueText, m.Name.Identifier.ValueText)
+        | :? ThisExpressionSyntax -> Some (Self, m.Name.Identifier.ValueText)
         | _ -> None
     | _ -> None
 
