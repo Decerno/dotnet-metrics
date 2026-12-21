@@ -586,12 +586,44 @@ let private labelled (kind: SyntaxKind) (keywords: SyntaxKind list) =
 
 let private spelled (kind: SyntaxKind) = labelled kind []
 
+/// Is the expression a Boolean, never Nothing, by its syntax alone? A comparison
+/// isn't: with a nullable operand it can be Nothing.
+let rec private boolean (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> boolean p.Expression
+    | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.AndAlsoExpression || b.IsKind SyntaxKind.OrElseExpression ->
+        boolean b.Left && boolean b.Right
+    | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression -> boolean u.Operand
+    | _ ->
+        match e.Kind () with
+        | SyntaxKind.IsExpression
+        | SyntaxKind.IsNotExpression
+        | SyntaxKind.TypeOfIsExpression
+        | SyntaxKind.TypeOfIsNotExpression
+        | SyntaxKind.TrueLiteralExpression
+        | SyntaxKind.FalseLiteralExpression -> true
+        | _ -> false
+
+/// A Not the rewrites may read as a logical one: of a Boolean, or of = or <>,
+/// which Not (a = b) as a <> b keeps right when either is Nothing. Any other
+/// Not may be bitwise, or of Nothing, so If Not c Then A Else B isn't If c Then B Else A.
+let private logicalNot (n: SyntaxNode) =
+    match n with
+    | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression ->
+        let operand = match u.Operand with :? ParenthesizedExpressionSyntax as p -> p.Expression | o -> o
+        boolean operand || operand.IsKind SyntaxKind.EqualsExpression || operand.IsKind SyntaxKind.NotEqualsExpression
+    | _ -> false
+
+let private logicalMark = " logical"
+
 let private rewrites =
     let node kind keywords kids = Canonical.Node (labelled kind keywords, kids)
     let slot = Canonical.Slot
     let isNot = labelled SyntaxKind.IsNotExpression [ SyntaxKind.IsNotKeyword ]
     let is = labelled SyntaxKind.IsExpression [ SyntaxKind.IsKeyword ]
-    let negation = node SyntaxKind.NotExpression [ SyntaxKind.NotKeyword ] [ slot Canonical.Role.Operand ]
+    let notText = Terms.labelText (labelled SyntaxKind.NotExpression [ SyntaxKind.NotKeyword ])
+    let negation = Canonical.Node (Terms.label (notText + logicalMark), [ slot Canonical.Role.Operand ])
     let ifElse block keywords condition elseClause =
         node block keywords [ condition; slot Canonical.Role.Then; elseClause [ slot Canonical.Role.Else ] ]
     Canonical.rewrites
@@ -738,6 +770,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
                         count <- count + 1
                     | _ -> word t |> Option.iter (fun w -> words.Append(' ').Append w |> ignore)
             close ()
+            if logicalNot n then words.Append logicalMark |> ignore
             match n with
             | :? WithBlockSyntax
             | :? ConditionalAccessExpressionSyntax -> targets <- targetsLeft
