@@ -86,7 +86,11 @@ type Shown = { Text: string; AsWritten: bool }
 let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) array) =
     let ends = Terms.ends term
     let holes = List<struct (int * int * int)> ()
-    let copies = term.Echoes |> Array.groupBy (fun e -> struct (e.Start, e.Length)) |> dict
+    // a copy outside the roots is of code the pattern doesn't show, as the
+    // x + 1 of x = x + 1 is to a pattern of x alone
+    let shown (e: Echo) =
+        roots |> Array.exists (fun (struct (_, at)) -> e.CopyStart >= term.Starts[at] && e.CopyStart + e.CopyLength <= term.Starts[at] + term.Lengths[at])
+    let copies = term.Echoes |> Array.filter shown |> Array.groupBy (fun e -> struct (e.Start, e.Length)) |> dict
     let mutable asWritten = true
     let rec walk p i =
         match p with
