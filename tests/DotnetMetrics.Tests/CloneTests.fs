@@ -764,6 +764,13 @@ let interrupted (t: Fish) (s: Fish) =
                     let source = $"class A {{ void Copy(A t, A s) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}"
                     Check.isEmpty (analyze [ "A.cs", source ]).PropertyRuns gap
             }
+            test "a chain of ?. ends a copy run as its first receiver does, and the file is read" {
+                for gap, members in [ "s?.Inner?.Reset()", []; "t?.Inner?[0]?.Reset()", []; "u?.Inner?.Reset()", [ [ "X"; "Y" ] ] ] do
+                    let source = $"class A {{ void Copy(A t, A s, A u) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}"
+                    let r = analyze [ "A.cs", source ]
+                    Check.isEmpty r.Errors gap
+                    Check.equal (r.PropertyRuns |> List.map (fun (_, run) -> run.Members)) members gap
+            }
             test "tuple assignments to either receiver end a copy run" {
                 for gap in [ "(s, u) = (u, s)"; "(u, (t, v)) = (v, (u, t))" ] do
                     let source = $"class A {{ void Copy(A t, A s, A u, A v) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}"

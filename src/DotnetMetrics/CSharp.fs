@@ -835,8 +835,11 @@ let rec private objectOf (e: ExpressionSyntax) =
     | :? ElementAccessExpressionSyntax as a -> objectOf a.Expression
     | :? MemberBindingExpressionSyntax
     | :? ElementBindingExpressionSyntax ->
+        // the ?. a binding follows: in a?.b?.Run(), .b starts the inner one and follows a's
         e.Ancestors ()
-        |> Seq.tryPick (function :? ConditionalAccessExpressionSyntax as c -> Some (objectOf c.Expression) | _ -> None)
+        |> Seq.tryPick (function
+            | :? ConditionalAccessExpressionSyntax as c when c.WhenNotNull.Span.Contains e.Span -> Some (objectOf c.Expression)
+            | _ -> None)
         |> Option.defaultValue []
     | :? ConditionalAccessExpressionSyntax as c -> objectOf c.Expression
     | :? ParenthesizedExpressionSyntax as p -> objectOf p.Expression
