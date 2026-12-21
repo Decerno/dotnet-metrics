@@ -76,16 +76,27 @@ let private statementMarks (term: Term) (ends: int array) (roots: int array) =
                       struct (term.Starts[child], (if k = 1 then firstMark else laterMark))
                       child <- ends[child] ]
 
+/// A pattern as the code of one of its uses: as written unless a variable
+/// stands where its use reads code spelled otherwise, as x is null's null.
+type Shown = { Text: string; AsWritten: bool }
+
 /// The pattern as the code of one of its uses, in a file of syntax, reads, its
 /// variables ?a, ?b and so on: each root pattern at its node, a run's elements
-/// one after another.
+/// one after another, and at each copy of a node's code a rewrite dropped.
 let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) array) =
     let ends = Terms.ends term
     let holes = List<struct (int * int * int)> ()
+    let copies = term.Echoes |> Array.groupBy (fun e -> struct (e.Start, e.Length)) |> dict
+    let mutable asWritten = true
     let rec walk p i =
         match p with
         | PWhole _ -> ()
-        | PVar v -> holes.Add (struct (term.Starts[i], term.Lengths[i], v))
+        | PVar v ->
+            holes.Add (struct (term.Starts[i], term.Lengths[i], v))
+            match copies.TryGetValue (struct (term.Starts[i], term.Lengths[i])) with
+            | true, es -> for e in es do holes.Add (struct (e.CopyStart, e.CopyLength, v))
+            | _ -> ()
+            asWritten <- asWritten && term.Flags[i] &&& TermFlags.Respelled = TermFlags.None
         | PNode (_, kids) ->
             let mutable child = i + 1
             for k in kids do
@@ -124,4 +135,4 @@ let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) a
             text.Append(source, from, s - from).Append shown |> ignore
             from <- s + l
     text.Append (source, from, stop - from) |> ignore
-    oneLine syntax (string text)
+    { Text = oneLine syntax (string text); AsWritten = asWritten }

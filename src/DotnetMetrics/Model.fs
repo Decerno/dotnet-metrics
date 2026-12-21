@@ -122,6 +122,9 @@ type TermFlags =
     /// The locals declared under it end with it, as a lambda's parameters do,
     /// unless they are a Declares node's Outlives.
     | Scope = 256us
+    /// Written otherwise in the source, as x is null's null: a parameter
+    /// can't take its text's place.
+    | Respelled = 512us
 
 /// How a language's syntax tree holds successive statements.
 type StatementLayout =
@@ -129,6 +132,10 @@ type StatementLayout =
     | Listed
     /// As a chain of nested sequences, each a statement and the rest, as F# does.
     | Chained
+
+/// Where a node's code is written again in the source, by spans.
+[<Struct>]
+type Echo = { Start: int; Length: int; CopyStart: int; CopyLength: int }
 
 /// A definition's body as a tree of syntax nodes, in preorder. A node's label
 /// is its kind and the words it holds, as an index into Terms.labels; its
@@ -143,7 +150,10 @@ type Term =
       Lengths: int array
       /// Per node, the nodes of the code as written that a rewrite folded
       /// into it, as !(a == b) is a != b: sizes count them.
-      Folded: int array }
+      Folded: int array
+      /// The copies of nodes' code a rewrite dropped, as x += e is
+      /// x = x + e: a parameter at a node goes at its copy too.
+      Echoes: Echo array }
 
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
