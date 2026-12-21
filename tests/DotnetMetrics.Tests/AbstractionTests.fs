@@ -931,6 +931,12 @@ let canonical =
             Check.equal uses 2 found
             Check.isFalse (found.StartsWith "if (?a) Hold") "a variable can't stand for a != b read as =="
         }
+        test "A pattern inside a rewritten assignment's target shows none of its value" {
+            let chain x = $"{x}.Customer.Account.Ledger.Entries.Last.Balance"
+            let o, p, q = chain "o", chain "p", chain "q"
+            let found = foundIn (inCs [ "M0", "Order o, int b", $"{o} = {o} + b;"; "M1", "Order p", $"Log({p});"; "M2", "Order q", $"Audit({q});" ])
+            Check.equal found [ "?a.Customer.Account.Ledger.Entries.Last", 3, 10 ] ""
+        }
         test "C#: && and || keep their operands' order, so copies whose operands differ match" {
             let captcha = [ for page in [ "Blog"; "Vendor"; "Contact"; "Newsletter"; "Wishlist" ] -> $"if (_captcha.Enabled && _captcha.ShowOn{page} && !valid) Fail(Messages.Captcha, Level.High);" ]
             Check.contains (foundIn (spellings "bool valid" captcha)) ("if (_captcha.Enabled && ?a && !?b) Fail(Messages.Captcha, Level.High);", 5, 15) "captcha"
