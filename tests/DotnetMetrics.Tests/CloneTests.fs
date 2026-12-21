@@ -477,6 +477,8 @@ Public Class Shelf
     End Function
 End Class"""
                 Check.equal (calls "A.vb" vb "Pick") [ "find" ] "a local, field or property is indexed"
+                let member' = "Class A\n    Sub F(log As Logger)\n        Dim write = 1\n        log.Write(write)\n    End Sub\nEnd Class"
+                Check.equal (calls "A.vb" member' "F") [ "write" ] "a member named like a local is still called"
                 Check.equal (calls "A.fs" "module M\nlet f (xs: int list) = g xs[0] + h [ 0 ]" "f") [ "g"; "h" ] "xs[0] indexes, h [ 0 ] applies"
                 Check.equal (calls "A.cs" "class A { int[] xs; int F() => xs[0] + G(0); }" "F") [ "G" ] "C# indexes with its own syntax"
             }

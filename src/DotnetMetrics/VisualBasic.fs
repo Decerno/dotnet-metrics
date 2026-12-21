@@ -170,7 +170,7 @@ let private valuesOf (nodes: SyntaxNode seq) =
 /// is a label, and so is the receiver of a member that a type of the file
 /// declares Shared under that receiver's name. VB indexes and calls alike:
 /// a local, or a field or property the file declares, is indexed.
-let private says (statics: Dictionary<string, HashSet<string>>) (isValue: string -> bool) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+let private says (statics: Dictionary<string, HashSet<string>>) (values: HashSet<string>) (isLocal: string -> bool) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
     match n with
     | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
         match name.Parent with
@@ -179,8 +179,8 @@ let private says (statics: Dictionary<string, HashSet<string>>) (isValue: string
     | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
     | :? InvocationExpressionSyntax as call ->
         match call.Expression with
-        | :? SimpleNameSyntax as s when not (isValue s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
-        | :? MemberAccessExpressionSyntax as m when not (isValue m.Name.Identifier.ValueText) -> mark m.Name.Identifier NameUse.Call
+        | :? SimpleNameSyntax as s when not (isLocal s.Identifier.ValueText || values.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? MemberAccessExpressionSyntax as m when not (values.Contains m.Name.Identifier.ValueText) -> mark m.Name.Identifier NameUse.Call
         | _ -> ()
     | :? MemberAccessExpressionSyntax as m ->
         match m.Expression with
@@ -1093,8 +1093,8 @@ let private unitOf fieldsOf statics (values: HashSet<string>) (marks: Set<string
         | _ -> ts
     let ls = locals n
     let lowered = Set.map lower ls
-    let isValue name = lowered.Contains (lower name) || values.Contains name
-    let bodyTokens = bodyTokens structure lowered (nameUses (says statics isValue) n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
+    let isLocal name = lowered.Contains (lower name)
+    let bodyTokens = bodyTokens structure lowered (nameUses (says statics values isLocal) n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
