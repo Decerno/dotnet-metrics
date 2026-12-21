@@ -299,39 +299,73 @@ let private touchesOf (run: Statement array) =
             add written v k)
     { Any = any; Written = written }
 
-/// One side of a match being made: where it starts, and the statements it
-/// steps over.
+/// One side of a match being made: where it starts, and how many of the
+/// statements it steps over touch each local, and write it.
 type private Side =
     { Run: Statement array
       Touches: Touches
       From: int
-      Skipped: HashSet<int> }
+      SkippedTouch: Dictionary<int, int>
+      SkippedWrite: Dictionary<int, int> }
 
-    /// Does a matched statement from From up to before k touch local, as
-    /// within finds it? Those from past up to k are being stepped over.
-    member x.MatchedTouch (within: Dictionary<int, List<int>>) local past k =
+    /// Does a matched statement from From up to past touch local, as within
+    /// finds it? Every statement stepped over so far lies there too.
+    member x.MatchedTouch (within: Dictionary<int, List<int>>) (skipped: Dictionary<int, int>) local past =
         match within.TryGetValue local with
         | true, ks ->
-            let mutable i = ks.BinarySearch x.From
-            if i < 0 then i <- ~~~i
-            let mutable found = false
-            while not found && i < ks.Count && ks[i] < k do
-                found <- ks[i] < past && not (x.Skipped.Contains ks[i])
-                i <- i + 1
-            found
+            let at p = let i = ks.BinarySearch p in if i < 0 then ~~~i else i
+            at past - at x.From > skipped.GetValueOrDefault local
         | _ -> false
 
     member x.Gap past k =
         let s = x.Run[k]
-        if s.Writes |> Seq.exists (fun v -> x.MatchedTouch x.Touches.Any v past k) then WritesRun
-        elif s.Reads |> Seq.exists (fun v -> x.MatchedTouch x.Touches.Written v past k) then ReadsRun
+        if s.Writes |> Seq.exists (fun v -> x.MatchedTouch x.Touches.Any x.SkippedTouch v past) then WritesRun
+        elif s.Reads |> Seq.exists (fun v -> x.MatchedTouch x.Touches.Written x.SkippedWrite v past) then ReadsRun
         else Independent
 
     /// Can the run step over the statements from past up to next?
     member x.Bridges past next = Seq.forall (fun k -> x.Gap past k = Independent) (seq { past .. next - 1 })
 
     member x.Skip past next =
-        for k in past .. next - 1 do x.Skipped.Add k |> ignore
+        let count (d: Dictionary<int, int>) v = d[v] <- d.GetValueOrDefault v + 1
+        for k in past .. next - 1 do
+            let s = x.Run[k]
+            for v in s.Reads do count x.SkippedTouch v
+            for v in s.Writes do
+                if not (s.Reads.Contains v) then count x.SkippedTouch v
+                count x.SkippedWrite v
+
+/// For each statement of other, the last of run alike to one of other's
+/// from there on: as far into run as a match starting there can end.
+let private reach (run: Statement array) (other: Statement array) =
+    let lastAt = Dictionary<int64, int> ()
+    other |> Array.iteri (fun j s -> lastAt[s.Key] <- j)
+    let furthest = Array.create (other.Length + 1) -1
+    run |> Array.iteri (fun i s ->
+        match lastAt.TryGetValue s.Key with
+        | true, j -> furthest[j] <- max furthest[j] i
+        | _ -> ())
+    for j in other.Length - 1 .. -1 .. 0 do
+        furthest[j] <- max furthest[j] furthest[j + 1]
+    furthest
+
+/// The furthest any match found so far ends, of those starting at or
+/// before a position.
+type private Furthest (size: int) =
+    let tree = Array.create (size + 1) -1
+
+    member _.Add start last =
+        let mutable p = start + 1
+        while p <= size do
+            tree[p] <- max tree[p] last
+            p <- p + (p &&& -p)
+
+    member _.UpTo start =
+        let mutable p, best = start + 1, -1
+        while p > 0 do
+            best <- max best tree[p]
+            p <- p - (p &&& -p)
+        best
 
 /// A match as stretches of statements alike in a row: where each starts in
 /// either run, and how many it holds.
@@ -343,7 +377,10 @@ type private Segments = List<struct (int * int * int)>
 /// statements the run can do without. Only matches that skip some are kept:
 /// stretches finds those in a row. As there, a start is looked up by its key
 /// and the key before it, and a stretch's length found by comparing hashes;
-/// a step that skips tries O(maxGap²) pairs.
+/// a step that skips tries O(maxGap²) pairs. A start goes unwalked where
+/// matches found before it, starting no later on each side, end as far as
+/// one from there could: longest would drop its match, and every start it
+/// would step to goes unwalked too.
 let private matches maxGap (a: Statement array) (b: Statement array) =
     let alike i j = i < a.Length && j < b.Length && a[i].Key = b[j].Key
     let keysA, keysB = PrefixHash.stretches (a |> Array.map (fun s -> uint64 s.Key)), PrefixHash.stretches (b |> Array.map (fun s -> uint64 s.Key))
@@ -371,15 +408,6 @@ let private matches maxGap (a: Statement array) (b: Statement array) =
             match byPrevious.TryGetValue b[j - 1].Key with
             | true, js -> js.Add j
             | _ -> byPrevious[b[j - 1].Key] <- List [ j ])
-    let startsAt i =
-        [ match firsts.TryGetValue a[i].Key with
-          | true, j -> j
-          | _ -> ()
-          match inB.TryGetValue a[i].Key with
-          | true, byPrevious ->
-              for KeyValue (previous, js) in byPrevious do
-                  if i = 0 || previous <> a[i - 1].Key then yield! js
-          | _ -> () ]
     // the skips of a step, fewest first, and as even between the sides as can be
     let steps =
         [| for cost in 1 .. 2 * maxGap do
@@ -388,35 +416,55 @@ let private matches maxGap (a: Statement array) (b: Statement array) =
     let touchesA, touchesB = lazy (touchesOf a), lazy (touchesOf b)
     let reached = HashSet<struct (int * int)> ()
     let found = List<Segments> ()
+    let reachA, reachB = reach a b, reach b a
+    let mutable furthestA = -1
+    let furthestB = Furthest b.Length
+    // The furthest ends only grow, and with j reachA falls and
+    // furthestB.UpTo rises: once a start is dropped, so is every later one
+    // with the same i and a greater j.
+    let dropped i j = reachA[j] <= furthestA && reachB[i] <= furthestB.UpTo j
+    let walk i j =
+        let segments = Segments ()
+        let side run (touches: Lazy<Touches>) from = { Run = run; Touches = touches.Value; From = from; SkippedTouch = Dictionary (); SkippedWrite = Dictionary () }
+        let sa, sb = side a touchesA i, side b touchesB j
+        let mutable x, y = i, j
+        let mutable going = true
+        while going do
+            let n = alikeFrom x y
+            segments.Add (struct (x, y, n))
+            let last, lastB = x + n - 1, y + n - 1
+            let next =
+                steps |> Array.tryPick (fun (struct (di, dj)) ->
+                    let i', j' = last + 1 + di, lastB + 1 + dj
+                    if alike i' j' && sa.Bridges (last + 1) i' && sb.Bridges (lastB + 1) j' then Some (struct (i', j')) else None)
+            match next with
+            | Some (struct (i', j')) ->
+                sa.Skip (last + 1) i'
+                sb.Skip (lastB + 1) j'
+                reached.Add (struct (i', j')) |> ignore
+                x <- i'
+                y <- j'
+            | None ->
+                going <- false
+                if segments.Count > 1 then
+                    found.Add segments
+                    furthestA <- max furthestA last
+                    furthestB.Add j lastB
+    let start i j = if not (reached.Contains (struct (i, j))) then walk i j
     if maxGap > 0 then
         for i in 0 .. a.Length - 1 do
-            for j in startsAt i do
-                if not (reached.Contains (struct (i, j))) then
-                    let segments = Segments ()
-                    let mutable sideA, sideB = None, None
-                    let mutable x, y = i, j
-                    let mutable going = true
-                    while going do
-                        let n = alikeFrom x y
-                        let sa = sideA |> Option.defaultWith (fun () -> { Run = a; Touches = touchesA.Value; From = i; Skipped = HashSet () })
-                        let sb = sideB |> Option.defaultWith (fun () -> { Run = b; Touches = touchesB.Value; From = j; Skipped = HashSet () })
-                        sideA <- Some sa
-                        sideB <- Some sb
-                        segments.Add (struct (x, y, n))
-                        let last, lastB = x + n - 1, y + n - 1
-                        let next =
-                            steps |> Array.tryPick (fun (struct (di, dj)) ->
-                                let i', j' = last + 1 + di, lastB + 1 + dj
-                                if alike i' j' && sa.Bridges (last + 1) i' && sb.Bridges (lastB + 1) j' then Some (struct (i', j')) else None)
-                        match next with
-                        | Some (struct (i', j')) ->
-                            sa.Skip (last + 1) i'
-                            sb.Skip (lastB + 1) j'
-                            reached.Add (struct (i', j')) |> ignore
-                            x <- i'
-                            y <- j'
-                        | None -> going <- false
-                    if segments.Count > 1 then found.Add segments
+            match firsts.TryGetValue a[i].Key with
+            | true, j -> if not (dropped i j) then start i j
+            | _ -> ()
+            match inB.TryGetValue a[i].Key with
+            | true, byPrevious ->
+                for KeyValue (previous, js) in byPrevious do
+                    if i = 0 || previous <> a[i - 1].Key then
+                        let mutable k = 0
+                        while k < js.Count && not (dropped i js[k]) do
+                            start i js[k]
+                            k <- k + 1
+            | _ -> ()
     found
 
 /// The positions a match holds on either side.

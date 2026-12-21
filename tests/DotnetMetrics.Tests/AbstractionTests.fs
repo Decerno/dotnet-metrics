@@ -867,6 +867,14 @@ let tests =
                 Check.isLessThan clock.Elapsed.TotalSeconds 20.0 "every pair of alike statements, each matched apart, is quadratic"
                 Check.equal (r.SharedRuns.Value |> List.map _.Gaps |> List.max) 40 "the whole run, past every gap"
             }
+            test "two long bodies, each a shared statement then one of its own over and over, pair in linear time" {
+                let alternating save own = copies "" $"        Store.Save({save}Level.Info, Clock.Now);\n        {own}\n" 2500
+                for save, own, slow in [ "k, ", "Log.Note(k, 1);", "walking from every pair of saves took 19 s"
+                                         "", "k = k + 1;", "reading every skipped write of k anew took 170 s" ] do
+                    let runs, seconds = runsOfCopies (alternating save own) (alternating save "Clock.Tick();")
+                    Check.isLessThan seconds 10.0 slow
+                    Check.isEmpty runs "a save in every other statement is too sparse"
+            }
         ]
         test "VB: a run takes the declarations only it uses" {
             let a = sharedRuns (sharedVbRun (fun x -> $"Done({x})")) |> List.find (fun a -> a.Pattern.StartsWith "Dim ")
