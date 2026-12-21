@@ -941,9 +941,21 @@ let canonical =
             Check.equal (sharedVb "o As Order" [ [ "o.Total += Fee(o.Lines, Region.Default, Clock.Now)" ]; [ "o.Total = o.Total + Fee(o.Lines, Region.Default, Clock.Now)" ] ]) ("?a.Total += Fee(?a.Lines, Region.Default, Clock.Now)", 2) "+="
             let ifElse condition a b = [ $"If {condition} Then"; $"    {a}"; "Else"; $"    {b}"; "End If" ]
             let ship, hold = "Ship(o, Carrier.Default, Clock.Now)", "Hold(o, Reason.Unpaid, Clock.Now)"
-            let found, uses = sharedVb "o As Order" [ ifElse "o.Paid" ship hold; ifElse "Not o.Paid" hold ship ]
+            let found, uses = sharedVb "o As Order" [ ifElse "TypeOf o Is Refund" ship hold; ifElse "Not TypeOf o Is Refund" hold ship ]
             Check.equal uses 2 found
-            Check.stringStarts found "If ?a.Paid Then" "If Not"
+            Check.stringStarts found "If TypeOf ?a Is Refund Then" "If Not"
+        }
+        test "VB: If Not c swaps its branches only where c is a Boolean by its syntax" {
+            let vbTerm body = termOf "A.vb" $"Class A\n    Sub M(o As Order, flag, x)\n        {body}\n    End Sub\nEnd Class\n"
+            let swaps c = vbTerm $"If Not {c} Then Hold(o) Else Ship(o)" = vbTerm $"If {c} Then Ship(o) Else Hold(o)"
+            Check.isFalse (swaps "flag") "Not of a Boolean? or an Integer"
+            Check.isFalse (swaps "(x = 1)") "a comparison may be Nothing"
+            Check.isFalse (swaps "(x < 1 AndAlso o.Owner Is Nothing)") "AndAlso of a comparison"
+            Check.isTrue (swaps "TypeOf o Is Refund") "TypeOf"
+            Check.isTrue (swaps "(o.Owner Is Nothing OrElse TypeOf o Is Refund)") "OrElse of Booleans"
+            Check.isTrue (swaps "(Not o.Owner Is Nothing AndAlso True)") "Not and a literal"
+            Check.equal (vbTerm "If Not (x Is Nothing) Then Hold(o) Else Ship(o)") (vbTerm "If x IsNot Nothing Then Hold(o) Else Ship(o)") "Not Is as IsNot"
+            Check.equal (vbTerm "Log(Not (x = 1))") (vbTerm "Log(x <> 1)") "Not = as <>"
         }
         test "F#: flipped comparisons, not, null tests and if not are spelled one way" {
             let fs = termOf "A.fs"
