@@ -98,16 +98,21 @@ let private namesOther (id: IdentifierNameSyntax) =
 
 let private lower (name: string) = name.ToLowerInvariant ()
 
-let private fields (t: TypeBlockSyntax) =
+let private typeKey (t: TypeBlockSyntax) =
+    let arity = if isNull t.BlockStatement.TypeParameterList then 0 else t.BlockStatement.TypeParameterList.Parameters.Count
+    $"{lower t.BlockStatement.Identifier.ValueText}`{arity}"
+
+let private fields (declared: TypeBlockSyntax) =
     seq {
-        for memberNode in t.Members do
-            match memberNode with
-            | :? FieldDeclarationSyntax as f ->
-                for d in f.Declarators do
-                    for v in d.Names do yield lower v.Identifier.ValueText
-            | :? PropertyStatementSyntax as p -> yield lower p.Identifier.ValueText
-            | :? PropertyBlockSyntax as p -> yield lower p.PropertyStatement.Identifier.ValueText
-            | _ -> ()
+        for t in parts typeKey declared do
+            for memberNode in t.Members do
+                match memberNode with
+                | :? FieldDeclarationSyntax as f ->
+                    for d in f.Declarators do
+                        for v in d.Names do yield lower v.Identifier.ValueText
+                | :? PropertyStatementSyntax as p -> yield lower p.Identifier.ValueText
+                | :? PropertyBlockSyntax as p -> yield lower p.PropertyStatement.Identifier.ValueText
+                | _ -> ()
     }
     |> Set.ofSeq
     |> fun names -> { Bare = names; Qualified = names; Selves = set [ "me"; "myclass" ] }

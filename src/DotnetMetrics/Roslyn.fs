@@ -48,3 +48,7 @@ let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Syntax.FieldScope) =
                     Some fields
             | _ -> None)
         |> Option.defaultValue Syntax.FieldScope.empty
+
+/// The declarations of t's type under t's parent: the parts of a partial type.
+let parts<'t when 't :> SyntaxNode> (key: 't -> string) (t: 't) =
+    t.Parent.ChildNodes () |> Seq.choose (function :? 't as part when key part = key t -> Some part | _ -> None)

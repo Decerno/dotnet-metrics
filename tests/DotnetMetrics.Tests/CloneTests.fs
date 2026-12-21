@@ -551,6 +551,37 @@ type Store(port: IStore) =
 """ ]
                 Check.isEmpty r.RepeatedBodies "an unqualified member name is something else"
             }
+            test "fields declared in another part of a partial type in the file count" {
+                let cs = analyze [ "Kettle.cs", """class Thermostat {
+                    double _low;
+                    double LowF() { var c = _low; return c * 9 / 5 + 32; }
+                }
+                partial class Kettle { double _water; }
+                partial class Kettle {
+                    double WaterF() { var c = _water; return c * 9 / 5 + 32; }
+                }
+                class Base { protected int _count; }
+                class Derived : Base {
+                    int CountF() { var c = _count; return c * 9 / 5 + 32; }
+                }""" ]
+                let g = List.exactlyOne cs.RepeatedBodies
+                Check.equal (g.Definitions |> List.map _.Name) [ "Thermostat.LowF"; "Kettle.WaterF" ] "inherited fields stay out"
+                let vbSource = """Class Thermostat
+    Private _low As Double
+    Function LowF() As Double
+        Return _low * 9 + 32
+    End Function
+End Class
+Partial Class Kettle
+    Private _water As Double
+End Class
+Class Kettle
+    Function WaterF() As Double
+        Return _water * 9 + 32
+    End Function
+End Class"""
+                Check.equal (List.exactlyOne (analyze [ "Kettle.vb", vbSource ]).RepeatedBodies).Match FieldsRenamed "VB"
+            }
             test "test and generated file selection applies to renamed fields" {
                 let source cls = $"class {cls} {{ IStore port{cls}; void Run() {{ port{cls}.Save(); }} }}"
                 let files = [ "A.cs", source "A"; "tests/B.cs", source "B"; "C.g.cs", source "C" ]

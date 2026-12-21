@@ -361,8 +361,9 @@ as fields. A local name takes priority over an unqualified field. The field comp
 declared fields. Named arguments, initializer members, record labels and
 types are not fields.
 Members on other objects retain their names.
-This is a syntax check. It cannot see inherited members declared in another
-file or members declared in another part of a partial type.
+It merges the parts of a partial type declared side by side in one file.
+This is a syntax check. It cannot see inherited members, or members declared
+in a part of a partial type in another file.
 
 Both comparisons include short and common bodies. Empty bodies are skipped,
 and so are bodies that only read, write or return one name, such as

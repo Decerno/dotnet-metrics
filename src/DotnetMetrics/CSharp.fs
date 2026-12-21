@@ -96,16 +96,19 @@ let private namesOther (id: IdentifierNameSyntax) =
     | :? AssignmentExpressionSyntax as a -> obj.ReferenceEquals (a.Left, id) && a.Parent :? InitializerExpressionSyntax
     | _ -> SyntaxFacts.IsInTypeOnlyContext id
 
-let private fields (t: TypeDeclarationSyntax) =
+let private typeKey (t: TypeDeclarationSyntax) = $"{t.Identifier.Text}`{t.Arity}"
+
+let private fields (declared: TypeDeclarationSyntax) =
     seq {
-        if not (isNull t.ParameterList) then
-            for p in t.ParameterList.Parameters do yield p.Identifier.Text
-        for memberNode in t.Members do
-            match memberNode with
-            | :? FieldDeclarationSyntax as f ->
-                for v in f.Declaration.Variables do yield v.Identifier.Text
-            | :? PropertyDeclarationSyntax as p -> yield p.Identifier.Text
-            | _ -> ()
+        for t in parts typeKey declared do
+            if not (isNull t.ParameterList) then
+                for p in t.ParameterList.Parameters do yield p.Identifier.Text
+            for memberNode in t.Members do
+                match memberNode with
+                | :? FieldDeclarationSyntax as f ->
+                    for v in f.Declaration.Variables do yield v.Identifier.Text
+                | :? PropertyDeclarationSyntax as p -> yield p.Identifier.Text
+                | _ -> ()
     }
     |> Set.ofSeq
     |> fun names -> { Bare = names; Qualified = names; Selves = set [ "this" ] }
