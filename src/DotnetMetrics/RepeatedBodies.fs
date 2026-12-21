@@ -111,6 +111,22 @@ let private exactGroups (bodies: Body seq) =
 
 type private Site = { Body: Body; Names: string list; Exact: string }
 
+/// Within one type, a body using a field another uses in a different slot
+/// swaps or shifts fields: that is different code, not a renaming.
+let private conflict a b =
+    a.Body.Place.Path = b.Body.Place.Path && a.Body.Container = b.Body.Container && a.Names <> b.Names
+    && a.Names |> List.indexed |> List.exists (fun (i, n) -> b.Names |> List.indexed |> List.exists (fun (j, m) -> m = n && i <> j))
+
+let private clusters (sites: Site list) =
+    sites
+    |> List.sortBy (fun s -> Clones.byPlace s.Body.Place)
+    |> List.fold
+        (fun (found: Site list list) s ->
+            match found |> List.tryFindIndex (List.forall (conflict s >> not)) with
+            | Some i -> found |> List.updateAt i (found[i] @ [ s ])
+            | None -> found @ [ [ s ] ])
+        []
+
 let private fieldGroups minimum (bodies: Body seq) =
     bodies
     |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field) && not (trivial b))
@@ -122,7 +138,7 @@ let private fieldGroups minimum (bodies: Body seq) =
         copies
         |> Seq.map snd
         |> List.ofSeq
-        |> List.singleton
+        |> clusters
         |> List.choose (fun sites ->
             let first = sites.Head
             if sites |> List.forall (fun s -> s.Exact = first.Exact) then None

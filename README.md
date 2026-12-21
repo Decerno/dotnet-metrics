@@ -346,7 +346,9 @@ forwarding call, and copies of code the clone filters leave out.
   both become `#0.DeleteAsync($0)` when the receivers are declared fields.
   A group requires at least two different sequences of field names. Using
   one field twice stays distinct from using two fields. `Save` and `Load`
-  stay distinct, too.
+  stay distinct, too. Within one type, bodies that use the same field in
+  different places, such as `_high - _low` and `_low - _high`, swap fields
+  rather than rename them and stay distinct; across types they group.
 
 The field comparison uses declarations visible in the enclosing type.
 It recognizes C# fields, properties and primary constructor parameters,

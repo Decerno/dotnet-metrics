@@ -421,6 +421,32 @@ type Store(first: IStore) as self =
                 let roles = f.Functions.Head.BodyTokens |> Array.map (fun t -> t.Text, t.Role) |> List.ofArray
                 Check.equal (List.skip 4 roles) [ "return", BodyRole.Other; "this", BodyRole.SelfQualifier; ".", BodyRole.Other; "x", BodyRole.Field; ";", BodyRole.Other ] ""
             }
+            test "swapped fields stay apart within a type, and rename across types" {
+                let r = analyze [ "Span.cs", """class Span {
+                    double _low, _high, _target;
+                    double A() { return _high - _low + _target * 2; }
+                    double B() { return _low - _high + _target * 2; }
+                    double C() { return _target - _low + _high * 2; }
+                }
+                class Other {
+                    double _min, _max, _goal;
+                    double D() { return _max - _min + _goal * 2; }
+                }""" ]
+                let g = List.exactlyOne r.RepeatedBodies
+                Check.equal (g.Match, g.Definitions |> List.map _.Name) (FieldsRenamed, [ "Span.A"; "Other.D" ]) ""
+                let shifted = analyze [ "Shift.cs", """class Shift {
+                    int _a, _b, _c;
+                    int A() { return _a + _b * 2; }
+                    int B() { return _b + _c * 2; }
+                }""" ]
+                Check.isEmpty shifted.RepeatedBodies "a field in another slot"
+                let disjoint = analyze [ "Pair.cs", """class Pair {
+                    int _a, _b, _c, _d;
+                    int A() { return _a + _b * 2; }
+                    int B() { return _c + _d * 2; }
+                }""" ]
+                Check.equal (List.exactlyOne disjoint.RepeatedBodies).Match FieldsRenamed "other fields"
+            }
             test "field reuse and local reuse must both agree" {
                 let r = analyze [ "Store.cs", """class Store {
                     IStore a, b;
