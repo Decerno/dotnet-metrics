@@ -70,6 +70,14 @@ let tests =
             Check.equal f.Cyclomatic n "one plus each OrElse"
             Check.equal f.Cognitive 1 "one run of OrElse"
         }
+        test "a VB chain of tens of thousands of Nots makes its term in linear time" {
+            let chain = String.replicate n "Not " + "True"
+            let source = $"Class C\n    Function F() As Boolean\n        Return {chain}\n    End Function\nEnd Class\n"
+            let clock = System.Diagnostics.Stopwatch.StartNew ()
+            let f = Core.analyzeSource "Sample.vb" source |> unitNamed "F"
+            Check.isLessThan clock.Elapsed.TotalSeconds 10.0 "asking each Not whether its operand is a Boolean anew"
+            Check.isTrue f.Term.IsSome "a term"
+        }
         test "a tree too deep even for the large stack fails its file, not the process" {
             let rec down depth =
                 LargeStack.guard ()

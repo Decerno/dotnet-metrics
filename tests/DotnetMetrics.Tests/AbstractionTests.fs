@@ -931,6 +931,11 @@ let canonical =
             Check.equal uses 2 found
             Check.isFalse (found.StartsWith "if (?a) Hold") "a variable can't stand for a != b read as =="
         }
+        test "VB: Not reads through every layer of parentheses" {
+            let vbTerm body = termOf "A.vb" $"Class A\n    Sub M(o As Order, x)\n        {body}\n    End Sub\nEnd Class\n"
+            Check.equal (vbTerm "Log(Not ((x = 1)))") (vbTerm "Log(x <> 1)") "Not ((x = 1))"
+            Check.equal (vbTerm "If Not ((TypeOf o Is Refund)) Then Hold(o) Else Ship(o)") (vbTerm "If TypeOf o Is Refund Then Ship(o) Else Hold(o)") "If Not (())"
+        }
         test "A pattern inside a rewritten assignment's target shows none of its value" {
             let chain x = $"{x}.Customer.Account.Ledger.Entries.Last.Balance"
             let o, p, q = chain "o", chain "p", chain "q"
