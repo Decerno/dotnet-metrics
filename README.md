@@ -387,12 +387,27 @@ exact groups, `summary.qualifiers_differ_bodies` and
 
 The **Parameterized bodies** section makes the same whole-body comparison
 with two more sequences of slots: the methods calls invoke get `@0`, `@1`,
-… and type names in `new`, casts and type arguments `^0`, `^1`, …, in
-order of first use. With declared fields `north` and `south`,
-`north.Read<Stone>(x)` and `south.Choose<Leaf>(y)` both become
-`#0.@0<^0>($0)`. Calling one method twice stays distinct from calling two.
-Member reads, namespace qualifiers and receivers that are not fields keep
-their spelling, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart.
+… and type names `^0`, `^1`, …, in order of first use. With declared fields
+`north` and `south`, `north.Read<Stone>(x)` and `south.Choose<Leaf>(y)`
+both become `#0.@0<^0>($0)`. Calling one method twice stays distinct from
+calling two. A type name is one wherever a type stands: declarations,
+`new`, casts, `is`, `as`, `typeof`, `default` and type arguments in C#;
+`As`, `New`, `CType`, `DirectCast`, `TryCast`, `TypeOf … Is`, `GetType` and
+`Of` in VB; annotations, `new`, `:?`, `:>`, `:?>`, type arguments and an
+application of a type the file declares, `Fish(...)`, in F#. `var`, the
+types C# and VB name by keyword and their F# spellings (`int`, `string`, …)
+and the namespaces before a type keep their spelling, and so do `nameof`,
+F#'s `typeof<_>` and the like, which the compiler works out: they are not
+calls. Member reads and receivers that are not fields keep their spelling
+too, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart.
+
+A name that is both a type and a member of the current type, such as
+`Color` in a class with a `Color Color` property, reads as the type before a
+member a type of that name in the file declares static (`Shared`, a VB
+module's or an enum's): `Color.FromName(s)` reaches the type, `Color.Darken()`
+the property. Where that type is declared in another file, syntax cannot
+tell, and the name reads as the property's field slot. F# reaches properties
+only through a self identifier, so the question does not arise there.
 A group needs a call or type slot that varies; groups where only fields vary
 stay with repeated bodies. The Varies column lists the names each varying
 call, type and field slot takes, such as `@0 = Blue, Turn / #0 = east, west`. Alike structure can hide different operations: read the calls

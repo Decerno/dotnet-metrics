@@ -640,45 +640,91 @@ let private labelsIn (resolved: Resolved) (tree: ParsedInput) =
     let named = arguments |> List.filter (fun (place, guess) -> resolved |> Resolved.about NamedArgument place (fun () -> guess)) |> List.map fst
     Set.union (Set.ofSeq fields) (Set.ofList named)
 
+/// Names that read as applications but are worked out by the compiler.
+let private compileTime = set [ "nameof"; "typeof"; "typedefof"; "sizeof"; "defaultof" ]
+
+/// The types C# and VB name by keyword, which stay as written there.
+let private primitiveTypes =
+    set [ "bool"; "byte"; "sbyte"; "char"; "decimal"; "double"; "float"; "float32"; "single"; "int"; "int8"; "uint8"; "int16"; "uint16"
+          "int32"; "uint32"; "uint"; "int64"; "uint64"; "nativeint"; "unativeint"; "obj"; "string"; "unit"; "void" ]
+
 /// What the names that say something other than a value say: labelsIn's
-/// label; an application's function is a call; the type a new, cast or type
-/// argument names is a type name.
+/// label; an application's function is a call; a type is a type name, and
+/// the namespaces and containing types before it labels. An application of a
+/// type the file declares, as Fish(...), constructs it.
 let private nameUsesIn (resolved: Resolved) (tree: ParsedInput) =
     let uses = NameUses ()
     for line, column in labelsIn resolved tree do addUse uses line column NameUse.Label
     let mark said (i: Ident) = addUse uses i.idRange.StartLine (i.idRange.StartColumn + 1) said
-    let last said (SynLongIdent (id = ids)) = if not ids.IsEmpty then mark said (List.last ids)
-    let rec typeName t =
+    let typeName (SynLongIdent (id = ids)) =
+        ids |> List.iteri (fun k i ->
+            mark (if k = ids.Length - 1 && not (primitiveTypes.Contains i.idText) then NameUse.TypeName else NameUse.Label) i)
+    // the traversal skips types: each is read where it stands
+    let rec markType (t: SynType) =
         LargeStack.guard ()
         match t with
-        | SynType.LongIdent name -> last NameUse.TypeName name
-        | SynType.App (typeName = name; typeArgs = args) ->
+        | SynType.LongIdent name -> typeName name
+        | SynType.App (typeName = t; typeArgs = args) ->
+            markType t
+            List.iter markType args
+        | SynType.LongIdentApp (typeName = t; longDotId = name; typeArgs = args) ->
+            markType t
             typeName name
-            List.iter typeName args
-        | SynType.LongIdentApp (longDotId = name; typeArgs = args) ->
-            last NameUse.TypeName name
-            List.iter typeName args
+            List.iter markType args
+        | SynType.Tuple (path = segments) ->
+            for segment in segments do
+                match segment with
+                | SynTupleTypeSegment.Type t -> markType t
+                | _ -> ()
+        | SynType.Fun (argType = a; returnType = r) ->
+            markType a
+            markType r
         | SynType.Array (elementType = t)
-        | SynType.Paren (innerType = t) -> typeName t
+        | SynType.Paren (innerType = t)
+        | SynType.HashConstraint (innerType = t)
+        | SynType.WithGlobalConstraints (typeName = t) -> markType t
         | _ -> ()
+    let declared = Collections.Generic.HashSet<string> ()
+    let applied = ResizeArray<Ident> ()
     let rec call f =
         match f with
-        | SynExpr.Ident i -> mark NameUse.Call i
-        | SynExpr.LongIdent (longDotId = name)
-        | SynExpr.DotGet (longDotId = name) -> last NameUse.Call name
+        | SynExpr.Ident i -> applied.Add i
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids))
+        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (List.last ids)
         | SynExpr.TypeApp (expr = inner) -> call inner
         | _ -> ()
     for o in everything (fun _ -> true) tree do
         match o with
+        | :? SynTypeDefn as t ->
+            let (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids))) = t
+            if not ids.IsEmpty then declared.Add (List.last ids).idText |> ignore
+        | :? SynBindingReturnInfo as r ->
+            let (SynBindingReturnInfo (typeName = t)) = r
+            markType t
+        | :? SynSimplePat as p ->
+            match p with
+            | SynSimplePat.Typed (targetType = t) -> markType t
+            | _ -> ()
+        | :? SynPat as p ->
+            match p with
+            | SynPat.Typed (targetType = t)
+            | SynPat.IsInst (pat = t) -> markType t
+            | _ -> ()
         | :? SynExpr as e ->
             match e with
-            | SynExpr.App (isInfix = false; funcExpr = f) -> call f
-            | SynExpr.New (targetType = t)
+            | SynExpr.Typed (targetType = t)
             | SynExpr.Upcast (targetType = t)
-            | SynExpr.Downcast (targetType = t) -> typeName t
-            | SynExpr.TypeApp (typeArgs = args) -> List.iter typeName args
+            | SynExpr.Downcast (targetType = t)
+            | SynExpr.TypeTest (targetType = t)
+            | SynExpr.ObjExpr (objType = t)
+            | SynExpr.New (targetType = t) -> markType t
+            | SynExpr.TypeApp (typeArgs = args) -> List.iter markType args
+            | SynExpr.App (isInfix = false; funcExpr = f) -> call f
             | _ -> ()
         | _ -> ()
+    for i in applied do
+        if declared.Contains i.idText then mark NameUse.TypeName i
+        elif not (compileTime.Contains i.idText) then mark NameUse.Call i
     uses
 
 // --- tokens ---------------------------------------------------------------

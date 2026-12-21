@@ -373,6 +373,87 @@ let second (y: B) = y.Bring<Stone>() + 1
                 let g = List.exactlyOne (short [ "A.fs", source ]).ParameterizedBodies
                 Check.equal g.Varies (Varying.Calls ||| Varying.Types) ""
             }
+            test "every type position is a type slot, in each language" {
+                let cs = """class A {
+                    Seed One(object o) { Acorn a = new Acorn(); var n = typeof(Acorn).Name; if (o is Acorn) a.Depth = n.Length; return a as Seed ?? default(Acorn); }
+                    Seed Two(object o) { Bean a = new Bean(); var n = typeof(Bean).Name; if (o is Bean) a.Depth = n.Length; return a as Seed ?? default(Bean); }
+                }"""
+                let vb = """Class A
+    Function One(o As Object) As Seed
+        Dim a As Acorn = New Acorn()
+        If TypeOf o Is Acorn Then a.Depth = GetType(Acorn).Name.Length
+        Return CType(a, Seed)
+    End Function
+    Function Two(o As Object) As Seed
+        Dim a As Bean = New Bean()
+        If TypeOf o Is Bean Then a.Depth = GetType(Bean).Name.Length
+        Return CType(a, Seed)
+    End Function
+End Class"""
+                let fs = """module M
+type Seed() =
+    member val Depth = 0 with get, set
+type Acorn() = inherit Seed()
+type Bean() = inherit Seed()
+let one (o: obj) =
+    let a: Acorn = Acorn()
+    match o with
+    | :? Acorn -> a.Depth <- typeof<Acorn>.Name.Length
+    | _ -> ()
+    a :> Seed
+let two (o: obj) =
+    let a: Bean = Bean()
+    match o with
+    | :? Bean -> a.Depth <- typeof<Bean>.Name.Length
+    | _ -> ()
+    a :> Seed
+"""
+                for path, source in [ "A.cs", cs; "A.vb", vb; "A.fs", fs ] do
+                    let g = List.exactlyOne (short [ path, source ]).ParameterizedBodies
+                    let types = g.Instances |> List.map (fun i -> i.Types |> List.map (fun t -> t.ToLowerInvariant ()))
+                    Check.equal (g.Varies, types) (Varying.Types, [ [ "acorn"; "seed" ]; [ "bean"; "seed" ] ]) path
+            }
+            test "var, primitive types and namespaces keep their spelling" {
+                let roles path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Role = BodyRole.TypeName) |> Array.map _.Text |> List.ofArray
+                Check.equal (roles "A.cs" "class A { void F() { var a = new System.Text.StringBuilder(); string s = null; } }" "F") [ "StringBuilder" ] ""
+                Check.equal (roles "A.fs" "module M\nlet f () = let s: string = null in System.Text.StringBuilder(s)" "f") [] "an F# application of a type it does not declare is a call"
+                Check.equal (roles "A.fs" "module M\nlet f () = let s: string = null in new System.Text.StringBuilder(s)" "f") [ "StringBuilder" ] ""
+            }
+            test "the receiver of a static member of a declared type is no field" {
+                let roles path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Text = "Color" || t.Text = "color") |> Array.map _.Role |> List.ofArray
+                let cs = """class Color { public static Color FromName(string n) => null; public Color Darken() => this; }
+class Lamp {
+    Color Color { get; set; }
+    Color Paint(string s) { var c = Color.FromName(s); return c ?? Color; }
+    Color Dim() => Color.Darken();
+}"""
+                Check.equal (roles "A.cs" cs "Paint") [ BodyRole.Other; BodyRole.Field ] "the type, then the property"
+                Check.equal (roles "A.cs" cs "Dim") [ BodyRole.Field ] "an instance member reaches the property"
+                let vb = """Public Class Color
+    Public Shared Function FromName(n As String) As Color
+        Return Nothing
+    End Function
+End Class
+Public Class Lamp
+    Property Color As Color
+    Function Paint(s As String) As Color
+        Dim c = Color.FromName(s)
+        Return If(c, Color)
+    End Function
+End Class"""
+                Check.equal (roles "A.vb" vb "Paint") [ BodyRole.Other; BodyRole.Field ] "the type, then the property"
+            }
+            test "compile-time operators are no calls" {
+                let calls path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Role = BodyRole.Call) |> Array.map _.Text |> List.ofArray
+                Check.equal (calls "A.cs" "class A { void F(int s) { Check(s, nameof(s)); } }" "F") [ "Check" ] ""
+                Check.equal (calls "A.fs" "module M\nlet f s = check s (nameof s)" "f") [ "check" ] ""
+            }
             test "one-call forwarders stay out, however low the floor" {
                 let cs = """class A {
                         Bed _bed; Hose _hose;
