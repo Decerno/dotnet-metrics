@@ -12,7 +12,6 @@ type ClassFlags =
     | Local = 1uy
     /// It can be pulled out somewhere.
     | Root = 2uy
-    | Wrapper = 4uy
     /// A local stands somewhere inside it.
     | HasLocal = 8uy
 
@@ -37,6 +36,11 @@ type Graph =
       /// Per child: whether a variable may stand there, and whether it declares a local.
       Slots: TermFlags array array
       Flags: ClassFlags array
+      /// The nodes of the code as written each class's own node stands for,
+      /// the fewest of any occurrence: none for a wrapper, else one and any
+      /// a rewrite folded into it.
+      Weight: int array
+      /// The nodes of the code as written under each class, its own included.
       Size: int array
       Occurrences: int array
       /// How many of those could be pulled out: an expression written to, say, can't.
@@ -62,7 +66,7 @@ let slotOf (f: TermFlags) = f &&& (TermFlags.Hole ||| TermFlags.Binder)
 let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
     let nodeClasses = Dictionary<int, int array> ()
     let ids = Dictionary<struct (int * int array * TermFlags array), int> (KidsComparer ())
-    let label, kids, slots, flags, size, occurrences, roots, first = List<int> (), List<int array> (), List<TermFlags array> (), List<ClassFlags> (), List<int> (), List<int> (), List<int> (), List<struct (int * int)> ()
+    let label, kids, slots, flags, weight, size, occurrences, roots, first = List<int> (), List<int array> (), List<TermFlags array> (), List<ClassFlags> (), List<int> (), List<int> (), List<int> (), List<int> (), List<struct (int * int)> ()
     let units = List<List<int>> ()
     let stack = Stack<struct (int * int)> ()
     for u in 0 .. terms.Length - 1 do
@@ -78,6 +82,7 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
                 ks[j] <- c
                 ss[j] <- slotOf t.Flags[node]
             let own = t.Flags[i]
+            let ownWeight = (if has TermFlags.Wrapper own then 0 else 1) + t.Folded[i]
             let key = struct (t.Labels[i], ks, ss)
             let id =
                 match ids.TryGetValue key with
@@ -91,16 +96,17 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
                     let local = has TermFlags.Local own || ks |> Array.exists (fun k -> flagged ClassFlags.HasLocal flags[k])
                     flags.Add (
                         (if has TermFlags.Local own then ClassFlags.Local else ClassFlags.None)
-                        ||| (if has TermFlags.Wrapper own then ClassFlags.Wrapper else ClassFlags.None)
                         ||| (if local then ClassFlags.HasLocal else ClassFlags.None)
                     )
-                    size.Add ((if has TermFlags.Wrapper own then 0 else 1) + (ks |> Array.sumBy (fun k -> size[k])))
+                    weight.Add ownWeight
+                    size.Add (ownWeight + (ks |> Array.sumBy (fun k -> size[k])))
                     occurrences.Add 0
                     roots.Add 0
                     first.Add (struct (u, i))
                     units.Add null
                     id
             occurrences[id] <- occurrences[id] + 1
+            weight[id] <- min weight[id] ownWeight
             if has TermFlags.Root own then
                 if roots[id] = 0 then first[id] <- struct (u, i)
                 roots[id] <- roots[id] + 1
@@ -111,10 +117,16 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
             if not (isNull classes) then classes[i] <- id
             stack.Push (struct (id, i))
         stack.Clear ()
+    // an occurrence spelled with fewer nodes can make a class smaller after
+    // its first: children come before their parents, so one pass sizes all
+    for c in 0 .. label.Count - 1 do
+        size[c] <- weight[c] + (kids[c] |> Array.sumBy (fun k -> size[k]))
+        if size[c] < minSize then units[c] <- null
     { Label = label.ToArray ()
       Kids = kids.ToArray ()
       Slots = slots.ToArray ()
       Flags = flags.ToArray ()
+      Weight = weight.ToArray ()
       Size = size.ToArray ()
       Occurrences = occurrences.ToArray ()
       Roots = roots.ToArray ()

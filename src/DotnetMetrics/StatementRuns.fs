@@ -350,13 +350,14 @@ let private extended (g: Graph) (runs: RunClass array) =
     let add (own: 'a array) (f: RunClass -> 'a) = Array.append own (Array.map f runs)
     let flagsOf r =
         let local = if r.Kids |> Array.exists (hasLocal g) then ClassFlags.HasLocal else ClassFlags.None
-        ClassFlags.Root ||| ClassFlags.Wrapper ||| local
+        ClassFlags.Root ||| local
     let statements = Dictionary<int, int array> ()
     for r in runs do statements[r.Id] <- r.Nodes
     { Label = add g.Label (fun _ -> Terms.runLabel)
       Kids = add g.Kids _.Kids
       Slots = add g.Slots _.Slots
       Flags = add g.Flags flagsOf
+      Weight = add g.Weight (fun _ -> 0)
       Size = add g.Size (fun r -> r.Kids |> Array.sumBy (fun k -> g.Size[k]))
       Occurrences = add g.Occurrences _.Occurrences.Count
       Roots = add g.Roots _.Occurrences.Count
