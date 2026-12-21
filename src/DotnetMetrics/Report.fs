@@ -305,7 +305,7 @@ let renderRepeatedBodies (r: AnalysisResult) top =
 
 let parameterizedIntro (limits: Limits) inTests =
     let minTokens = Thresholds.get limits "parameterized-bodies" "min-tokens"
-    "Whole bodies alike once calls (@) and type names (^) are numbered too, each name keeping its slot wherever it recurs. "
+    "Whole bodies alike once calls (@) and type names (^) are numbered too, as fields (#) are, each name keeping its slot wherever it recurs. "
     + "Alike structure can hide different operations: read the calls before sharing code. Most tokens repeated first. "
     + copiesScope inTests $"{fmt minTokens} body tokens"
 
@@ -322,9 +322,16 @@ let variations (g: ParameterizedBody) =
                 let shown = names |> List.truncate sitesShown |> String.concat ", "
                 let more = if names.Length > sitesShown then $" and {names.Length - sitesShown} more" else ""
                 Some $"{prefix}{i} = {shown}{more}")
-    [ if g.CallsVary then yield! slots "@" _.Calls
-      if g.TypesVary then yield! slots "^" _.Types ]
+    [ if g.Varies.HasFlag Varying.Calls then yield! slots "@" _.Calls
+      if g.Varies.HasFlag Varying.Types then yield! slots "^" _.Types
+      if g.Varies.HasFlag Varying.Fields then yield! slots "#" _.Fields ]
     |> String.concat " / "
+
+/// The kinds of slot a group varies in, as JSON names them.
+let varyingKeys (v: Varying) =
+    [ if v.HasFlag Varying.Calls then "calls"
+      if v.HasFlag Varying.Types then "types"
+      if v.HasFlag Varying.Fields then "fields" ]
 
 let renderParameterizedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)

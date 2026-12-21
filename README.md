@@ -395,7 +395,7 @@ Member reads, namespace qualifiers and receivers that are not fields keep
 their spelling, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart.
 A group needs a call or type slot that varies; groups where only fields vary
 stay with repeated bodies. The Varies column lists the names each varying
-slot takes. Alike structure can hide different operations: read the calls
+call, type and field slot takes, such as `@0 = Blue, Turn / #0 = east, west`. Alike structure can hide different operations: read the calls
 before sharing code. The section follows the same test and generated-file
 selection as repeated bodies, and supplies no seeds to the shared statement
 search.
@@ -426,8 +426,9 @@ shared statement search.
 
 JSON schema version 6 adds `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
-`calls_vary`, `types_vary` and `instances`, each with its `definition` and
-the `calls` and `types` in slot order. It adds `property_runs` too, counted
+`varies`, the kinds of slot that vary (`calls`, `types`, `fields`), and
+`instances`, each with its `definition` and the `calls`, `types` and
+`fields` in slot order. It adds `property_runs` too, counted
 in `summary.property_runs`, each with its `definition`, `line`,
 `end_line`, `source`, `target` and `members`.
 

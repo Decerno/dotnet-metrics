@@ -224,15 +224,17 @@ let parameterizedGroups minTokens (bodies: Body seq) =
         if not (long ts) then None
         else
             let key, names = numbered parameterPrefixes ts
-            let instance = { Definition = b.Place; Calls = List.ofSeq names[int BodyRole.Call]; Types = List.ofSeq names[int BodyRole.TypeName] }
+            let named (role: BodyRole) = List.ofSeq names[int role]
+            let instance = { Definition = b.Place; Calls = named BodyRole.Call; Types = named BodyRole.TypeName; Fields = named BodyRole.Field }
             Some ((b.Language, key, ts.Length), instance))
     |> Seq.groupBy fst
     |> Seq.choose (fun ((language, _, count), sites) ->
         let sites = sites |> Seq.map snd |> Seq.distinctBy _.Definition |> Seq.sortBy (fun s -> Clones.byPlace s.Definition) |> List.ofSeq
         let first = sites.Head
-        let calls = sites |> List.exists (fun s -> s.Calls <> first.Calls)
-        let types = sites |> List.exists (fun s -> s.Types <> first.Types)
-        if calls || types then Some { Language = language; TokenCount = count; CallsVary = calls; TypesVary = types; Instances = sites }
+        let varies slots names = if sites |> List.exists (fun s -> names s <> names first) then slots else Varying.None
+        let varying = varies Varying.Calls _.Calls ||| varies Varying.Types _.Types ||| varies Varying.Fields _.Fields
+        if varying &&& (Varying.Calls ||| Varying.Types) <> Varying.None then
+            Some { Language = language; TokenCount = count; Varies = varying; Instances = sites }
         else None)
     |> Seq.sortBy (fun g -> -(int64 (g.Instances.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Instances.Head.Definition)
     |> List.ofSeq

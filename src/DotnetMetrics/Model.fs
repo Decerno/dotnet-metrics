@@ -404,15 +404,22 @@ type BodyMatch =
 
 type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
 
-/// One body of a parameterized group: the names in its call and type slots,
-/// each in first-use order.
-type BodyInstance = { Definition: Place; Calls: string list; Types: string list }
+/// One body of a parameterized group: the names in its call, type and field
+/// slots, each in first-use order.
+type BodyInstance = { Definition: Place; Calls: string list; Types: string list; Fields: string list }
+
+/// The slots of a parameterized group whose names differ between bodies.
+[<System.Flags>]
+type Varying =
+    | None = 0
+    | Calls = 1
+    | Types = 2
+    | Fields = 4
 
 type ParameterizedBody =
     { Language: string
       TokenCount: int
-      CallsVary: bool
-      TypesVary: bool
+      Varies: Varying
       Instances: BodyInstance list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its

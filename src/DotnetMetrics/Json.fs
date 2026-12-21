@@ -249,11 +249,12 @@ let private report (r: AnalysisResult) =
           (let span = copySpan (Report.isTestPlace r)
            arr (r.ParameterizedBodies |> Seq.map (fun g ->
                obj [ "language", str g.Language; "tokens", int' g.TokenCount
-                     "calls_vary", bool' g.CallsVary; "types_vary", bool' g.TypesVary
+                     "varies", arr (Report.varyingKeys g.Varies |> Seq.map str)
                      "instances", arr (g.Instances |> Seq.map (fun s ->
                          obj [ "definition", span s.Definition
                                "calls", arr (s.Calls |> Seq.map str)
-                               "types", arr (s.Types |> Seq.map str) ])) ])))
+                               "types", arr (s.Types |> Seq.map str)
+                               "fields", arr (s.Fields |> Seq.map str) ])) ])))
           "property_runs",
           (let span = copySpan (Report.isTestPlace r)
            arr (r.PropertyRuns |> Seq.map (fun (place, run) ->

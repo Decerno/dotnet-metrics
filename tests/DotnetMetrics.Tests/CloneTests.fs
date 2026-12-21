@@ -288,7 +288,7 @@ let f x =
                 }""" ]
                 Check.isEmpty r.RepeatedBodies "existing comparisons keep invoked members concrete"
                 let g = List.exactlyOne r.ParameterizedBodies
-                Check.isTrue (g.CallsVary && g.TypesVary) ""
+                Check.equal g.Varies (Varying.Calls ||| Varying.Types ||| Varying.Fields) "east and west vary too"
                 Check.equal (g.Instances |> List.map (fun s -> s.Definition.Name, s.Calls, s.Types))
                     [ "A.A1", [ "Blue"; "Wrap" ], [ "Stone" ]; "A.A2", [ "Turn"; "Wrap" ], [ "Sand" ] ] ""
                 Check.equal r.Summary.ParameterizedBodies 1 ""
@@ -297,7 +297,7 @@ let f x =
                     Check.stringContains report "Stone, Sand" ""
                 use doc = JsonDocument.Parse (Json.render r)
                 let group = doc.RootElement.GetProperty("parameterized_bodies").[0]
-                Check.isTrue (group.GetProperty("calls_vary").GetBoolean ()) ""
+                Check.equal [ for v in group.GetProperty("varies").EnumerateArray () -> v.GetString () ] [ "calls"; "types"; "fields" ] ""
                 Check.equal (group.GetProperty("instances").[1].GetProperty("types").[0].GetString ()) "Sand" ""
             }
             test "static receivers, member reads and argument reuse stay concrete" {
@@ -322,7 +322,23 @@ let f x =
                     object Three(object b) { var s = (Sand)b; return Wrap<Leaf>(s, s); }
                 }""" ]
                 let group = List.exactlyOne r.ParameterizedBodies
-                Check.equal (group.CallsVary, group.TypesVary, group.Instances.Length) (false, true, 2) ""
+                Check.equal (group.Varies, group.Instances.Length) (Varying.Types, 2) ""
+            }
+            test "the varying fields show beside the varying calls" {
+                let r = analyze [ "A.cs", """class A {
+                    Pipe east, west;
+                    int One(int n) { var q = east.Blue(n, n + 1); return east.Count + q * 2; }
+                    int Two(int n) { var q = west.Turn(n, n + 1); return west.Count + q * 2; }
+                }""" ]
+                let g = List.exactlyOne r.ParameterizedBodies
+                Check.equal g.Varies (Varying.Calls ||| Varying.Fields) ""
+                Check.equal (g.Instances |> List.map _.Fields) [ [ "east" ]; [ "west" ] ] ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "@0 = Blue, Turn / #0 = east, west" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let group = doc.RootElement.GetProperty("parameterized_bodies").[0]
+                Check.equal [ for v in group.GetProperty("varies").EnumerateArray () -> v.GetString () ] [ "calls"; "fields" ] ""
+                Check.equal (group.GetProperty("instances").[1].GetProperty("fields").[0].GetString ()) "west" ""
             }
             test "a repeated call stays apart from two calls of different names" {
                 let files = [ "A.cs", """class A {
@@ -331,7 +347,7 @@ let f x =
                     void Three(int c) { Up(c); Down(c); }
                 }""" ]
                 let g = List.exactlyOne (short files).ParameterizedBodies
-                Check.equal (g.CallsVary, g.TypesVary, g.Instances.Length) (true, false, 2) ""
+                Check.equal (g.Varies, g.Instances.Length) (Varying.Calls, 2) ""
                 let high = { Core.defaultOptions with Thresholds = limit "parameterized-bodies" "min-tokens" 11.0 }
                 Check.isEmpty (Core.analyzeFiles files high).ParameterizedBodies ""
             }
@@ -347,7 +363,7 @@ let f x =
     End Sub
 End Class"""
                 let g = List.exactlyOne (short [ "A.vb", source ]).ParameterizedBodies
-                Check.isTrue (g.CallsVary && g.TypesVary) ""
+                Check.equal g.Varies (Varying.Calls ||| Varying.Types) ""
             }
             test "F# applications and explicit type arguments" {
                 let source = """module M
@@ -355,7 +371,7 @@ let first (x: A) = x.Sweep<Wood>() + 1
 let second (y: B) = y.Bring<Stone>() + 1
 """
                 let g = List.exactlyOne (short [ "A.fs", source ]).ParameterizedBodies
-                Check.isTrue (g.CallsVary && g.TypesVary) ""
+                Check.equal g.Varies (Varying.Calls ||| Varying.Types) ""
             }
             test "one-call forwarders stay out, however low the floor" {
                 let cs = """class A {
