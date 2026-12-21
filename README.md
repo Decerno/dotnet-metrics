@@ -209,6 +209,20 @@ at most `max-arity` parameters and are used at least `min-uses` times; set it to
 `max-results` opportunities that save most. `--top` only limits how many of
 them Markdown and HTML show.
 
+The search sees through spellings that mean the same: `b > a` reads as
+`a < b` (`>=` as `<=`), `!(a == b)` as `a != b` and the reverse, any null test
+(`x is null`, `null == x`, VB's `Nothing Is x`, F#'s `isNull x`) as `x == null`
+and likewise for not-null, `x = x + e` as `x += e` where the language has the
+operator, and `if (!c) A else B` as `if (c) B else A`. The operands of `&&` and
+`||` (VB's `AndAlso` and `OrElse`) are put in one order of their own unless
+one uses a variable the other declares. That ignores short-circuiting and side
+effects: `o != null && o.Ok` and `o.Ok && o != null` make one pattern, though
+only the first is safe when `o` is null, so check the order at each use before
+extracting. `+` and `*` keep their order: without types, adding numbers can't
+be told from joining strings or an overloaded operator. A pattern shows its
+first use as written. Shared statement runs see through the same spellings;
+repeated bodies, near-duplicates and clones compare the code as written.
+
 Shared statement runs (`shared_runs` in JSON) use the same limits and have
 their own `max-results` allowance. The search compares consecutive statements
 in clone partners, near-duplicates and

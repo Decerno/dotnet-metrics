@@ -576,6 +576,57 @@ let private resultName (n: SyntaxNode) =
     | :? PropertyStatementSyntax as p -> Some (lower p.Identifier.ValueText)
     | _ -> None
 
+/// A node's label as termOf makes it: its kind and the keywords it holds.
+let private labelled (kind: SyntaxKind) (keywords: SyntaxKind list) =
+    let words = keywords |> List.map (SyntaxFacts.GetText >> lower)
+    Terms.label (String.concat " " (("vb:" + string kind) :: words))
+
+let private spelled (kind: SyntaxKind) = labelled kind []
+
+let private rewrites =
+    let node kind keywords kids = Canonical.Node (labelled kind keywords, kids)
+    let slot = Canonical.Slot
+    let isNot = labelled SyntaxKind.IsNotExpression [ SyntaxKind.IsNotKeyword ]
+    let is = labelled SyntaxKind.IsExpression [ SyntaxKind.IsKeyword ]
+    let negation = node SyntaxKind.NotExpression [ SyntaxKind.NotKeyword ] [ slot Canonical.Role.Operand ]
+    let ifElse block keywords condition elseClause =
+        node block keywords [ condition; slot Canonical.Role.Then; elseClause [ slot Canonical.Role.Else ] ]
+    Canonical.rewrites
+        { Flipped =
+            [ spelled SyntaxKind.GreaterThanExpression, spelled SyntaxKind.LessThanExpression
+              spelled SyntaxKind.GreaterThanOrEqualExpression, spelled SyntaxKind.LessThanOrEqualExpression ]
+          Negations = [ spelled SyntaxKind.EqualsExpression, spelled SyntaxKind.NotEqualsExpression; is, isNot ]
+          Not = [ negation ]
+          Null = labelled SyntaxKind.NothingLiteralExpression [ SyntaxKind.NothingKeyword ]
+          IsNull = { Comparison = is; Spellings = [] }
+          IsNotNull = { Comparison = isNot; Spellings = [] }
+          Commuting = [ labelled SyntaxKind.AndAlsoExpression [ SyntaxKind.AndAlsoKeyword ]; labelled SyntaxKind.OrElseExpression [ SyntaxKind.OrElseKeyword ] ]
+          Compound =
+            Some
+                { Assign = spelled SyntaxKind.SimpleAssignmentStatement
+                  Operators =
+                    [ SyntaxKind.AddExpression, SyntaxKind.AddAssignmentStatement
+                      SyntaxKind.SubtractExpression, SyntaxKind.SubtractAssignmentStatement
+                      SyntaxKind.MultiplyExpression, SyntaxKind.MultiplyAssignmentStatement
+                      SyntaxKind.DivideExpression, SyntaxKind.DivideAssignmentStatement
+                      SyntaxKind.IntegerDivideExpression, SyntaxKind.IntegerDivideAssignmentStatement
+                      SyntaxKind.ExponentiateExpression, SyntaxKind.ExponentiateAssignmentStatement
+                      SyntaxKind.LeftShiftExpression, SyntaxKind.LeftShiftAssignmentStatement
+                      SyntaxKind.RightShiftExpression, SyntaxKind.RightShiftAssignmentStatement
+                      SyntaxKind.ConcatenateExpression, SyntaxKind.ConcatenateAssignmentStatement ]
+                    |> List.map (fun (operator, compound) -> spelled operator, spelled compound) }
+          Ifs =
+            [ ifElse
+                  SyntaxKind.MultiLineIfBlock
+                  []
+                  (node SyntaxKind.IfStatement [ SyntaxKind.IfKeyword ] [ slot Canonical.Role.Condition ])
+                  (node SyntaxKind.ElseBlock [] << List.append [ node SyntaxKind.ElseStatement [ SyntaxKind.ElseKeyword ] [] ])
+              ifElse
+                  SyntaxKind.SingleLineIfStatement
+                  [ SyntaxKind.IfKeyword ]
+                  (slot Canonical.Role.Condition)
+                  (node SyntaxKind.SingleLineElseClause [ SyntaxKind.ElseKeyword ]) ] }
+
 /// A definition's body as a term: parentheses, Me. and Call seen through,
 /// locals as locals in any case, each block's statements under a node of their own.
 let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
@@ -721,7 +772,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
     let bodies = bodies n
     for statements in bodies do block statements |> ignore
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
-    b.Term
+    Canonical.apply rewrites b.Term
 
 /// VB names ignore case: body tokens spell names and keywords in lower case.
 let private lowerNames (t: Token) =

@@ -517,6 +517,56 @@ let private embedded (n: SyntaxNode) (child: SyntaxNode) =
 let private scope (n: SyntaxNode) =
     isLambda n || scopes.Contains (n.Kind ()) || (not (isNull n.Parent) && embedded n.Parent n)
 
+/// A node's label as termOf makes it: its kind and the keywords it holds.
+let private labelled (kind: SyntaxKind) (keywords: SyntaxKind list) =
+    let words = keywords |> List.map SyntaxFacts.GetText
+    Terms.label (String.concat " " (string kind :: words))
+
+let private spelled (kind: SyntaxKind) = labelled kind []
+
+let private rewrites =
+    let node kind kids = Canonical.Node (spelled kind, kids)
+    let nul = Canonical.Node (labelled SyntaxKind.NullLiteralExpression [ SyntaxKind.NullKeyword ], [])
+    let isPattern pattern =
+        Canonical.Node (labelled SyntaxKind.IsPatternExpression [ SyntaxKind.IsKeyword ], [ Canonical.Slot Canonical.Role.Operand; pattern ])
+    let constantNull = node SyntaxKind.ConstantPattern [ nul ]
+    Canonical.rewrites
+        { Flipped =
+            [ spelled SyntaxKind.GreaterThanExpression, spelled SyntaxKind.LessThanExpression
+              spelled SyntaxKind.GreaterThanOrEqualExpression, spelled SyntaxKind.LessThanOrEqualExpression ]
+          Negations = [ spelled SyntaxKind.EqualsExpression, spelled SyntaxKind.NotEqualsExpression ]
+          Not = [ node SyntaxKind.LogicalNotExpression [ Canonical.Slot Canonical.Role.Operand ] ]
+          Null = labelled SyntaxKind.NullLiteralExpression [ SyntaxKind.NullKeyword ]
+          IsNull = { Comparison = spelled SyntaxKind.EqualsExpression; Spellings = [ isPattern constantNull ] }
+          IsNotNull =
+            { Comparison = spelled SyntaxKind.NotEqualsExpression
+              Spellings = [ isPattern (Canonical.Node (labelled SyntaxKind.NotPattern [ SyntaxKind.NotKeyword ], [ constantNull ])) ] }
+          Commuting = [ spelled SyntaxKind.LogicalAndExpression; spelled SyntaxKind.LogicalOrExpression ]
+          Compound =
+            Some
+                { Assign = spelled SyntaxKind.SimpleAssignmentExpression
+                  Operators =
+                    [ SyntaxKind.AddExpression, SyntaxKind.AddAssignmentExpression
+                      SyntaxKind.SubtractExpression, SyntaxKind.SubtractAssignmentExpression
+                      SyntaxKind.MultiplyExpression, SyntaxKind.MultiplyAssignmentExpression
+                      SyntaxKind.DivideExpression, SyntaxKind.DivideAssignmentExpression
+                      SyntaxKind.ModuloExpression, SyntaxKind.ModuloAssignmentExpression
+                      SyntaxKind.BitwiseAndExpression, SyntaxKind.AndAssignmentExpression
+                      SyntaxKind.BitwiseOrExpression, SyntaxKind.OrAssignmentExpression
+                      SyntaxKind.ExclusiveOrExpression, SyntaxKind.ExclusiveOrAssignmentExpression
+                      SyntaxKind.LeftShiftExpression, SyntaxKind.LeftShiftAssignmentExpression
+                      SyntaxKind.RightShiftExpression, SyntaxKind.RightShiftAssignmentExpression
+                      SyntaxKind.UnsignedRightShiftExpression, SyntaxKind.UnsignedRightShiftAssignmentExpression
+                      SyntaxKind.CoalesceExpression, SyntaxKind.CoalesceAssignmentExpression ]
+                    |> List.map (fun (operator, compound) -> spelled operator, spelled compound) }
+          Ifs =
+            [ Canonical.Node (
+                  labelled SyntaxKind.IfStatement [ SyntaxKind.IfKeyword ],
+                  [ Canonical.Slot Canonical.Role.Condition
+                    Canonical.Slot Canonical.Role.Then
+                    Canonical.Node (labelled SyntaxKind.ElseClause [ SyntaxKind.ElseKeyword ], [ Canonical.Slot Canonical.Role.Else ]) ]
+              ) ] }
+
 /// A definition's body as a term: parentheses and this. seen through, locals
 /// as locals, local functions left to their own units.
 let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
@@ -623,7 +673,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     let top = b.Add (0, 0)
     for body in bodies do build body body |> ignore
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
-    b.Term
+    Canonical.apply rewrites b.Term
 
 
 let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
