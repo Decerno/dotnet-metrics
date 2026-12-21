@@ -353,8 +353,10 @@ forwarding call, and copies of code the clone filters leave out.
 The field comparison uses declarations visible in the enclosing type.
 It recognizes C# fields, properties and primary constructor parameters,
 VB fields and properties (case-insensitive), and F# primary constructor
-parameters, class `let` bindings and properties. A local name takes priority
-over an unqualified field. The field comparison skips `this.`, `Me.`,
+parameters and class `let` values by name, and F# properties, `val` fields
+and record fields through a self identifier. A class `let` function is not a
+field, and F# union case fields are reached only by pattern matching, never
+as fields. A local name takes priority over an unqualified field. The field comparison skips `this.`, `Me.`,
 `MyClass.` and F# self identifiers, the member's or the type's `as self`, on
 declared fields. Named arguments, initializer members, record labels and
 types are not fields.

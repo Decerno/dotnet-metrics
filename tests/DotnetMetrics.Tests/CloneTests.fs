@@ -522,6 +522,35 @@ type Store(input: IStore, other: IStore) =
                 let g = r.RepeatedBodies |> List.find (fun g -> g.Match = FieldsRenamed && g.TokenCount = 6)
                 Check.equal (g.Definitions |> List.map _.Name) [ "M.Store.A"; "M.Store.B"; "M.Store.C"; "M.Store.D" ] ""
             }
+            test "F# class functions are not fields, and record fields are" {
+                let source = """module M
+type Helpers() =
+    let validate (x: int) = x > 0
+    let normalize = fun (x: int) -> x > 0
+    let check (x: int) = x > 0
+    member _.Check1(v: int) = if validate v then 1 else 0
+    member _.Check2(v: int) = if check v then 1 else 0
+type Rect =
+    { W: float; H: float }
+    member this.Wide() = this.W * this.W * 7.5 + 1.0
+    member this.Tall() = this.H * this.H * 7.5 + 1.0
+"""
+                let r = analyze [ "Shapes.fs", source ]
+                let renamed = r.RepeatedBodies |> List.filter (fun g -> g.Match = FieldsRenamed)
+                Check.equal (renamed |> List.map (fun g -> g.Definitions |> List.map _.Name)) [ [ "M.Rect.Wide"; "M.Rect.Tall" ] ] "functions stay concrete"
+                let f = Core.analyzeSource "Shapes.fs" source
+                let roles name = f.Functions |> List.find (fun fn -> fn.SimpleName = name) |> _.BodyTokens |> Array.filter (fun t -> t.Role = BodyRole.Field) |> Array.map _.Text
+                Check.isEmpty (roles "Check1") "a let with arguments"
+            }
+            test "F# members are reached only through a self identifier, lets only by name" {
+                let r = analyze [ "Store.fs", """module M
+type Store(port: IStore) =
+    member val Output = port with get, set
+    member _.A(x) = Output.Save(x)
+    member _.B(x) = port.Save(x)
+""" ]
+                Check.isEmpty r.RepeatedBodies "an unqualified member name is something else"
+            }
             test "test and generated file selection applies to renamed fields" {
                 let source cls = $"class {cls} {{ IStore port{cls}; void Run() {{ port{cls}.Save(); }} }}"
                 let files = [ "A.cs", source "A"; "tests/B.cs", source "B"; "C.g.cs", source "C" ]

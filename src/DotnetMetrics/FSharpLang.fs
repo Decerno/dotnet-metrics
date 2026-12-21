@@ -1649,37 +1649,49 @@ let rec private members ctx container (ms: SynMemberDefn list) =
         | _ -> empty)
     |> List.fold (++) empty
 
-/// Only binding heads introduce fields. Locals in their initializers belong
-/// to those expressions, as do the arguments of class-local functions.
-let private fields (ms: SynMemberDefn list) : FieldScope =
+/// Constructor parameters and let values are reached by name, members and
+/// record fields only through a self identifier. A let with arguments is a
+/// function, and locals in initializers belong to those expressions.
+let private fields (repr: SynTypeDefnRepr) (ms: SynMemberDefn list) : FieldScope =
     let names (p: SynPat) =
         match p with
         | SynPat.Named (ident = SynIdent (i, _)) -> Set.singleton i.idText
         | _ -> boundNames p
     let property (SynBinding (headPat = head)) = headName head |> Option.toList
-    seq {
-        for m in ms do
-            match m with
-            | SynMemberDefn.ImplicitCtor (ctorArgs = args) -> yield! names args
-            | SynMemberDefn.LetBindings (bindings = bs) ->
-                for SynBinding (headPat = head) in bs do
-                    match headName head with
-                    | Some name -> yield name
-                    | None -> yield! names head
-            | SynMemberDefn.AutoProperty (ident = i) -> yield i.idText
-            // The parser calls a getter written as member x.P = ... a
-            // Member. Its empty argument list distinguishes it from x.P().
-            | SynMemberDefn.Member (SynBinding (headPat = (SynPat.LongIdent (argPats = SynArgPats.Pats []) as head)), _) ->
-                yield! headName head |> Option.toList
-            | SynMemberDefn.GetSetMember (get, set, _, _) ->
-                for b in Option.toList get @ Option.toList set do yield! property b
+    let bare =
+        seq {
+            for m in ms do
+                match m with
+                | SynMemberDefn.ImplicitCtor (ctorArgs = args) -> yield! names args
+                | SynMemberDefn.LetBindings (bindings = bs) ->
+                    for SynBinding (headPat = head) as b in bs do
+                        if not (hasArgs b) then
+                            match headName head with
+                            | Some name -> yield name
+                            | None -> yield! names head
+                | _ -> ()
+        }
+    let qualified =
+        seq {
+            match repr with
+            | SynTypeDefnRepr.Simple (SynTypeDefnSimpleRepr.Record (recordFields = fs), _) ->
+                for SynField (idOpt = id) in fs do yield! Option.toList id |> List.map _.idText
             | _ -> ()
-    }
-    |> Set.ofSeq
-    |> fun names ->
-        let selves =
-            ms |> List.tryPick (function SynMemberDefn.ImplicitCtor (selfIdentifier = Some self) -> Some self.idText | _ -> None)
-        { Bare = names; Qualified = names; Selves = Option.toList selves |> Set.ofList }
+            for m in ms do
+                match m with
+                | SynMemberDefn.AutoProperty (ident = i) -> yield i.idText
+                | SynMemberDefn.ValField (fieldInfo = SynField (idOpt = Some i)) -> yield i.idText
+                // The parser calls a getter written as member x.P = ... a
+                // Member. Its empty argument list distinguishes it from x.P().
+                | SynMemberDefn.Member (SynBinding (headPat = (SynPat.LongIdent (argPats = SynArgPats.Pats []) as head)), _) ->
+                    yield! headName head |> Option.toList
+                | SynMemberDefn.GetSetMember (get, set, _, _) ->
+                    for b in Option.toList get @ Option.toList set do yield! property b
+                | _ -> ()
+        }
+    let selves =
+        ms |> List.choose (function SynMemberDefn.ImplicitCtor (selfIdentifier = Some self) -> Some self.idText | _ -> None)
+    { Bare = Set.ofSeq bare; Qualified = Set.ofSeq qualified; Selves = Set.ofList selves }
 
 let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typeInfo = SynComponentInfo (attributes = attrs; longId = ids; typeParams = typars); typeRepr = repr; members = ms)) =
     let name = longName ids
@@ -1691,7 +1703,7 @@ let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typ
         | SynTypeDefnRepr.ObjectModel (members = rms) -> rms
         | _ -> []
     let all = reprMembers @ ms
-    let ctx = { ctx with Fields = fields (Option.toList ctor @ all) }
+    let ctx = { ctx with Fields = fields repr (Option.toList ctor @ all) }
     { members ctx inner all with Declares = [ name ] }
 
 let rec private decls ctx container (ds: SynModuleDecl list) =
