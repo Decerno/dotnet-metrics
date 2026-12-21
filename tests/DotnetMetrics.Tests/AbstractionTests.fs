@@ -893,20 +893,17 @@ let canonical =
             Check.equal (shared (spellings "Order o" bodies)) ("if (?a.Paid) Ship(?a, Carrier.Default); else Hold(?a, Reason.Unpaid);", 2) ""
             Check.isFalse (csTerm "if (!o.Paid) Hold(o);" = csTerm "if (o.Paid) Hold(o);") "not without an else"
         }
-        test "C#: && and || take their operands in one order" {
-            for op in [ "&&"; "||" ] do
-                let bodies = [ $"if (o.Paid {op} o.Lines.Any()) Ship(o, Carrier.Default, Clock.Now);"; $"if (o.Lines.Any() {op} o.Paid) Ship(o, Carrier.Default, Clock.Now);" ]
-                Check.equal (csTerm bodies[0]) (csTerm bodies[1]) op
-                Check.equal (snd (shared (spellings "Order o" bodies))) 2 op
+        test "C#: && and || keep their operands' order, so copies whose operands differ match" {
+            let captcha = [ for page in [ "Blog"; "Vendor"; "Contact"; "Newsletter"; "Wishlist" ] -> $"if (_captcha.Enabled && _captcha.ShowOn{page} && !valid) Fail(Messages.Captcha, Level.High);" ]
+            Check.contains (foundIn (spellings "bool valid" captcha)) ("if (_captcha.Enabled && ?a && !?b) Fail(Messages.Captcha, Level.High);", 5, 15) "captcha"
+            let cancel first = $"if ({first} && !source.IsCancellationRequested && source.Token.CanBeCanceled) {{ source.Cancel(); source.Dispose(); }}"
+            let found, uses = shared (spellings "CancellationTokenSource source, bool result" [ cancel "source != null"; cancel "result" ])
+            Check.equal uses 2 found
         }
-        test "C#: && and || keep their order where one operand uses what the other declares" {
-            for op in [ "&&"; "||" ] do
-                for declares in [ "o.Owner is Person p"; "!(o.Owner is Person p)" ] do
-                    Check.isFalse (csTerm $"Ship({declares} {op} p.Active);" = csTerm $"Ship(p.Active {op} {declares});") $"{declares} {op} p.Active"
-        }
-        test "C#: + keeps its operands' order, and < is not <=" {
+        test "C#: +, * and && keep their operands' order, and < is not <=" {
             Check.isFalse (csTerm "Log(a + b);" = csTerm "Log(b + a);") "+"
             Check.isFalse (csTerm "Log(a * b);" = csTerm "Log(b * a);") "*"
+            Check.isFalse (csTerm "Log(o.Paid && o.Lines.Any());" = csTerm "Log(o.Lines.Any() && o.Paid);") "&&"
             Check.isFalse (csTerm "Log(a < b);" = csTerm "Log(a <= b);") "< and <="
             Check.isFalse (csTerm "Log(a < b);" = csTerm "Log(a > b);") "< and >"
             Check.equal (csTerm "Log(a < b);") (csTerm "Log(b > a);") "a flip"
@@ -924,8 +921,6 @@ let canonical =
             let found, uses = sharedVb "o As Order" [ ifElse "o.Paid" ship hold; ifElse "Not o.Paid" hold ship ]
             Check.equal uses 2 found
             Check.stringStarts found "If ?a.Paid Then" "If Not"
-            let found, uses = sharedVb "o As Order" [ vb $"o.Paid AndAlso o.Lines.Any()"; vb "o.Lines.Any() AndAlso o.Paid" ]
-            Check.equal uses 2 found
         }
         test "F#: flipped comparisons, not, null tests and if not are spelled one way" {
             let fs = termOf "A.fs"
@@ -938,9 +933,15 @@ let canonical =
             Check.equal (fs (body "o.Owner = null")) (fs (body "null = o.Owner")) "null first"
             Check.equal (fs (body "o.Owner <> null")) (fs (body "not (isNull o.Owner)")) "not isNull"
             Check.equal (fs (body "if a then o.Ship () else o.Hold ()")) (fs (body "if not a then o.Hold () else o.Ship ()")) "if not"
-            Check.equal (fs (body "o.Paid && o.Lines.IsEmpty")) (fs (body "o.Lines.IsEmpty && o.Paid")) "&&"
+            Check.isFalse (fs (body "o.Paid && a < b") = fs (body "a < b && o.Paid")) "&&"
             Check.isFalse (fs (body "a + b") = fs (body "b + a")) "+"
             Check.isFalse (fs (body "a < b") = fs (body "a <= b")) "<="
+        }
+        test "F#: && and || keep their operands' order, so copies whose operands differ match" {
+            let nots = inFs [ for i, (a, b, c) in List.indexed [ "Paid", "Shipped", "Held"; "Open", "Closed", "Lost"; "Read", "Sent", "Kept" ] -> $"let f{i} (o: Order) = if not o.{a} && not o.{b} && not o.{c} then invalidOp \"closed\"\n" ]
+            Check.contains (foundIn nots |> List.map (fun (p, uses, _) -> p, uses)) ("if not ?a && not ?b && not ?c then invalidOp \"closed\"", 3) "not"
+            let bigness = inFs [ for i, (a, b, c) in List.indexed [ "TypeDef", "TypeRef", "TypeSpec"; "Field", "Param", "Property"; "Method", "Event", "Module" ] -> $"let g{i} () = bigness 2 Tables.{a} || bigness 2 Tables.{b} || bigness 2 Tables.{c}\n" ]
+            Check.contains (foundIn bigness |> List.map (fun (p, uses, _) -> p, uses)) ("bigness 2 ?a || bigness 2 ?b || bigness 2 ?c", 3) "bigness"
         }
         test "C#: a pattern's size and the min-size gate count the code as written, not its rewritten term" {
             let asserts test = spellings "Order o" [ for p in [ "Owner"; "Payer"; "Carrier" ] -> $"Debug.Assert(o.{p} {test});" ]
@@ -954,8 +955,7 @@ let canonical =
                   "Log(null == o.Owner);", "Log(o.Owner == null);", 0
                   "a = a + b;", "a += b;", 2
                   "o.Total = o.Total + b;", "o.Total += b;", 4
-                  "if (!o.Paid) Hold(o); else Ship(o);", "if (o.Paid) Ship(o); else Hold(o);", 1
-                  "Log(o.Lines.Any() && o.Paid);", "Log(o.Paid && o.Lines.Any());", 0 ] do
+                  "if (!o.Paid) Hold(o); else Ship(o);", "if (o.Paid) Ship(o); else Hold(o);", 1 ] do
                 Check.equal (csSize written) (csSize rewritten + folded) written
         }
     ]

@@ -541,7 +541,6 @@ let private rewrites =
           IsNotNull =
             { Comparison = spelled SyntaxKind.NotEqualsExpression
               Spellings = [ isPattern (Canonical.Node (labelled SyntaxKind.NotPattern [ SyntaxKind.NotKeyword ], [ constantNull ])) ] }
-          Commuting = [ spelled SyntaxKind.LogicalAndExpression; spelled SyntaxKind.LogicalOrExpression ]
           Compound =
             Some
                 { Assign = spelled SyntaxKind.SimpleAssignmentExpression

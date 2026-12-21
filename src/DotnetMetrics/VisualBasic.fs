@@ -600,7 +600,6 @@ let private rewrites =
           Null = labelled SyntaxKind.NothingLiteralExpression [ SyntaxKind.NothingKeyword ]
           IsNull = { Comparison = is; Spellings = [] }
           IsNotNull = { Comparison = isNot; Spellings = [] }
-          Commuting = [ labelled SyntaxKind.AndAlsoExpression [ SyntaxKind.AndAlsoKeyword ]; labelled SyntaxKind.OrElseExpression [ SyntaxKind.OrElseKeyword ] ]
           Compound =
             Some
                 { Assign = spelled SyntaxKind.SimpleAssignmentStatement
