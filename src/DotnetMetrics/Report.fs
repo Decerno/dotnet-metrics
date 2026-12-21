@@ -324,7 +324,7 @@ let variations (g: ParameterizedBody) =
         g.Instances
         |> List.map select
         |> List.transpose
-        |> List.mapi (fun i names -> i, List.distinct names)
+        |> List.mapi (fun i names -> i, List.distinctBy (Syntax.nameKey g.Language) names)
         |> List.choose (fun (i, names) ->
             if names.Length < 2 then None
             else

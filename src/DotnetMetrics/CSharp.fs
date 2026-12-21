@@ -827,22 +827,33 @@ let private copiesOf locals (s: SyntaxNode) =
 
 /// The objects whose members a change through e reaches.
 let rec private objectOf (e: ExpressionSyntax) =
+    LargeStack.guard ()
     match e with
     | :? IdentifierNameSyntax as i -> [ Named i.Identifier.ValueText ]
     | :? ThisExpressionSyntax -> [ Self ]
     | :? MemberAccessExpressionSyntax as m -> objectOf m.Expression
     | :? ElementAccessExpressionSyntax as a -> objectOf a.Expression
+    | :? MemberBindingExpressionSyntax
+    | :? ElementBindingExpressionSyntax ->
+        e.Ancestors ()
+        |> Seq.tryPick (function :? ConditionalAccessExpressionSyntax as c -> Some (objectOf c.Expression) | _ -> None)
+        |> Option.defaultValue []
     | :? ConditionalAccessExpressionSyntax as c -> objectOf c.Expression
     | :? ParenthesizedExpressionSyntax as p -> objectOf p.Expression
     | _ -> []
 
 /// What assigning to e may change: a bare member name is a member of this
 /// and may be a receiver too.
-let private assignedBy (locals: Set<string>) (e: ExpressionSyntax) =
+let rec private recordAssignment (writes: ResizeArray<Receiver>) (locals: Set<string>) (e: ExpressionSyntax) =
+    LargeStack.guard ()
     match e with
-    | :? IdentifierNameSyntax as i when not (locals.Contains i.Identifier.ValueText) -> [ Self; Named i.Identifier.ValueText ]
-    | :? MemberAccessExpressionSyntax as m -> objectOf m.Expression
-    | _ -> objectOf e
+    | :? IdentifierNameSyntax as i when not (locals.Contains i.Identifier.ValueText) ->
+        writes.Add Self
+        writes.Add (Named i.Identifier.ValueText)
+    | :? TupleExpressionSyntax as tuple ->
+        for arg in tuple.Arguments do recordAssignment writes locals arg.Expression
+    | :? ParenthesizedExpressionSyntax as p -> recordAssignment writes locals p.Expression
+    | _ -> writes.AddRange (objectOf e)
 
 let private increments = set [ SyntaxKind.PreIncrementExpression; SyntaxKind.PreDecrementExpression; SyntaxKind.PostIncrementExpression; SyntaxKind.PostDecrementExpression ]
 
@@ -853,12 +864,13 @@ let private effectsOf locals (s: SyntaxNode) =
     let mutable jumps' = false
     for d in s.DescendantNodesAndSelf (fun d -> d = s || not (d :? AnonymousFunctionExpressionSyntax || isHelper d)) do
         match d with
-        | :? AssignmentExpressionSyntax as a -> writes.AddRange (assignedBy locals a.Left)
-        | :? PrefixUnaryExpressionSyntax as u when increments.Contains (u.Kind ()) -> writes.AddRange (assignedBy locals u.Operand)
-        | :? PostfixUnaryExpressionSyntax as u when increments.Contains (u.Kind ()) -> writes.AddRange (assignedBy locals u.Operand)
+        | :? AssignmentExpressionSyntax as a -> recordAssignment writes locals a.Left
+        | :? PrefixUnaryExpressionSyntax as u when increments.Contains (u.Kind ()) -> recordAssignment writes locals u.Operand
+        | :? PostfixUnaryExpressionSyntax as u when increments.Contains (u.Kind ()) -> recordAssignment writes locals u.Operand
         | :? InvocationExpressionSyntax as call ->
             match call.Expression with
-            | :? MemberAccessExpressionSyntax as m -> writes.AddRange (objectOf m.Expression)
+            | :? MemberAccessExpressionSyntax
+            | :? MemberBindingExpressionSyntax -> writes.AddRange (objectOf call.Expression)
             | :? SimpleNameSyntax -> writes.Add Self
             | _ -> ()
         | :? ThrowStatementSyntax

@@ -351,6 +351,38 @@ let f x =
                 let high = { Core.defaultOptions with Thresholds = limit "parameterized-bodies" "min-tokens" 11.0 }
                 Check.isEmpty (Core.analyzeFiles files high).ParameterizedBodies ""
             }
+            test "VB casing alone does not vary a call or type slot" {
+                let source = """Class A
+    Sub One(x As A)
+        Spin(Of Plum)(x)
+        Spin(Of Plum)(x)
+    End Sub
+    Sub Two(y As A)
+        SPIN(Of PLUM)(y)
+        SPIN(Of PLUM)(y)
+    End Sub
+End Class"""
+                Check.isEmpty (short [ "A.vb", source ]).ParameterizedBodies ""
+            }
+            test "VB keeps lowercase first spellings and shows only varying slots" {
+                let source = """Class A
+    Sub One(x As A)
+        spin(Of plum)(x)
+        Spin(Of Plum)(x)
+        Finish(x)
+    End Sub
+    Sub Two(y As A)
+        SPIN(Of PLUM)(y)
+        SPIN(Of PLUM)(y)
+        StopNow(y)
+    End Sub
+End Class"""
+                let g = List.exactlyOne (short [ "A.vb", source ]).ParameterizedBodies
+                Check.equal g.Instances.Head.Calls [ "spin"; "Finish" ] ""
+                Check.equal g.Instances.Head.Types [ "plum" ] ""
+                Check.equal g.Varies Varying.Calls ""
+                Check.equal (Report.variations g) "@1 = Finish, StopNow" ""
+            }
             test "VB calls and types match whatever their case" {
                 let source = """Class A
     Sub One(x As A)
@@ -726,6 +758,22 @@ let interrupted (t: Fish) (s: Fish) =
     t.Fins <- s.Fins
 """
                 Check.equal (summary "A.fs" fs) [ "M.interrupted", "t", [ "Size"; "Tag"; "Fins" ], 1 ] ""
+            }
+            test "conditional calls on either receiver end a copy run" {
+                for gap in [ "s?.Reset()"; "t?.Reset()" ] do
+                    let source = $"class A {{ void Copy(A t, A s) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}"
+                    Check.isEmpty (analyze [ "A.cs", source ]).PropertyRuns gap
+            }
+            test "tuple assignments to either receiver end a copy run" {
+                for gap in [ "(s, u) = (u, s)"; "(u, (t, v)) = (v, (u, t))" ] do
+                    let source = $"class A {{ void Copy(A t, A s, A u, A v) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}"
+                    Check.isEmpty (analyze [ "A.cs", source ]).PropertyRuns gap
+            }
+            test "unrelated conditional calls and tuple writes leave a copy run intact" {
+                for gap in [ "u?.Reset()"; "(u, v) = (v, u)" ] do
+                    let source = $"class A {{ void Copy(A t, A s, A u, A v) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}"
+                    let _, run = List.exactlyOne (analyze [ "A.cs", source ]).PropertyRuns
+                    Check.equal run.Members [ "X"; "Y" ] gap
             }
             test "a run ends before a jump, a change to either receiver or a longer gap" {
                 let members source = (analyze [ "A.cs", source ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)

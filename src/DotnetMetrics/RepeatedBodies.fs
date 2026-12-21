@@ -280,7 +280,10 @@ let parameterizedGroups minTokens (bodies: Body seq) =
               for _, sites in same |> Seq.map instance |> Seq.groupBy fst do
                   let sites = sites |> Seq.map snd |> Seq.distinctBy _.Definition |> Seq.sortBy (fun s -> Clones.byPlace s.Definition) |> List.ofSeq
                   let first = sites.Head
-                  let varies slots names = if sites |> List.exists (fun s -> names s <> names first) then slots else Varying.None
+                  let varies slots names =
+                      let keys site = names site |> List.map (Syntax.nameKey language)
+                      let baseline = keys first
+                      if sites.Tail |> List.exists (fun s -> keys s <> baseline) then slots else Varying.None
                   let varying = varies Varying.Calls _.Calls ||| varies Varying.Types _.Types ||| varies Varying.Fields _.Fields
                   if varying &&& (Varying.Calls ||| Varying.Types) <> Varying.None then
                       { Language = language; TokenCount = count; Varies = varying; Instances = sites } ]

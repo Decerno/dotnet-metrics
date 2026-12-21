@@ -201,7 +201,7 @@ let private spellingsOf (tokens: BodyToken array) (code: Token seq) =
     if reported.IsEmpty then Map.empty
     else
         code
-        |> Seq.filter (fun t -> t.Kind = Identifier && reported.Contains (lower t.Text) && lower t.Text <> t.Text)
+        |> Seq.filter (fun t -> t.Kind = Identifier && reported.Contains (lower t.Text))
         |> Seq.fold (fun (m: Map<string, string>) t -> if m.ContainsKey (lower t.Text) then m else m.Add (lower t.Text, t.Text)) Map.empty
 
 // --- decisions and flow ---------------------------------------------------
