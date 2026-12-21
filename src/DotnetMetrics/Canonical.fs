@@ -116,6 +116,7 @@ let apply (r: Rewrites) (t: Term) =
     let labels = Array.copy t.Labels
     let flags = Array.copy t.Flags
     let folded = Array.copy t.Folded
+    let echoes = List<Echo> ()
     let rewritten = Dictionary<int, int array> ()
     let hashes = Array.zeroCreate<int64> n
     let binds = Array.zeroCreate<bool> n
@@ -186,6 +187,15 @@ let apply (r: Rewrites) (t: Term) =
             alike <- hashes[x] = hashes[y] && labels[x] = labels[y] && kx.Length = ky.Length
             if alike then Array.iter2 (fun x y -> todo.Push (struct (x, y))) kx ky
         alike
+    /// The nodes of two subtrees the same does, paired.
+    let pairs a b =
+        let found = List<struct (int * int)> ()
+        let todo = Stack<struct (int * int)> [ struct (a, b) ]
+        while todo.Count > 0 do
+            let struct (x, y) = todo.Pop ()
+            found.Add (struct (x, y))
+            Array.iter2 (fun x y -> todo.Push (struct (x, y))) (kidsOf x) (kidsOf y)
+        found
     let binary i =
         match kidsOf i with
         | [| a; b |] -> ValueSome (struct (a, b))
@@ -238,7 +248,7 @@ let apply (r: Rewrites) (t: Term) =
                 let nul = own |> Seq.filter (fun j -> t.Children[j] = 0) |> Seq.last
                 fold i (own |> Seq.filter (fun j -> j <> i && j <> nul))
                 labels[nul] <- r.Null
-                flags[nul] <- if has TermFlags.Hole flags[x] then TermFlags.Hole ||| TermFlags.Root else TermFlags.None
+                flags[nul] <- TermFlags.Respelled ||| (if has TermFlags.Hole flags[x] then TermFlags.Hole ||| TermFlags.Root else TermFlags.None)
                 rehash nul
                 labels[i] <- comparison
                 rewritten[i] <- [| x; nul |]
@@ -251,6 +261,8 @@ let apply (r: Rewrites) (t: Term) =
                 match compounds.TryGetValue labels[value], binary value with
                 | (true, compound), ValueSome (struct (again, e)) when same target again && Seq.forall readOnce (subtree target) ->
                     fold i (Seq.append [ value ] (subtree again))
+                    for struct (x, y) in pairs target again do
+                        echoes.Add { Start = t.Starts[x]; Length = t.Lengths[x]; CopyStart = t.Starts[y]; CopyLength = t.Lengths[y] }
                     labels[i] <- compound
                     rewritten[i] <- [| target; e |]
                     true
@@ -307,4 +319,5 @@ let apply (r: Rewrites) (t: Term) =
         Flags = pick flags
         Starts = pick t.Starts
         Lengths = pick t.Lengths
-        Folded = pick folded }
+        Folded = pick folded
+        Echoes = Array.append t.Echoes (echoes.ToArray ()) }

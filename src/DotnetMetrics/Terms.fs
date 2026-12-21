@@ -137,7 +137,8 @@ type Builder () =
           Flags = flags.ToArray ()
           Starts = starts.ToArray ()
           Lengths = lengths.ToArray ()
-          Folded = Array.zeroCreate labels.Count }
+          Folded = Array.zeroCreate labels.Count
+          Echoes = [||] }
 
 /// Two bodies' terms as one, its root over both roots' children, as a C#
 /// property's accessors are.
@@ -149,7 +150,8 @@ let merge (a: Term) (b: Term) =
       Flags = join a.Flags[0] a.Flags b.Flags
       Starts = join a.Starts[0] a.Starts b.Starts
       Lengths = join a.Lengths[0] a.Lengths b.Lengths
-      Folded = join a.Folded[0] a.Folded b.Folded }
+      Folded = join a.Folded[0] a.Folded b.Folded
+      Echoes = Array.append a.Echoes b.Echoes }
 
 /// Each node's index past its subtree.
 let ends (t: Term) =

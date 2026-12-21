@@ -110,7 +110,8 @@ let private copies (lead: string) (group: string) times =
             Flags = nodes |> Array.map (fun (struct (i, _)) -> parsed.Flags[i])
             Starts = nodes |> Array.map (fun (struct (i, shift)) -> parsed.Starts[i] + shift)
             Lengths = nodes |> Array.map (fun (struct (i, _)) -> parsed.Lengths[i])
-            Folded = nodes |> Array.map (fun (struct (i, _)) -> parsed.Folded[i]) }
+            Folded = nodes |> Array.map (fun (struct (i, _)) -> parsed.Folded[i])
+            Echoes = [||] }
     term, header + lead + String.replicate times group + footer
 
 /// The shared runs of two methods made by copies, only the search timed.
@@ -964,6 +965,29 @@ let canonical =
             Check.contains (foundIn nots |> List.map (fun (p, uses, _) -> p, uses)) ("if not ?a && not ?b && not ?c then invalidOp \"closed\"", 3) "not"
             let bigness = inFs [ for i, (a, b, c) in List.indexed [ "TypeDef", "TypeRef", "TypeSpec"; "Field", "Param", "Property"; "Method", "Event", "Module" ] -> $"let g{i} () = bigness 2 Tables.{a} || bigness 2 Tables.{b} || bigness 2 Tables.{c}\n" ]
             Check.contains (foundIn bigness |> List.map (fun (p, uses, _) -> p, uses)) ("bigness 2 ?a || bigness 2 ?b || bigness 2 ?c", 3) "bigness"
+        }
+        test "A pattern first used in a rewritten spelling shows that use's code, each variable in place" {
+            let assigned (x: string) (op: string) = $"{x}.Total {op} Fee({x}.Lines, Region.Default, Clock.Now);"
+            let written, compound = ("M0", "Order o", assigned "o" "= o.Total +"), ("M1", "Order p", assigned "p" "+=")
+            for files in [ inCs [ written; compound ]; inCs [ compound; written ] ] do
+                Check.equal (shared files) (assigned "?a" "= ?a.Total +", 2) "x = x + e"
+            let vb (m, ps, line) = m, ps, [ line ]
+            let sharedVb methods = shared (inVb (List.map vb methods))
+            Check.equal (sharedVb [ "M0", "o As Order", "o.Total = o.Total + Fee(o.Lines, Region.Default, Clock.Now)"; "M1", "p As Order", "p.Total += Fee(p.Lines, Region.Default, Clock.Now)" ]) ("?a.Total = ?a.Total + Fee(?a.Lines, Region.Default, Clock.Now)", 2) "VB"
+            let body (condition: string) (order: string) = $"if ({condition}) Audit.Flag({order}, Level.High, Clock.Now);"
+            for first, other, condition, order in
+                [ "limit > o.Total", "o.Total < limit", "?a > ?b.Total", "?b"
+                  "!(o.Total == limit)", "o.Total != limit", "!(?a.Total == ?b)", "?a"
+                  "null == o.Owner", "o.Owner == null", "null == ?a.Owner", "?a"
+                  "null == o.Owner", "o.Owner == limit", "?a == ?b.Owner", "?b"
+                  "o.Owner is null", "o.Owner == null", "?a.Owner is null", "?a"
+                  "o.Owner is null", "o.Owner == limit", "?a.Owner == ?b", "?a"
+                  "o.Owner is not null", "o.Owner != limit", "?a.Owner != ?b", "?a" ] do
+                Check.equal (shared (spellings "Order o, Owner limit" [ body first "o"; body other "o" ])) (body condition order, 2) first
+            let swapped = [ "if (!o.Paid) Hold(o, Reason.Unpaid); else Ship(o, Carrier.Default);"; "if (o.Paid) Ship(o, Carrier.Default); else Hold(o, Reason.Unpaid);" ]
+            Check.equal (shared (spellings "Order o" swapped)) ("if (!?a.Paid) Hold(?a, Reason.Unpaid); else Ship(?a, Carrier.Default);", 2) "if (!c)"
+            let fs = inFs [ "let f0 (o: Order) y = if isNull o.Owner then Audit.flag o Level.High Clock.Now\n"; "let f1 (o: Order) y = if o.Owner = y then Audit.flag o Level.High Clock.Now\n" ]
+            Check.equal (shared fs) ("if ?a.Owner = ?b then Audit.flag ?a Level.High Clock.Now", 2) "F#: isNull"
         }
         test "C#: a pattern's size and the min-size gate count the code as written, not its rewritten term" {
             let asserts test = spellings "Order o" [ for p in [ "Owner"; "Payer"; "Carrier" ] -> $"Debug.Assert(o.{p} {test});" ]
