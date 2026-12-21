@@ -364,6 +364,8 @@ let f x =
 End Class"""
                 let g = List.exactlyOne (short [ "A.vb", source ]).ParameterizedBodies
                 Check.equal g.Varies (Varying.Calls ||| Varying.Types) ""
+                Check.equal (g.Instances |> List.map (fun i -> i.Calls, i.Types)) [ [ "Spin" ], [ "Plum" ]; [ "GoUp" ], [ "Lime" ] ] "as first spelled"
+                Check.stringContains (Report.render (short [ "A.vb", source ]) 10) "@0 = Spin, GoUp" ""
             }
             test "F# applications and explicit type arguments" {
                 let source = """module M
@@ -410,8 +412,7 @@ let two (o: obj) =
 """
                 for path, source in [ "A.cs", cs; "A.vb", vb; "A.fs", fs ] do
                     let g = List.exactlyOne (short [ path, source ]).ParameterizedBodies
-                    let types = g.Instances |> List.map (fun i -> i.Types |> List.map (fun t -> t.ToLowerInvariant ()))
-                    Check.equal (g.Varies, types) (Varying.Types, [ [ "acorn"; "seed" ]; [ "bean"; "seed" ] ]) path
+                    Check.equal (g.Varies, g.Instances |> List.map _.Types) (Varying.Types, [ [ "Acorn"; "Seed" ]; [ "Bean"; "Seed" ] ]) path
             }
             test "var, primitive types and namespaces keep their spelling" {
                 let roles path source name =
@@ -453,6 +454,31 @@ End Class"""
                     |> Array.filter (fun t -> t.Role = BodyRole.Call) |> Array.map _.Text |> List.ofArray
                 Check.equal (calls "A.cs" "class A { void F(int s) { Check(s, nameof(s)); } }" "F") [ "Check" ] ""
                 Check.equal (calls "A.fs" "module M\nlet f s = check s (nameof s)" "f") [ "check" ] ""
+            }
+            test "indexing is no call" {
+                let calls path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Role = BodyRole.Call) |> Array.map _.Text |> List.ofArray
+                let vb = """Public Module Store
+    Public Names() As String = {"a"}
+End Module
+Public Class Base
+    Protected Tags() As String
+    Public Property Items As String()
+End Class
+Public Class Shelf
+    Inherits Base
+    Function Pick(i As Integer) As String
+        Dim xs() As String = {"b"}
+        Return Names(0) & Tags(1) & Me.Items(2) & xs(i) & Find(i)
+    End Function
+    Function Find(i As Integer) As String
+        Return ""
+    End Function
+End Class"""
+                Check.equal (calls "A.vb" vb "Pick") [ "find" ] "a local, field or property is indexed"
+                Check.equal (calls "A.fs" "module M\nlet f (xs: int list) = g xs[0] + h [ 0 ]" "f") [ "g"; "h" ] "xs[0] indexes, h [ 0 ] applies"
+                Check.equal (calls "A.cs" "class A { int[] xs; int F() => xs[0] + G(0); }" "F") [ "G" ] "C# indexes with its own syntax"
             }
             test "one-call forwarders stay out, however low the floor" {
                 let cs = """class A {

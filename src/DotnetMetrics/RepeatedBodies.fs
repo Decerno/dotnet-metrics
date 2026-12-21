@@ -14,7 +14,9 @@ type Body =
       Language: string
       /// This, Me and the like: what its language names the object it reaches into by.
       SelfQualifiers: Set<string>
-      Tokens: BodyToken array }
+      Tokens: BodyToken array
+      /// How the code first spells the names its tokens spell otherwise.
+      Spellings: Map<string, string> }
 
 let private number (ids: Dictionary<string, int>) name =
     match ids.TryGetValue name with
@@ -224,7 +226,8 @@ let parameterizedGroups minTokens (bodies: Body seq) =
         if not (long ts) then None
         else
             let key, names = numbered parameterPrefixes ts
-            let named (role: BodyRole) = List.ofSeq names[int role]
+            let spelled name = b.Spellings |> Map.tryFind name |> Option.defaultValue name
+            let named (role: BodyRole) = names[int role] |> Seq.map spelled |> List.ofSeq
             let instance = { Definition = b.Place; Calls = named BodyRole.Call; Types = named BodyRole.TypeName; Fields = named BodyRole.Field }
             Some ((b.Language, key, ts.Length), instance))
     |> Seq.groupBy fst

@@ -399,7 +399,12 @@ types C# and VB name by keyword and their F# spellings (`int`, `string`, …)
 and the namespaces before a type keep their spelling, and so do `nameof`,
 F#'s `typeof<_>` and the like, which the compiler works out: they are not
 calls. Member reads and receivers that are not fields keep their spelling
-too, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart.
+too, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart. Indexing is
+no call: VB writes `Names(0)` as it writes a call, and reads it as indexing
+when `Names` is a local, or a field or property the file declares and no
+method of the file takes that name; a member of another file reads as a
+call. F#'s `xs[0]` indexes. VB names match whatever their case, and the
+report spells them as the code first does.
 
 A name that is both a type and a member of the current type, such as
 `Color` in a class with a `Color Color` property, reads as the type before a

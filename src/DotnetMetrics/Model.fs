@@ -219,6 +219,9 @@ type ParsedUnit =
       BodyTokens: BodyToken array
       /// The blocks that copy at least two members, each statement in order.
       CopyBlocks: CopyStatement array list
+      /// How the code first spells the names body tokens spell otherwise:
+      /// VB's, which body tokens spell in lower case.
+      Spellings: Map<string, string>
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
       References: string list
@@ -289,6 +292,7 @@ type FunctionMetrics =
       Tokens: string list
       BodyTokens: BodyToken array
       CopyBlocks: CopyStatement array list
+      Spellings: Map<string, string>
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
       References: string list

@@ -844,6 +844,7 @@ let private unitOf fieldsOf statics (marks: Set<string>) (n: SyntaxNode) : Parse
       Tokens = normalize ls code
       BodyTokens = bodyTokens structure ls (nameUses (says statics) n) (fieldsOf n) (bodyCode helperSpans n)
       CopyBlocks = copyBlocks ls n
+      Spellings = Map.empty
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token

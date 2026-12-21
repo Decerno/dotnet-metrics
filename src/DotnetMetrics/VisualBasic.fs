@@ -149,11 +149,28 @@ let private staticsOf (nodes: SyntaxNode seq) =
         | _ -> ()
     statics
 
+/// The fields and properties the file declares, whatever their case, less
+/// the names it declares methods under.
+let private valuesOf (nodes: SyntaxNode seq) =
+    let values = HashSet<string> (System.StringComparer.OrdinalIgnoreCase)
+    let methods = HashSet<string> (System.StringComparer.OrdinalIgnoreCase)
+    for n in nodes do
+        match n with
+        | :? FieldDeclarationSyntax as f ->
+            for d in f.Declarators do
+                for v in d.Names do values.Add v.Identifier.ValueText |> ignore
+        | :? PropertyStatementSyntax as p -> values.Add p.Identifier.ValueText |> ignore
+        | :? MethodStatementSyntax as m -> methods.Add m.Identifier.ValueText |> ignore
+        | _ -> ()
+    values.ExceptWith methods
+    values
+
 /// What a name under n says, other than a value: a label, the method an
 /// invocation names, or a type. A namespace or containing type before a type
 /// is a label, and so is the receiver of a member that a type of the file
-/// declares Shared under that receiver's name.
-let private says (statics: Dictionary<string, HashSet<string>>) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+/// declares Shared under that receiver's name. VB indexes and calls alike:
+/// a local, or a field or property the file declares, is indexed.
+let private says (statics: Dictionary<string, HashSet<string>>) (isValue: string -> bool) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
     match n with
     | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
         match name.Parent with
@@ -162,8 +179,8 @@ let private says (statics: Dictionary<string, HashSet<string>>) (mark: SyntaxTok
     | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
     | :? InvocationExpressionSyntax as call ->
         match call.Expression with
-        | :? SimpleNameSyntax as s -> mark s.Identifier NameUse.Call
-        | :? MemberAccessExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
+        | :? SimpleNameSyntax as s when not (isValue s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? MemberAccessExpressionSyntax as m when not (isValue m.Name.Identifier.ValueText) -> mark m.Name.Identifier NameUse.Call
         | _ -> ()
     | :? MemberAccessExpressionSyntax as m ->
         match m.Expression with
@@ -173,6 +190,19 @@ let private says (statics: Dictionary<string, HashSet<string>>) (mark: SyntaxTok
             | _ -> ()
         | _ -> ()
     | _ -> ()
+
+/// The first spelling of each name the parameterized comparison reports,
+/// by the lower case body tokens spell it in.
+let private spellingsOf (tokens: BodyToken array) (code: Token seq) =
+    let reported =
+        tokens
+        |> Array.choose (fun t -> if t.Role = BodyRole.Call || t.Role = BodyRole.TypeName || t.Role = BodyRole.Field then Some t.Text else None)
+        |> Set.ofArray
+    if reported.IsEmpty then Map.empty
+    else
+        code
+        |> Seq.filter (fun t -> t.Kind = Identifier && reported.Contains (lower t.Text) && lower t.Text <> t.Text)
+        |> Seq.fold (fun (m: Map<string, string>) t -> if m.ContainsKey (lower t.Text) then m else m.Add (lower t.Text, t.Text)) Map.empty
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -952,7 +982,7 @@ let private copyBlocks locals (n: SyntaxNode) =
     |> Seq.filter PropertyRuns.worthReading
     |> List.ofSeq
 
-let private unitOf fieldsOf statics (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf statics (values: HashSet<string>) (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -965,6 +995,9 @@ let private unitOf fieldsOf statics (marks: Set<string>) (calls: Calls) (n: Synt
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
     let ls = locals n
+    let lowered = Set.map lower ls
+    let isValue name = lowered.Contains (lower name) || values.Contains name
+    let bodyTokens = bodyTokens structure lowered (nameUses (says statics isValue) n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
@@ -984,8 +1017,9 @@ let private unitOf fieldsOf statics (marks: Set<string>) (calls: Calls) (n: Synt
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure (Set.map lower ls) (nameUses (says statics) n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
-      CopyBlocks = copyBlocks (Set.map lower ls) n
+      BodyTokens = bodyTokens
+      Spellings = spellingsOf bodyTokens (bodyCode n)
+      CopyBlocks = copyBlocks lowered n
       Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
@@ -1220,7 +1254,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) (staticsOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) (staticsOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

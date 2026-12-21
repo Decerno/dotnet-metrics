@@ -651,7 +651,7 @@ let private primitiveTypes =
 /// What the names that say something other than a value say: labelsIn's
 /// label; an application's function is a call; a type is a type name, and
 /// the namespaces and containing types before it labels. An application of a
-/// type the file declares, as Fish(...), constructs it.
+/// type the file declares, as Fish(...), constructs it, and xs[0] indexes.
 let private nameUsesIn (resolved: Resolved) (tree: ParsedInput) =
     let uses = NameUses ()
     for line, column in labelsIn resolved tree do addUse uses line column NameUse.Label
@@ -719,6 +719,7 @@ let private nameUsesIn (resolved: Resolved) (tree: ParsedInput) =
             | SynExpr.ObjExpr (objType = t)
             | SynExpr.New (targetType = t) -> markType t
             | SynExpr.TypeApp (typeArgs = args) -> List.iter markType args
+            | SynExpr.App (flag = ExprAtomicFlag.Atomic; isInfix = false; argExpr = SynExpr.ArrayOrListComputed _) -> ()
             | SynExpr.App (isInfix = false; funcExpr = f) -> call f
             | _ -> ()
         | _ -> ()
@@ -1506,6 +1507,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           CopyBlocks =
             let self = match head with SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> receiver.idText | _ -> "this"
             copyBlocks ctx.Fields.Bare locals self body
+          Spellings = Map.empty
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1664,6 +1666,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Tokens = normalize locals body
           BodyTokens = bodyTokens structure locals ctx.NameUses ctx.Fields body
           CopyBlocks = c.Body |> List.collect (copyBlocks ctx.Fields.Bare locals "this")
+          Spellings = Map.empty
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1772,6 +1775,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Tokens = g.Tokens @ s.Tokens
                           BodyTokens = Array.append g.BodyTokens s.BodyTokens
                           CopyBlocks = g.CopyBlocks @ s.CopyBlocks
+                          Spellings = Map.fold (fun m k v -> Map.add k v m) s.Spellings g.Spellings
                           Term = Terms.merge <!> g.Term <*> s.Term <|> g.Term <|> s.Term
                           References = g.References @ s.References } ]
                 | units -> units

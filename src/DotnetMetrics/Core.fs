@@ -51,6 +51,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Tokens = u.Tokens
       BodyTokens = u.BodyTokens
       CopyBlocks = u.CopyBlocks
+      Spellings = u.Spellings
       Term = u.Term
       References = u.References
       TestFacts = u.TestFacts }
@@ -314,7 +315,8 @@ let private repeatedBodies limits candidates =
                 RepeatedBodies.Container = fn.Container
                 RepeatedBodies.Language = f.Language
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
-                RepeatedBodies.Tokens = fn.BodyTokens } ]
+                RepeatedBodies.Tokens = fn.BodyTokens
+                RepeatedBodies.Spellings = fn.Spellings } ]
     let repeated, seeds = RepeatedBodies.find minimum bodies
     repeated, seeds, RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens")) bodies
 
