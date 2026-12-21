@@ -557,7 +557,22 @@ let private rewrites =
                       SyntaxKind.RightShiftExpression, SyntaxKind.RightShiftAssignmentExpression
                       SyntaxKind.UnsignedRightShiftExpression, SyntaxKind.UnsignedRightShiftAssignmentExpression
                       SyntaxKind.CoalesceExpression, SyntaxKind.CoalesceAssignmentExpression ]
-                    |> List.map (fun (operator, compound) -> spelled operator, spelled compound) }
+                    |> List.map (fun (operator, compound) -> spelled operator, spelled compound)
+                  Initializers = [ spelled SyntaxKind.ObjectInitializerExpression; spelled SyntaxKind.WithInitializerExpression ]
+                  Plain =
+                    [ SyntaxKind.IdentifierName
+                      SyntaxKind.SimpleMemberAccessExpression
+                      SyntaxKind.ElementAccessExpression
+                      SyntaxKind.BracketedArgumentList
+                      SyntaxKind.Argument
+                      SyntaxKind.ThisExpression
+                      SyntaxKind.BaseExpression
+                      SyntaxKind.NumericLiteralExpression
+                      SyntaxKind.StringLiteralExpression
+                      SyntaxKind.CharacterLiteralExpression
+                      SyntaxKind.TrueLiteralExpression
+                      SyntaxKind.FalseLiteralExpression ]
+                    |> List.map string }
           Ifs =
             [ Canonical.Node (
                   labelled SyntaxKind.IfStatement [ SyntaxKind.IfKeyword ],

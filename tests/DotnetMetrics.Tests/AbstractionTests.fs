@@ -888,6 +888,28 @@ let canonical =
             Check.isFalse (csTerm "a = b + a;" = csTerm "a += b;") "+ isn't taken to commute"
             Check.isFalse (csTerm "a = b - 1;" = csTerm "a -= 1;") "only the target itself"
         }
+        test "C#: x = x op e stays apart from x op= e in an initializer, or where the target would run code twice" {
+            let compound body = csTerm body |> Array.exists (fun (label, _) -> label.StartsWith "AddAssignmentExpression")
+            for body in
+                [ "var x = new Order { Total = Total + b };"
+                  "var x = o with { Total = Total + b };"
+                  "var x = new { Total = Total + b };"
+                  "var x = new Order { Lines = { Total = Total + b } };" ] do
+                Check.isFalse (compound body) body
+            for target in [ "a[i++]"; "a[--i]"; "a[Next()]"; "Find(o).Total"; "a[i = b]"; "(await Load(o)).Total"; "a[i ?? b]" ] do
+                Check.isFalse (compound $"{target} = {target} + 1;") target
+            for target in [ "a"; "o.Total"; "this.Total"; "base.Total"; "o.Lines[0].Total"; "a[i, \"x\"]"; "a[b].Total" ] do
+                Check.equal (csTerm $"{target} = {target} + 1;") (csTerm $"{target} += 1;") target
+        }
+        test "VB: x = x op e stays apart from x op= e in a With initializer, or where the target may run code twice" {
+            let vbTerm line = termOf "A.vb" $"Class A\n    Sub M(o As Order, a As Integer())\n        {line}\n    End Sub\nEnd Class\n"
+            let compound line = vbTerm line |> Array.exists (fun (label, _) -> label.StartsWith "vb:AddAssignmentStatement")
+            Check.isFalse (compound "Dim x = New Order With {.Total = .Total + 1}") "With initializer"
+            Check.isFalse (compound "a(Next()) = a(Next()) + 1") "a call in the target"
+            Check.isFalse (compound "Find(o).Total = Find(o).Total + 1") "a call"
+            for target in [ "o.Total"; "Me.Total"; "Total" ] do
+                Check.equal (vbTerm $"{target} = {target} + 1") (vbTerm $"{target} += 1") target
+        }
         test "C#: if (!c) A else B is if (c) B else A" {
             let bodies = [ "if (o.Paid) Ship(o, Carrier.Default); else Hold(o, Reason.Unpaid);"; "if (!o.Paid) Hold(o, Reason.Unpaid); else Ship(o, Carrier.Default);" ]
             Check.equal (shared (spellings "Order o" bodies)) ("if (?a.Paid) Ship(?a, Carrier.Default); else Hold(?a, Reason.Unpaid);", 2) ""

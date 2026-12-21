@@ -576,10 +576,13 @@ let private resultName (n: SyntaxNode) =
     | :? PropertyStatementSyntax as p -> Some (lower p.Identifier.ValueText)
     | _ -> None
 
+/// A kind as termOf names it, apart from C#'s.
+let private kindText (kind: SyntaxKind) = "vb:" + string kind
+
 /// A node's label as termOf makes it: its kind and the keywords it holds.
 let private labelled (kind: SyntaxKind) (keywords: SyntaxKind list) =
     let words = keywords |> List.map (SyntaxFacts.GetText >> lower)
-    Terms.label (String.concat " " (("vb:" + string kind) :: words))
+    Terms.label (String.concat " " (kindText kind :: words))
 
 let private spelled (kind: SyntaxKind) = labelled kind []
 
@@ -613,7 +616,16 @@ let private rewrites =
                       SyntaxKind.LeftShiftExpression, SyntaxKind.LeftShiftAssignmentStatement
                       SyntaxKind.RightShiftExpression, SyntaxKind.RightShiftAssignmentStatement
                       SyntaxKind.ConcatenateExpression, SyntaxKind.ConcatenateAssignmentStatement ]
-                    |> List.map (fun (operator, compound) -> spelled operator, spelled compound) }
+                    |> List.map (fun (operator, compound) -> spelled operator, spelled compound)
+                  Initializers = []
+                  // a(i) is an element or a call: an InvocationExpression may run code
+                  Plain =
+                    [ SyntaxKind.IdentifierName
+                      SyntaxKind.SimpleMemberAccessExpression
+                      SyntaxKind.MeExpression
+                      SyntaxKind.MyBaseExpression
+                      SyntaxKind.MyClassExpression ]
+                    |> List.map kindText }
           Ifs =
             [ ifElse
                   SyntaxKind.MultiLineIfBlock
