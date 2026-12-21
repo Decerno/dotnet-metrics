@@ -579,7 +579,8 @@ let private rewrites =
                   [ Canonical.Slot Canonical.Role.Condition
                     Canonical.Slot Canonical.Role.Then
                     Canonical.Node (labelled SyntaxKind.ElseClause [ SyntaxKind.ElseKeyword ], [ Canonical.Slot Canonical.Role.Else ]) ]
-              ) ] }
+              ) ]
+          Complements = [ spelled SyntaxKind.NotEqualsExpression, spelled SyntaxKind.EqualsExpression ] }
 
 /// A definition's body as a term: parentheses and this. seen through, locals
 /// as locals, local functions left to their own units.

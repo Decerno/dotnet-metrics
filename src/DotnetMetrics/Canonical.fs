@@ -1,7 +1,8 @@
 /// Spellings that mean the same, rewritten as a term is built so that both
 /// make one term: b > a as a < b, !(a == b) as a != b, every null test as
 /// x == null or x != null, x = x + e as x += e where x runs no code and
-/// isn't an initializer's member, and if (!c) A else B as if (c) B else A.
+/// isn't an initializer's member, and if (!c) A else B and if (a != b) A else B
+/// as if (c) B else A and if (a == b) B else A.
 /// && and || keep their operands' order.
 /// One pass, bottom up, each node rewritten at most once. Only terms change:
 /// token streams keep the source's order, and each node keeps its own span.
@@ -51,7 +52,10 @@ type Spelling =
       /// None where the language has no compound assignment.
       Compound: Compound option
       /// An if with an else, by Condition, Then and Else.
-      Ifs: Shape list }
+      Ifs: Shape list
+      /// Comparisons an if with an else reads as the other with its branches
+      /// swapped, as != for ==: those that are the other's negation for any operands.
+      Complements: (int * int) list }
 
 type private Rule =
     | Flip of int
@@ -59,7 +63,7 @@ type private Rule =
     | NullLast
     | NullSpelling of Shape * comparison: int
     | Compound of Dictionary<int, int> * initializers: HashSet<int> * plain: HashSet<string>
-    | SwapBranches of Shape * nots: Shape list
+    | SwapBranches of Shape * nots: Shape list * complements: Dictionary<int, int>
 
 /// A language's rewrites, by the label of the node each applies at.
 type Rewrites = private { Rules: Dictionary<int, Rule list>; Null: int }
@@ -84,7 +88,8 @@ let rewrites (s: Spelling) =
         for shape in test.Spellings do add (rootLabel shape) (NullSpelling (shape, test.Comparison))
     for c in Option.toList s.Compound do
         add c.Assign (Compound (Dictionary (dict c.Operators), HashSet c.Initializers, HashSet c.Plain))
-    for shape in s.Ifs do add (rootLabel shape) (SwapBranches (shape, s.Not))
+    let complements = Dictionary (dict s.Complements)
+    for shape in s.Ifs do add (rootLabel shape) (SwapBranches (shape, s.Not, complements))
     { Rules = rules; Null = s.Null }
 
 let private labelHashes = ConcurrentDictionary<int, int64> ()
@@ -268,15 +273,33 @@ let apply (r: Rewrites) (t: Term) =
                     true
                 | _ -> false
             | _ -> false
-        | SwapBranches (shape, nots) ->
+        | SwapBranches (shape, nots, complements) ->
             match matches shape i with
             | Some (slots, own) ->
                 let a, b = slots[Role.Then], slots[Role.Else]
-                match negated nots slots[Role.Condition] with
-                | Some (c, negation) when not (crosses a b) ->
-                    fold i negation
+                let condition = slots[Role.Condition]
+                // the bottom-up pass has made !(a == b) an a != b by now
+                let complement () =
+                    match complements.TryGetValue labels[condition] with
+                    | true, into when (kidsOf condition).Length = 2 ->
+                        labels[condition] <- into
+                        // a variable in its place would read a != b as a == b
+                        flags[condition] <- flags[condition] ||| TermFlags.Respelled
+                        rehash condition
+                        Some condition
+                    | _ -> None
+                let swapped =
+                    if crosses a b then None
+                    else
+                        match negated nots condition with
+                        | Some (c, negation) ->
+                            fold i negation
+                            Some c
+                        | None -> complement ()
+                match swapped with
+                | Some c ->
                     let into = Dictionary<int, int> ()
-                    into[slots[Role.Condition]] <- c
+                    into[condition] <- c
                     into[a] <- b
                     into[b] <- a
                     let skeleton = own.ToArray ()
@@ -284,7 +307,7 @@ let apply (r: Rewrites) (t: Term) =
                     Array.iter2 (fun j ks -> rewritten[j] <- ks) skeleton kids
                     for j in Array.rev skeleton do rehash j
                     true
-                | _ -> false
+                | None -> false
             | None -> false
     let mutable changed = false
     for i in n - 1 .. -1 .. 0 do

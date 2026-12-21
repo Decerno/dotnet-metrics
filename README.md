@@ -213,7 +213,9 @@ The search sees through spellings that mean the same: `b > a` reads as
 `a < b` (`>=` as `<=`), `!(a == b)` as `a != b` and the reverse, any null test
 (`x is null`, `null == x`, VB's `Nothing Is x`, F#'s `isNull x`) as `x == null`
 and likewise for not-null, `x = x + e` as `x += e` where the language has the
-operator, and `if (!c) A else B` as `if (c) B else A`. `&&` and `||` keep
+operator, and `if (!c) A else B` as `if (c) B else A`, `if (a != b) A else B`
+likewise (not VB's `<>`: with `Nothing`, neither `a <> b` nor `a = b` holds).
+`&&` and `||` keep
 their operands' order: any operand can become a parameter, so no order of
 their own keeps copies together, and `o != null && o.Ok` is safe where
 `o.Ok && o != null` is not. `+` and `*` keep their order: without types,

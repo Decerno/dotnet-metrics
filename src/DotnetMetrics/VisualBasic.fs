@@ -668,7 +668,9 @@ let private rewrites =
                   SyntaxKind.SingleLineIfStatement
                   [ SyntaxKind.IfKeyword ]
                   (slot Canonical.Role.Condition)
-                  (node SyntaxKind.SingleLineElseClause [ SyntaxKind.ElseKeyword ]) ] }
+                  (node SyntaxKind.SingleLineElseClause [ SyntaxKind.ElseKeyword ]) ]
+          // a <> b isn't: with either Nothing, neither it nor a = b holds
+          Complements = [ isNot, is ] }
 
 /// A definition's body as a term: parentheses, Me. and Call seen through,
 /// locals as locals in any case, each block's statements under a node of their own.
