@@ -916,6 +916,21 @@ let canonical =
             Check.equal (shared (spellings "Order o" bodies)) ("if (?a.Paid) Ship(?a, Carrier.Default); else Hold(?a, Reason.Unpaid);", 2) ""
             Check.isFalse (csTerm "if (!o.Paid) Hold(o);" = csTerm "if (o.Paid) Hold(o);") "not without an else"
         }
+        test "An if with an else reads != as == with its branches swapped, as the language allows" {
+            Check.equal (csTerm "if (a != b) Hold(o); else Ship(o);") (csTerm "if (a == b) Ship(o); else Hold(o);") "C# !="
+            Check.equal (csTerm "if (!(a == b)) Hold(o); else Ship(o);") (csTerm "if (a == b) Ship(o); else Hold(o);") "C# !(==)"
+            Check.equal (csTerm "if (o.Owner is not null) Hold(o); else Ship(o);") (csTerm "if (o.Owner is null) Ship(o); else Hold(o);") "C# is not null"
+            Check.isFalse (csTerm "if (a != b) Hold(o);" = csTerm "if (a == b) Hold(o);") "not without an else"
+            let fs text = termOf "A.fs" $"module A\nlet f (o: Order) a b =\n    {text}\n"
+            Check.equal (fs "if a <> b then o.Hold () else o.Ship ()") (fs "if a = b then o.Ship () else o.Hold ()") "F# <>"
+            let vbTerm body = termOf "A.vb" $"Class A\n    Sub M(o As Order, x)\n        {body}\n    End Sub\nEnd Class\n"
+            Check.equal (vbTerm "If x IsNot Nothing Then Hold(o) Else Ship(o)") (vbTerm "If x Is Nothing Then Ship(o) Else Hold(o)") "VB IsNot"
+            Check.isFalse (vbTerm "If x <> 1 Then Hold(o) Else Ship(o)" = vbTerm "If x = 1 Then Ship(o) Else Hold(o)") "VB <> may be Nothing"
+            let body = "if (o.Total != b) Hold(o, Reason.Unpaid); else Ship(o, Carrier.Default);"
+            let found, uses = shared (inCs [ "M0", "Order o, int b", body; "M1", "Order o, int b", "if (o.Total == b) Ship(o, Carrier.Default); else Hold(o, Reason.Unpaid);" ])
+            Check.equal uses 2 found
+            Check.isFalse (found.StartsWith "if (?a) Hold") "a variable can't stand for a != b read as =="
+        }
         test "C#: && and || keep their operands' order, so copies whose operands differ match" {
             let captcha = [ for page in [ "Blog"; "Vendor"; "Contact"; "Newsletter"; "Wishlist" ] -> $"if (_captcha.Enabled && _captcha.ShowOn{page} && !valid) Fail(Messages.Captcha, Level.High);" ]
             Check.contains (foundIn (spellings "bool valid" captcha)) ("if (_captcha.Enabled && ?a && !?b) Fail(Messages.Captcha, Level.High);", 5, 15) "captcha"

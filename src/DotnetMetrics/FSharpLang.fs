@@ -1123,7 +1123,8 @@ let private rewrites =
             [ Canonical.Node (
                   Terms.label (nameof SynExpr.IfThenElse),
                   [ Canonical.Slot Canonical.Role.Condition; Canonical.Slot Canonical.Role.Then; Canonical.Slot Canonical.Role.Else ]
-              ) ] }
+              ) ]
+          Complements = [ infix "<>", infix "=" ] }
 
 /// A definition's body as a term: parentheses and pipes seen through, locals
 /// as locals, a lambda as written rather than as the compiler desugars it.
