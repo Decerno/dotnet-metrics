@@ -156,12 +156,16 @@ type Term =
       Echoes: Echo array }
 
 /// What a body token names. A self qualifier is the this, Me or self before
-/// a field, followed by the dot.
+/// a field, followed by the dot. Only the parameterized comparison reads Call
+/// and TypeName: to every other, they are names like Other.
 type BodyRole =
     | Other = 0uy
     | Local = 1uy
     | Field = 2uy
     | SelfQualifier = 3uy
+    /// The method a call invokes.
+    | Call = 4uy
+    | TypeName = 5uy
 
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
@@ -381,6 +385,17 @@ type BodyMatch =
 
 type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
 
+/// One body of a parameterized group: the names in its call and type slots,
+/// each in first-use order.
+type BodyInstance = { Definition: Place; Calls: string list; Types: string list }
+
+type ParameterizedBody =
+    { Language: string
+      TokenCount: int
+      CallsVary: bool
+      TypesVary: bool
+      Instances: BodyInstance list }
+
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
 type Abstraction =
@@ -517,6 +532,7 @@ type Summary =
       RepeatedBodies: int
       QualifiersDifferBodies: int
       FieldRenamedBodies: int
+      ParameterizedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int
@@ -578,6 +594,8 @@ type AnalysisResult =
       CloneFamilies: CloneFamily list
       /// The most tokens repeated first.
       RepeatedBodies: RepeatedBody list
+      /// The most tokens repeated first.
+      ParameterizedBodies: ParameterizedBody list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
       Tests: TestInventory

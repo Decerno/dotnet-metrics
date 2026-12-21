@@ -276,6 +276,94 @@ let f x =
                     Check.isEmpty (analyze files).Clones case
             }
         ]
+        testList "parameterized bodies" [
+            test "arbitrary call and type names vary independently with first-use slots" {
+                let r = analyze [ "A.cs", """class A {
+                    Pipe east, west;
+                    object A1(int n) { var q = east.Blue<Stone>(new Stone(), n); return Wrap(q); }
+                    object A2(int x) { var y = west.Turn<Sand>(new Sand(), x); return Wrap(y); }
+                    object B(int n) { var q = west.Turn<Sand>(new Clay(), n); return Wrap(q); }
+                    object C(int n) { var q = west.Turn<Sand>(new Sand(), n); return Turn(q); }
+                }""" ]
+                Check.isEmpty r.RepeatedBodies "existing comparisons keep invoked members concrete"
+                let g = List.exactlyOne r.ParameterizedBodies
+                Check.isTrue (g.CallsVary && g.TypesVary) ""
+                Check.equal (g.Instances |> List.map (fun s -> s.Definition.Name, s.Calls, s.Types))
+                    [ "A.A1", [ "Blue"; "Wrap" ], [ "Stone" ]; "A.A2", [ "Turn"; "Wrap" ], [ "Sand" ] ] ""
+                Check.equal r.Summary.ParameterizedBodies 1 ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "Blue, Turn" ""
+                    Check.stringContains report "Stone, Sand" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let group = doc.RootElement.GetProperty("parameterized_bodies").[0]
+                Check.isTrue (group.GetProperty("calls_vary").GetBoolean ()) ""
+                Check.equal (group.GetProperty("instances").[1].GetProperty("types").[0].GetString ()) "Sand" ""
+            }
+            test "static receivers, member reads and argument reuse stay concrete" {
+                let r = analyze [ "A.cs", """class A {
+                    Pipe x, y;
+                    void A1(int a) { Console.WriteLine(a); }
+                    void A2(int b) { Debug.Trace(b); }
+                    int A3() => x.Blue.Value;
+                    int A4() => y.Green.Value;
+                    void A5(int a) { x.Call(a, a); }
+                    void A6(int a, int b) { y.Run(a, b); }
+                    void A7() { x.Step(); }
+                    void A8() { y.Step(); }
+                }""" ]
+                Check.isEmpty r.ParameterizedBodies "field-only copies stay with repeated bodies"
+                Check.equal (List.exactlyOne r.RepeatedBodies).Match FieldsRenamed ""
+            }
+            test "generic and cast types can vary without changing a call" {
+                let r = analyze [ "A.cs", """class A {
+                    object One(object a) => Wrap<Stone>((Stone)a);
+                    object Two(object b) => Wrap<Leaf>((Leaf)b);
+                    object Three(object b) => Wrap<Leaf>((Sand)b);
+                }""" ]
+                let group = List.exactlyOne r.ParameterizedBodies
+                Check.equal (group.CallsVary, group.TypesVary, group.Instances.Length) (false, true, 2) ""
+            }
+            test "a repeated call stays apart from two calls of different names" {
+                let files = [ "A.cs", """class A {
+                    void One(int a) { Up(a); Up(a); }
+                    void Two(int b) { Down(b); Down(b); }
+                    void Three(int c) { Up(c); Down(c); }
+                }""" ]
+                let g = List.exactlyOne (analyze files).ParameterizedBodies
+                Check.equal (g.CallsVary, g.TypesVary, g.Instances.Length) (true, false, 2) ""
+                let high = { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 11.0 }
+                Check.isEmpty (Core.analyzeFiles files high).ParameterizedBodies ""
+            }
+            test "VB calls and types match whatever their case" {
+                let source = """Class A
+    Sub One(x As A)
+        Spin(Of Plum)(x)
+        SPIN(Of PLUM)(x)
+    End Sub
+    Sub Two(y As A)
+        GoUp(Of Lime)(y)
+        GoUp(Of Lime)(y)
+    End Sub
+End Class"""
+                let g = List.exactlyOne (analyze [ "A.vb", source ]).ParameterizedBodies
+                Check.isTrue (g.CallsVary && g.TypesVary) ""
+            }
+            test "F# applications and explicit type arguments" {
+                let source = """module M
+let first (x: A) = x.Sweep<Wood>()
+let second (y: B) = y.Bring<Stone>()
+"""
+                let g = List.exactlyOne (analyze [ "A.fs", source ]).ParameterizedBodies
+                Check.isTrue (g.CallsVary && g.TypesVary) ""
+            }
+            test "test and generated files are left out unless asked for" {
+                let code name = $"class {name} {{ void Go() {{ {name}Now(); }} }}"
+                let files = [ "A.cs", code "A"; "tests/B.cs", code "B"; "C.g.cs", code "C" ]
+                Check.isEmpty (analyze files).ParameterizedBodies ""
+                let all = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true; IncludeGenerated = true }
+                Check.equal (List.exactlyOne all.ParameterizedBodies).Instances.Length 3 ""
+            }
+        ]
         testList "repeated bodies" [
             test "fields have their own slots, and new groups can overlap exact copies" {
                 let files =

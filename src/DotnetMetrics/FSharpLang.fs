@@ -640,6 +640,47 @@ let private labelsIn (resolved: Resolved) (tree: ParsedInput) =
     let named = arguments |> List.filter (fun (place, guess) -> resolved |> Resolved.about NamedArgument place (fun () -> guess)) |> List.map fst
     Set.union (Set.ofSeq fields) (Set.ofList named)
 
+/// What the names that say something other than a value say: labelsIn's
+/// label; an application's function is a call; the type a new, cast or type
+/// argument names is a type name.
+let private nameUsesIn (resolved: Resolved) (tree: ParsedInput) =
+    let uses = NameUses ()
+    for line, column in labelsIn resolved tree do addUse uses line column NameUse.Label
+    let mark said (i: Ident) = addUse uses i.idRange.StartLine (i.idRange.StartColumn + 1) said
+    let last said (SynLongIdent (id = ids)) = if not ids.IsEmpty then mark said (List.last ids)
+    let rec typeName t =
+        LargeStack.guard ()
+        match t with
+        | SynType.LongIdent name -> last NameUse.TypeName name
+        | SynType.App (typeName = name; typeArgs = args) ->
+            typeName name
+            List.iter typeName args
+        | SynType.LongIdentApp (longDotId = name; typeArgs = args) ->
+            last NameUse.TypeName name
+            List.iter typeName args
+        | SynType.Array (elementType = t)
+        | SynType.Paren (innerType = t) -> typeName t
+        | _ -> ()
+    let rec call f =
+        match f with
+        | SynExpr.Ident i -> mark NameUse.Call i
+        | SynExpr.LongIdent (longDotId = name)
+        | SynExpr.DotGet (longDotId = name) -> last NameUse.Call name
+        | SynExpr.TypeApp (expr = inner) -> call inner
+        | _ -> ()
+    for o in everything (fun _ -> true) tree do
+        match o with
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.App (isInfix = false; funcExpr = f) -> call f
+            | SynExpr.New (targetType = t)
+            | SynExpr.Upcast (targetType = t)
+            | SynExpr.Downcast (targetType = t) -> typeName t
+            | SynExpr.TypeApp (typeArgs = args) -> List.iter typeName args
+            | _ -> ()
+        | _ -> ()
+    uses
+
 // --- tokens ---------------------------------------------------------------
 
 let private closingTokens = set [ ")"; "]"; "}"; "|]"; "|}"; ">]"; ","; ";" ]
@@ -796,8 +837,8 @@ type private Context =
       /// The modules and types around a declaration as runners name them,
       /// outermost first, generic types with their arity.
       Types: string list
-      /// Where record labels and named arguments start.
-      Labels: Set<int * int>
+      /// What the file's names that are not values say.
+      NameUses: NameUses
       Fields: FieldScope
       /// The attributes on those modules and types.
       TypeAttributes: AttributeUse list
@@ -1371,7 +1412,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
-          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range))
+          BodyTokens = bodyTokens structure (locals + selves) ctx.NameUses { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range))
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1528,7 +1569,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals ctx.Labels ctx.Fields body
+          BodyTokens = bodyTokens structure locals ctx.NameUses ctx.Fields body
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1907,7 +1948,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; NameUses = nameUsesIn resolved tree; Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty

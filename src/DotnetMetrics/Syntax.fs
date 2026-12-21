@@ -78,24 +78,46 @@ module FieldScope =
 
 let private qualifiers = set [ "."; "?." ]
 
+/// What a name says where it is not a value: a label (a named argument, an
+/// initializer's member, a record label), a type, or the method a call invokes.
+/// Where one name says two, the later case wins.
+type NameUse =
+    | Call = 0uy
+    | Label = 1uy
+    | TypeName = 2uy
+
+/// The names of a body that say something other than a value, by where they
+/// start: line and column.
+type NameUses = System.Collections.Generic.Dictionary<struct (int * int), NameUse>
+
+let addUse (uses: NameUses) line column (said: NameUse) =
+    match uses.TryGetValue (struct (line, column)) with
+    | true, known when known >= said -> ()
+    | _ -> uses[struct (line, column)] <- said
+
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls
-/// structure marked as such. A name after a qualifier, or at one of labels
-/// (a named argument, an initializer's member, a type), is never a local;
-/// only scope's fields are fields.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (scope: FieldScope) (tokens: Token seq) : BodyToken array =
+/// structure marked as such. A name after a qualifier, or a label or type
+/// among uses, is never a local; only scope's fields are fields. A call or a
+/// type keeps its role only where it is not a local or field.
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (uses: NameUses) (scope: FieldScope) (tokens: Token seq) : BodyToken array =
     let ts = literals tokens |> Array.ofList
     let roles = Array.create ts.Length BodyRole.Other
     let qualified i = i > 0 && qualifiers.Contains ts[i - 1].Text
     for i in 0 .. ts.Length - 1 do
         let t = ts[i]
-        if t.Kind = Identifier && not (labels.Contains (t.Line, t.Column)) then
-            if not (qualified i) then
-                if locals.Contains t.Text then roles[i] <- BodyRole.Local
-                elif scope.Bare.Contains t.Text then roles[i] <- BodyRole.Field
-            elif ts[i - 1].Text = "." && i >= 2 && scope.Selves.Contains ts[i - 2].Text && not (qualified (i - 2)) && scope.Qualified.Contains t.Text then
-                roles[i] <- BodyRole.Field
-                roles[i - 2] <- BodyRole.SelfQualifier
+        if t.Kind = Identifier then
+            match uses.TryGetValue (struct (t.Line, t.Column)) with
+            | true, NameUse.Label -> ()
+            | true, NameUse.TypeName -> roles[i] <- BodyRole.TypeName
+            | found, said ->
+                if not (qualified i) then
+                    if locals.Contains t.Text then roles[i] <- BodyRole.Local
+                    elif scope.Bare.Contains t.Text then roles[i] <- BodyRole.Field
+                elif ts[i - 1].Text = "." && i >= 2 && scope.Selves.Contains ts[i - 2].Text && not (qualified (i - 2)) && scope.Qualified.Contains t.Text then
+                    roles[i] <- BodyRole.Field
+                    roles[i - 2] <- BodyRole.SelfQualifier
+                if found && said = NameUse.Call && roles[i] = BodyRole.Other then roles[i] <- BodyRole.Call
     ts
     |> Array.mapi (fun i t ->
         let role = roles[i]

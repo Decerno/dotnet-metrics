@@ -73,25 +73,49 @@ let private trivial (body: Body) =
     && names.Length <= 1 + assignments
     && Seq.forall plain (seq { 0 .. ts.Length - 1 })
 
-/// Fields and locals numbered apart, self qualifiers dropped.
-let private fieldKey (body: Body) =
-    let locals = Dictionary<string, int> ()
-    let fields = Dictionary<string, int> ()
-    let names = ResizeArray<string> ()
-    let tokens = body.Tokens
-    let normalized = ResizeArray<string> (tokens.Length)
+/// The key of tokens whose role prefixes names numbers each name of that
+/// role by first use, and the names each role numbers, in that order.
+let private numbered (prefixes: string array) (ts: BodyToken array) =
+    let ids = prefixes |> Array.map (fun _ -> Dictionary<string, int> ())
+    let names = prefixes |> Array.map (fun _ -> ResizeArray<string> ())
+    let key =
+        ts
+        |> Array.map (fun t ->
+            let role = int t.Role
+            match prefixes[role] with
+            | null -> t.Text
+            | prefix ->
+                match ids[role].TryGetValue t.Text with
+                | true, i -> prefix + string i
+                | _ ->
+                    let i = ids[role].Count
+                    ids[role][t.Text] <- i
+                    names[role].Add t.Text
+                    prefix + string i)
+        |> String.concat "\u0000"
+    key, names
+
+/// Prefixes by role: Other, Local, Field, SelfQualifier, Call, TypeName.
+let private fieldPrefixes = [| null; "$"; "#"; null; null; null |]
+let private parameterPrefixes = [| null; "$"; "#"; null; "@"; "^" |]
+
+/// The tokens a self qualifier before a field leaves: the qualifier and its
+/// dot dropped.
+let private withoutSelves (tokens: BodyToken array) =
+    let kept = ResizeArray<BodyToken> (tokens.Length)
     let mutable i = 0
     while i < tokens.Length do
-        let t = tokens[i]
-        match t.Role with
-        | BodyRole.SelfQualifier -> i <- i + 1
-        | BodyRole.Field ->
-            if not (fields.ContainsKey t.Text) then names.Add t.Text
-            normalized.Add ("#" + string (number fields t.Text))
-        | BodyRole.Local -> normalized.Add ("$" + string (number locals t.Text))
-        | _ -> normalized.Add t.Text
-        i <- i + 1
-    String.concat "\u0000" normalized, normalized.Count, List.ofSeq names
+        if tokens[i].Role = BodyRole.SelfQualifier then i <- i + 2
+        else
+            kept.Add tokens[i]
+            i <- i + 1
+    kept.ToArray ()
+
+/// Fields and locals numbered apart, with the field names in slot order.
+let private fieldKey (body: Body) =
+    let ts = withoutSelves body.Tokens
+    let key, names = numbered fieldPrefixes ts
+    key, ts.Length, List.ofSeq names[int BodyRole.Field]
 
 let private rank (g: RepeatedBody) = -(int64 (g.Definitions.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Definitions.Head
 
@@ -165,3 +189,30 @@ let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
         |> Seq.map fst
     let groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
     groups, (exact |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq)
+
+let private slotted (t: BodyToken) = t.Role = BodyRole.Call || t.Role = BodyRole.TypeName
+
+/// Bodies alike once calls and type names are numbered too, each in slots of
+/// its own. A group needs a call or type slot that varies, so that field-only
+/// matches stay with repeated bodies.
+let parameterizedGroups minTokens (bodies: Body seq) =
+    let minimum = max 1 minTokens
+    bodies
+    |> Seq.filter (fun b -> b.Tokens.Length >= minimum && Array.exists slotted b.Tokens)
+    |> Seq.choose (fun b ->
+        let ts = withoutSelves b.Tokens
+        let key, names = numbered parameterPrefixes ts
+        if ts.Length < minimum then None
+        else
+            let instance = { Definition = b.Place; Calls = List.ofSeq names[int BodyRole.Call]; Types = List.ofSeq names[int BodyRole.TypeName] }
+            Some ((b.Language, key, ts.Length), instance))
+    |> Seq.groupBy fst
+    |> Seq.choose (fun ((language, _, count), sites) ->
+        let sites = sites |> Seq.map snd |> Seq.distinctBy _.Definition |> Seq.sortBy (fun s -> Clones.byPlace s.Definition) |> List.ofSeq
+        let first = sites.Head
+        let calls = sites |> List.exists (fun s -> s.Calls <> first.Calls)
+        let types = sites |> List.exists (fun s -> s.Types <> first.Types)
+        if calls || types then Some { Language = language; TokenCount = count; CallsVary = calls; TypesVary = types; Instances = sites }
+        else None)
+    |> Seq.sortBy (fun g -> -(int64 (g.Instances.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Instances.Head.Definition)
+    |> List.ofSeq

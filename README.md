@@ -25,6 +25,7 @@ first, and why.
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Repeated bodies | `RepeatedBodies` | whole bodies repeated after renaming locals, with a second comparison that also renames declared fields |
+| Parameterized bodies | `RepeatedBodies` | whole bodies that share a structure while the methods they call or the types they name vary |
 | Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
@@ -381,6 +382,26 @@ JSON schema version 3 added `repeated_bodies`, each with its `language`,
 `qualifiers_differ` or `fields_renamed`. `summary.repeated_bodies` counts
 exact groups, `summary.qualifiers_differ_bodies` and
 `summary.field_renamed_bodies` the others.
+
+The **Parameterized bodies** section makes the same whole-body comparison
+with two more sequences of slots: the methods calls invoke get `@0`, `@1`,
+… and type names in `new`, casts and type arguments `^0`, `^1`, …, in
+order of first use. With declared fields `north` and `south`,
+`north.Read<Stone>(x)` and `south.Choose<Leaf>(y)` both become
+`#0.@0<^0>($0)`. Calling one method twice stays distinct from calling two.
+Member reads, namespace qualifiers and receivers that are not fields keep
+their spelling, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart.
+A group needs a call or type slot that varies; groups where only fields vary
+stay with repeated bodies. The Varies column lists the names each varying
+slot takes. Alike structure can hide different operations: read the calls
+before sharing code. The section follows the same test and generated-file
+selection and `repeated-bodies.min-tokens` as repeated bodies, and supplies
+no seeds to the shared statement search.
+
+JSON schema version 6 adds `parameterized_bodies`, counted in
+`summary.parameterized_bodies`. Each group has `language`, `tokens`,
+`calls_vary`, `types_vary` and `instances`, each with its `definition` and
+the `calls` and `types` in slot order.
 
 #### Lint rules
 

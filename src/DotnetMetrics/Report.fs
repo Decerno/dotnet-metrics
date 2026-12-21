@@ -303,6 +303,38 @@ let renderRepeatedBodies (r: AnalysisResult) top =
            + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
+let parameterizedIntro =
+    "Whole bodies alike once calls (@) and type names (^) are numbered too, each name keeping its slot wherever it recurs. "
+    + "Alike structure can hide different operations: read the calls before sharing code. Most tokens repeated first."
+
+/// The slots whose names differ between instances, with the names each takes.
+let variations (g: ParameterizedBody) =
+    let slots prefix select =
+        g.Instances
+        |> List.map select
+        |> List.transpose
+        |> List.mapi (fun i names -> i, List.distinct names)
+        |> List.choose (fun (i, names) ->
+            if names.Length < 2 then None
+            else
+                let shown = names |> List.truncate sitesShown |> String.concat ", "
+                let more = if names.Length > sitesShown then $" and {names.Length - sitesShown} more" else ""
+                Some $"{prefix}{i} = {shown}{more}")
+    [ if g.CallsVary then yield! slots "@" _.Calls
+      if g.TypesVary then yield! slots "^" _.Types ]
+    |> String.concat " / "
+
+let renderParameterizedBodies (r: AnalysisResult) top =
+    let sites = sitesText (isTestPlace r)
+    "## Parameterized bodies\n\n" + parameterizedIntro + "\n\n"
+    + (if r.ParameterizedBodies.IsEmpty then "_none_\n"
+       else
+           "| Varies | Tokens | Copies | Definitions |\n|---|---|---|---|\n"
+           + (r.ParameterizedBodies |> List.truncate top |> List.map (fun g ->
+                $"| {cell (variations g)} | {g.TokenCount} | {g.Instances.Length} | {cell (sites (g.Instances |> List.map _.Definition))} |\n") |> lines)
+           + if r.ParameterizedBodies.Length > top then $"\n{r.ParameterizedBodies.Length - top} more in the JSON output.\n" else "")
+    + "\n"
+
 let private windows n = plural n "window"
 
 let clonesIntro (limits: Limits) inTests =
@@ -492,6 +524,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Exact repeated body groups", string s.RepeatedBodies
       "Qualifier-differing body groups", string s.QualifiersDifferBodies
       "Field-renamed body groups", string s.FieldRenamedBodies
+      "Parameterized body groups", string s.ParameterizedBodies
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
       "Lint findings", string s.Lints ]
@@ -564,6 +597,7 @@ let render (r: AnalysisResult) top =
     + renderDuplicates r top
     + renderClones r top
     + renderRepeatedBodies r top
+    + renderParameterizedBodies r top
     + renderAbstractions r top
     + renderSharedRuns r top
     + renderTests r top

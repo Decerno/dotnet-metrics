@@ -117,6 +117,28 @@ let private fields (declared: TypeBlockSyntax) =
     |> Set.ofSeq
     |> fun names -> { Bare = names; Qualified = names; Selves = set [ "me"; "myclass" ] }
 
+/// What a name under n says, other than a value: a label, the method an
+/// invocation names, or the type a New, cast or type argument names.
+let private says (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+    let rec typeName (t: TypeSyntax) =
+        match t with
+        | :? SimpleNameSyntax as s -> mark s.Identifier NameUse.TypeName
+        | :? QualifiedNameSyntax as q -> mark q.Right.Identifier NameUse.TypeName
+        | :? NullableTypeSyntax as t -> typeName t.ElementType
+        | :? ArrayTypeSyntax as t -> typeName t.ElementType
+        | _ -> ()
+    match n with
+    | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
+    | :? InvocationExpressionSyntax as call ->
+        match call.Expression with
+        | :? SimpleNameSyntax as s -> mark s.Identifier NameUse.Call
+        | :? MemberAccessExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
+        | _ -> ()
+    | :? ObjectCreationExpressionSyntax as c -> typeName c.Type
+    | :? CastExpressionSyntax as c -> typeName c.Type
+    | :? TypeArgumentListSyntax as args -> Seq.iter typeName args.Arguments
+    | _ -> ()
+
 // --- decisions and flow ---------------------------------------------------
 
 let private decision (n: SyntaxNode) =
@@ -891,7 +913,7 @@ let private unitOf fieldsOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) 
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure (Set.map lower ls) (labels namesOther n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
+      BodyTokens = bodyTokens structure (Set.map lower ls) (nameUses says n) (fieldsOf n) (bodyCode n |> Seq.map lowerNames)
       Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
