@@ -212,32 +212,59 @@ let private forwards (ts: BodyToken array) =
     && ts |> Array.forall (fun t ->
         t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || (isName t.Text && t.Text <> "new"))
 
+/// numbered's key as an Fnv hash, without the string: nearly every body
+/// has a call or type, and few share their key with another.
+let private hashOf (prefixes: string array) (ids: Dictionary<string, int> array) (ts: BodyToken array) =
+    for d in ids do d.Clear ()
+    let mutable h = Fnv.offset
+    for t in ts do
+        let role = int t.Role
+        h <-
+            match prefixes[role] with
+            | null -> Fnv.text h t.Text
+            | prefix ->
+                let seen = ids[role]
+                let i =
+                    match seen.TryGetValue t.Text with
+                    | true, i -> i
+                    | _ ->
+                        seen[t.Text] <- seen.Count
+                        seen.Count - 1
+                Fnv.step (Fnv.text h prefix) (int64 i)
+        h <- Fnv.step h 0L
+    h
+
 /// Bodies alike once calls and type names are numbered too, each in slots of
 /// its own. A group needs a call or type slot that varies, so that field-only
 /// matches stay with repeated bodies. A body that only forwards to one call
-/// needs parameterizedMinTokens even where minTokens is lower.
+/// needs parameterizedMinTokens even where minTokens is lower. Bodies are
+/// grouped by hash, and those that share one by their keys, so a collision
+/// parts them again.
 let parameterizedGroups minTokens (bodies: Body seq) =
     let minimum = max 1 minTokens
     let long (ts: BodyToken array) = ts.Length >= minimum && (ts.Length >= parameterizedMinTokens || not (forwards ts))
-    bodies
-    |> Seq.filter (fun b -> b.Tokens.Length >= minimum && Array.exists slotted b.Tokens)
-    |> Seq.choose (fun b ->
-        let ts = withoutSelves b.Tokens
-        if not (long ts) then None
-        else
-            let key, names = numbered parameterPrefixes ts
-            let spelled name = b.Spellings |> Map.tryFind name |> Option.defaultValue name
-            let named (role: BodyRole) = names[int role] |> Seq.map spelled |> List.ofSeq
-            let instance = { Definition = b.Place; Calls = named BodyRole.Call; Types = named BodyRole.TypeName; Fields = named BodyRole.Field }
-            Some ((b.Language, key, ts.Length), instance))
-    |> Seq.groupBy fst
-    |> Seq.choose (fun ((language, _, count), sites) ->
-        let sites = sites |> Seq.map snd |> Seq.distinctBy _.Definition |> Seq.sortBy (fun s -> Clones.byPlace s.Definition) |> List.ofSeq
-        let first = sites.Head
-        let varies slots names = if sites |> List.exists (fun s -> names s <> names first) then slots else Varying.None
-        let varying = varies Varying.Calls _.Calls ||| varies Varying.Types _.Types ||| varies Varying.Fields _.Fields
-        if varying &&& (Varying.Calls ||| Varying.Types) <> Varying.None then
-            Some { Language = language; TokenCount = count; Varies = varying; Instances = sites }
-        else None)
-    |> Seq.sortBy (fun g -> -(int64 (g.Instances.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Instances.Head.Definition)
-    |> List.ofSeq
+    let ids = parameterPrefixes |> Array.map (fun _ -> Dictionary<string, int> ())
+    let byHash = Dictionary<struct (string * int64 * int), ResizeArray<Body>> ()
+    for b in bodies do
+        if b.Tokens.Length >= minimum && Array.exists slotted b.Tokens then
+            let ts = withoutSelves b.Tokens
+            if long ts then
+                let key = struct (b.Language, hashOf parameterPrefixes ids ts, ts.Length)
+                match byHash.TryGetValue key with
+                | true, same -> same.Add b
+                | _ -> byHash[key] <- ResizeArray [ b ]
+    let instance (b: Body) =
+        let key, names = numbered parameterPrefixes (withoutSelves b.Tokens)
+        let spelled name = b.Spellings |> Map.tryFind name |> Option.defaultValue name
+        let named (role: BodyRole) = names[int role] |> Seq.map spelled |> List.ofSeq
+        key, { Definition = b.Place; Calls = named BodyRole.Call; Types = named BodyRole.TypeName; Fields = named BodyRole.Field }
+    [ for KeyValue (struct (language, _, count), same) in byHash do
+          if same.Count >= 2 then
+              for _, sites in same |> Seq.map instance |> Seq.groupBy fst do
+                  let sites = sites |> Seq.map snd |> Seq.distinctBy _.Definition |> Seq.sortBy (fun s -> Clones.byPlace s.Definition) |> List.ofSeq
+                  let first = sites.Head
+                  let varies slots names = if sites |> List.exists (fun s -> names s <> names first) then slots else Varying.None
+                  let varying = varies Varying.Calls _.Calls ||| varies Varying.Types _.Types ||| varies Varying.Fields _.Fields
+                  if varying &&& (Varying.Calls ||| Varying.Types) <> Varying.None then
+                      { Language = language; TokenCount = count; Varies = varying; Instances = sites } ]
+    |> List.sortBy (fun g -> -(int64 (g.Instances.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Instances.Head.Definition)
