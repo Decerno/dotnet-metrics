@@ -199,9 +199,16 @@ let private copiesIn size (units: Unit array) =
 /// where they start in either.
 type private Match = { With: int; Shared: Shared; Bits: float; OwnStarts: int list; OtherStarts: int list }
 
-/// The clones among units that all share one language. What they share is
+/// A CloneMatch by unit: the copies of a body, those of the other, and their lines.
+type private MatchedCopies =
+    { Windows: int
+      Entropy: float
+      Own: (int * LineRange list) array
+      Others: (int * LineRange list) array }
+
+/// The clones among units that all share one language, and their matches. What they share is
 /// worked out once for all copies of a body, and only lines for each unit.
-let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list =
+let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list * MatchedCopies list =
     let copies, holders = copiesIn s.Window units
     let rank = Array.zeroCreate units.Length
     units |> Array.indexed |> Array.sortBy (fun (_, u) -> byPlace u.Place) |> Array.iteri (fun at (i, _) -> rank[i] <- at)
@@ -227,7 +234,7 @@ let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list =
                           Bits = bits
                           OwnStarts = starts
                           OtherStarts = matchedStarts matches copies[b].Windows })
-    let scoreCopies a : Scored list =
+    let scoreCopies a =
         let own = copies[a]
         let matches =
             matchesOf a
@@ -263,9 +270,18 @@ let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list =
                           TotalWindows = own.Windows.Length
                           Partners = [ for _, _, partner in partners -> partner ] }
                       Shared = [ for m, j, _ in partners -> j, m.Shared ] }
-        if units[own.Members[0]].Tokens.Length - s.Window + 1 < minWindows || own.Counts.IsEmpty then []
-        else own.Members |> Array.toList |> List.choose score
-    List.init copies.Length id |> List.collect scoreCopies |> List.sortBy _.Unit
+        let matched (m: Match, others) =
+            let partners i = others |> Array.exists (fun (j, _) -> j <> i && not (nested units[i].Place units[j].Place))
+            let partnered j = own.Members |> Array.exists (fun i -> j <> i && not (nested units[i].Place units[j].Place))
+            struct (min a m.With, max a m.With),
+            { Windows = m.Shared.Windows
+              Entropy = m.Bits
+              Own = [| for i in own.Members do if partners i then i, linesOf i m.OwnStarts |]
+              Others = if m.With = a then [||] else others |> Array.filter (fst >> partnered) }
+        if units[own.Members[0]].Tokens.Length - s.Window + 1 < minWindows || own.Counts.IsEmpty then [], []
+        else own.Members |> Array.toList |> List.choose score, matches |> List.map matched |> List.filter (fun (_, m) -> m.Own.Length > 0)
+    let scored, matched = List.init copies.Length scoreCopies |> List.unzip
+    scored |> List.concat |> List.sortBy _.Unit, matched |> List.concat |> List.distinctBy fst |> List.map snd
 
 /// How many windows two units' shared windows have in common.
 let private common (a: Shared) (b: Shared) =
@@ -359,24 +375,40 @@ let private familiesOf minShared (units: Unit array) (listed: Set<int>) (scored:
 
 /// Clones at or above MinDensity whose partners share at least
 /// MinSharedWindows windows for their language carrying MinEntropy bits, each language on its
-/// own, most copied first; and the families they form, most copied lines first.
-let analyzeWith (s: Settings) (units: Unit seq) : Clone list * CloneFamily list =
+/// own, most copied first; what they match, most shared windows first; and the
+/// families they form, most copied lines first.
+let analyzeAll (s: Settings) (units: Unit seq) : Clone list * CloneMatch list * CloneFamily list =
     let found =
         units
         |> Seq.groupBy _.Language
         |> Seq.map (fun (language, group) ->
             let units = Array.ofSeq group
             let minShared = s.MinSharedWindows language
-            let scored = scoreAll s minShared units
+            let scored, matched = scoreAll s minShared units
             let clones = scored |> List.filter (fun c -> c.Clone.Density >= s.MinDensity)
-            clones, familiesOf minShared units (clones |> List.map _.Unit |> Set.ofList) scored)
+            let listed = clones |> List.map _.Unit |> Set.ofList
+            let members copies =
+                [ for i, lines in copies -> { Definition = units[i].Place; Lines = lines } ] |> List.sortBy (_.Definition >> byPlace)
+            let matches =
+                [ for m in matched do
+                      if Seq.append m.Own m.Others |> Seq.exists (fst >> listed.Contains) then
+                          { SharedWindows = m.Windows; Entropy = m.Entropy; Definitions = members m.Own; Others = members m.Others } ]
+            clones, matches, familiesOf minShared units listed scored)
         |> List.ofSeq
     found
-    |> List.collect (fst >> List.map _.Clone)
+    |> List.collect (fun (clones, _, _) -> clones |> List.map _.Clone)
     |> List.sortBy (fun c -> -c.Density, -c.ClonedWindows, byPlace c.Place),
     found
-    |> List.collect snd
+    |> List.collect (fun (_, matches, _) -> matches)
+    |> List.sortBy (fun m -> -m.SharedWindows, byPlace m.Definitions.Head.Definition, m.Others |> List.tryHead |> Option.map (_.Definition >> byPlace)),
+    found
+    |> List.collect (fun (_, _, families) -> families)
     |> List.sortBy (fun f -> -f.CopiedLines, -f.Members.Length, byPlace f.Members.Head.Definition)
+
+/// The clones and families analyzeAll finds.
+let analyzeWith (s: Settings) (units: Unit seq) : Clone list * CloneFamily list =
+    let clones, _, families = analyzeAll s units
+    clones, families
 
 /// The clones analyzeWith finds.
 let detectWith (s: Settings) (units: Unit seq) : Clone list = analyzeWith s units |> fst

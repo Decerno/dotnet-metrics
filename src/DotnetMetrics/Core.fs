@@ -299,7 +299,7 @@ let private copyCandidates inTests (files: FileMetrics list) =
 
 let private clones limits candidates =
     let limit = Thresholds.get limits "clones"
-    Clones.analyzeWith
+    Clones.analyzeAll
         { Window = int (limit "window-tokens")
           MinDensity = limit "min-density"
           MinSharedWindows = fun language -> int (limit (Clones.sharedWindowsKey language))
@@ -444,7 +444,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let candidates = copyCandidates opts.IncludeTests files
     let repeated, repeatedSeeds, parameterized = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
-    let clones, families = timed "clones" (fun () -> clones limits candidates)
+    let clones, matches, families = timed "clones" (fun () -> clones limits candidates)
     let found =
         if not opts.Abstractions then None
         else
@@ -488,6 +488,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       Abstractions = found |> Option.map _.Recurring
       SharedRuns = found |> Option.map _.Runs
       Clones = clones
+      CloneMatches = matches
       CloneFamilies = families
       RepeatedBodies = repeated
       ParameterizedBodies = parameterized
