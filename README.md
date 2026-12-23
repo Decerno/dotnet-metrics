@@ -285,9 +285,9 @@ object mappers. Real copies scored 2.5 bits and up; on dotnet/efcore those
 under 2.9 were mostly long argument lists, whose lines all read `$0 ,`. Token
 windows number locals across the window, so these mostly no longer match:
 dotnet/efcore's partners under 2.9 bits went from 2,781 to 385.
-Each partner in the JSON report carries this `entropy`. To pick a floor for a
+Each of `clone_matches` in the JSON report carries this `entropy`. To pick a floor for a
 project, run with `"min-entropy": 0`, which keeps every partner, sort the
-partners by `entropy` and set `min-entropy` just above the highest one that
+matches by `entropy` and set `min-entropy` just above the highest one that
 isn't worth acting on. The lowest of the editing scenarios is 3.63 bits, so a
 floor up to 3.6 keeps them all.
 
@@ -314,8 +314,14 @@ when windows were lines, are mostly in five families: 47 of them with the
 other providers' logger methods in the largest (166 definitions), and
 families of 28, 22, 18 and 14. On dotnet/fsharp, 2,187 cloned definitions make
 1,352 families, the largest of 24 definitions.
-The JSON report keeps `clones`, one entry per definition with its partners,
-and adds `clone_families`, each with its `language`, `copied_lines`, `pairs`
+In the JSON report, `clones` has one entry per definition, with its
+`partner_count` and, in `matches`, references to its entries in
+`clone_matches`, such as `{ "$ref": "#/clone_matches/12" }`. A match is what all copies of one body share with all copies
+of another: its `shared_windows` and `entropy`, and the `definitions` and
+`others` with their `lines`. Each of `definitions` is a partner of each of
+`others`, or of each other when `others` is empty, unless one contains the
+other. So a body copied 1,500 times is one match, not a million pairs.
+The report also has `clone_families`, each with its `language`, `copied_lines`, `pairs`
 and `definitions`, each with its `lines`; `summary.clone_families` counts them.
 SARIF doesn't report clones.
 

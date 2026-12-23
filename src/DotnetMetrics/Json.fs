@@ -125,26 +125,37 @@ let private abstractions isTest (found: Abstraction list option) =
             obj [ "pattern", str a.Pattern; "size", int' a.Size; "arity", int' a.Arity; "uses", int' a.Uses; "saving", int' a.Saving
                   "sites", arr (a.Sites |> Seq.map (copySpan isTest)) ]))
 
-let private clone isTest (c: Clone) =
-    let span = copySpan isTest
-    obj [ "definition", span c.Place
-          "language", str c.Language
-          "density", num c.Density
-          "cloned_windows", int' c.ClonedWindows
-          "total_windows", int' c.TotalWindows
-          "partners",
-          arr (c.Partners |> Seq.map (fun p ->
-              obj [ "definition", span p.Place
-                    "shared_windows", int' p.SharedWindows
-                    "own_lines", lineRanges p.OwnLines
-                    "partner_lines", lineRanges p.PartnerLines
-                    "entropy", num p.Entropy ])) ]
+let private cloneMember isTest (m: CloneMember) =
+    obj [ "definition", copySpan isTest m.Definition; "lines", lineRanges m.Lines ]
+
+/// Each clone, with JSON pointers to its matches in the report.
+let private clones isTest (matches: CloneMatch list) (found: Clone list) =
+    let at =
+        matches
+        |> Seq.indexed
+        |> Seq.collect (fun (i, m) -> Seq.append m.Definitions m.Others |> Seq.map (fun d -> d.Definition, i))
+        |> Seq.groupBy fst
+        |> dict
+    arr (found |> Seq.map (fun c ->
+        obj [ "definition", copySpan isTest c.Place
+              "language", str c.Language
+              "density", num c.Density
+              "cloned_windows", int' c.ClonedWindows
+              "total_windows", int' c.TotalWindows
+              "partner_count", int' c.Partners.Length
+              "matches", arr (at[c.Place] |> Seq.map (fun (_, i) -> obj [ "$ref", str $"#/clone_matches/{i}" ])) ]))
+
+let private cloneMatch isTest (m: CloneMatch) =
+    obj [ "shared_windows", int' m.SharedWindows
+          "entropy", num m.Entropy
+          "definitions", arr (m.Definitions |> Seq.map (cloneMember isTest))
+          "others", arr (m.Others |> Seq.map (cloneMember isTest)) ]
 
 let private cloneFamily isTest (f: CloneFamily) =
     obj [ "language", str f.Language
           "copied_lines", int' f.CopiedLines
           "pairs", int' f.Pairs
-          "definitions", arr (f.Members |> Seq.map (fun m -> obj [ "definition", copySpan isTest m.Definition; "lines", lineRanges m.Lines ])) ]
+          "definitions", arr (f.Members |> Seq.map (cloneMember isTest)) ]
 
 let private testCase (c: TestCase) =
     obj [ "id", str c.Id
@@ -234,7 +245,8 @@ let private report (r: AnalysisResult) =
           "duplicates",
           (let span = copySpan (Report.isTestPlace r)
            arr (r.Duplicates |> Seq.map (fun d -> obj [ "distance", num d.Distance; "ordered_overlap", optNum d.OrderedOverlap; "a", span d.A; "b", span d.B ])))
-          "clones", arr (r.Clones |> Seq.map (clone (Report.isTestPlace r)))
+          "clones", clones (Report.isTestPlace r) r.CloneMatches r.Clones
+          "clone_matches", arr (r.CloneMatches |> Seq.map (cloneMatch (Report.isTestPlace r)))
           "clone_families", arr (r.CloneFamilies |> Seq.map (cloneFamily (Report.isTestPlace r)))
           "repeated_bodies",
           (let span = copySpan (Report.isTestPlace r)

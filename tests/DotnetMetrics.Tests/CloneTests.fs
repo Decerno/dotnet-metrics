@@ -629,6 +629,36 @@ End Class"""
                 let p = a.Partners.Head
                 Check.equal (p.OwnLines, p.PartnerLines) ([ range 8 13 ], [ range 21 26 ]) ""
             }
+            test "matches hold every partner pair, with its lines, once" {
+                let body = [ for i in 1 .. 26 -> $"step{i}" ]
+                let extra name = [ for i in 1 .. 8 -> $"{name}{i}" ]
+                let units =
+                    [ for i in 1 .. 4 do yield csUnitAt $"Copy{i}.cs" i body
+                      for i in 1 .. 3 do yield csUnitAt $"Longer{i}.cs" i (extra "before" @ body)
+                      yield csUnitAt "Alone.cs" 1 (body @ extra "after")
+                      yield csUnitAt "Long.cs" 1 (List.truncate 25 body @ [ for i in 1 .. 300 -> $"other{i}" ]) ]
+                let clones, matches, _ = Clones.analyzeAll Clones.defaults units
+                Check.isFalse (clones |> List.exists (fun c -> c.Place.Path = "Long.cs")) "below the density floor"
+                Check.isTrue (clones |> List.exists (fun c -> c.Partners |> List.exists (fun p -> p.Place.Path = "Long.cs"))) "a partner still"
+                let ordered (a, b) = min a b, max a b
+                let side (m: CloneMember) = m.Definition.Path, m.Lines
+                let listed =
+                    [ for c in clones do
+                          for p in c.Partners do
+                              ordered ((c.Place.Path, p.OwnLines), (p.Place.Path, p.PartnerLines)), p.SharedWindows ]
+                    |> List.distinct
+                    |> List.sort
+                let matched =
+                    [ for m in matches do
+                          let pairs =
+                              if m.Others.IsEmpty then
+                                  [ for i, a in List.indexed m.Definitions do for b in List.skip (i + 1) m.Definitions -> a, b ]
+                              else List.allPairs m.Definitions m.Others
+                          for a, b in pairs do ordered (side a, side b), m.SharedWindows ]
+                    |> List.sort
+                Check.equal matched listed ""
+                Check.equal matches.Length 8 "two bodies with copies, and six pairs of the four bodies"
+            }
             test "a unit is no partner of one it contains or lies within" {
                 let outer = csUnit "a.cs" (shared @ uniqueTail)
                 let inner = { unitOf "cs" "a.cs" 2 shared with Place = place "a.cs" 2 10 }
@@ -759,18 +789,22 @@ End Class"""
                 Check.stringContains md "| Cloned definitions | 6 |" ""
                 Check.stringContains md "| Clone families | 1 |" ""
             }
-            test "JSON lists every clone and partner" {
+            test "JSON lists every clone, and copies of one body as one match" {
                 use doc = JsonDocument.Parse (Json.render (analyze files))
                 let clones = doc.RootElement.GetProperty "clones"
                 Check.equal (clones.GetArrayLength ()) 5 ""
                 let first = clones[0]
                 Check.equal (first.GetProperty("definition").GetProperty("path").GetString ()) "A.cs" ""
                 Check.equal (first.GetProperty("density").GetDouble ()) 1.0 ""
-                let partners = first.GetProperty "partners"
-                Check.equal (partners.GetArrayLength ()) 4 ""
-                let ownLines = partners[0].GetProperty "own_lines"
-                Check.equal (ownLines[0].GetProperty("end_line").GetInt32 ()) 9 ""
-                let bits = partners[0].GetProperty("entropy").GetDouble ()
+                Check.equal (first.GetProperty("partner_count").GetInt32 ()) 4 ""
+                Check.equal [ for m in first.GetProperty("matches").EnumerateArray () -> m.GetProperty("$ref").GetString () ] [ "#/clone_matches/0" ] ""
+                let matches = doc.RootElement.GetProperty "clone_matches"
+                Check.equal (matches.GetArrayLength ()) 1 ""
+                let copies = matches[0].GetProperty "definitions"
+                Check.equal (copies.GetArrayLength ()) 5 ""
+                Check.equal (copies[0].GetProperty("lines").[0].GetProperty("end_line").GetInt32 ()) 9 ""
+                Check.equal (matches[0].GetProperty("others").GetArrayLength ()) 0 ""
+                let bits = matches[0].GetProperty("entropy").GetDouble ()
                 Check.equal bits (System.Math.Round ((analyze files).Clones.Head.Partners.Head.Entropy, 3)) "rounded like other numbers"
                 Check.isTrue (bits >= Clones.minEntropy) ""
                 Check.equal (doc.RootElement.GetProperty("summary").GetProperty("clones").GetInt32 ()) 5 ""
@@ -781,14 +815,10 @@ End Class"""
                 Check.equal (first.GetProperty("definition").GetProperty("path").GetString ()) "A.cs" ""
                 Check.equal (first.GetProperty("lines").[0].GetProperty("end_line").GetInt32 ()) 9 ""
             }
-            test "a baseline without partner entropy still reads" {
+            test "a baseline without clone matches still reads" {
                 let json = Json.render (analyze files)
                 let old = System.Text.Json.Nodes.JsonNode.Parse json
-                for c in old["clones"].AsArray () do
-                    for p in c["partners"].AsArray () do
-                        p.AsObject().Remove "entropy" |> ignore
-                let first = old["clones"].[0].["partners"].[0].AsObject ()
-                Check.isFalse (first.ContainsKey "entropy") "removed"
+                Check.isTrue (old.AsObject().Remove "clone_matches") "removed"
                 Check.equal (Json.readQueue (old.ToJsonString ())) (Json.readQueue json) ""
             }
             test "HTML has a section that honours top" {

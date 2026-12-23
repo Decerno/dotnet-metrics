@@ -402,6 +402,15 @@ type Clone =
 /// A definition in a clone family, and the lines it shares with the others.
 type CloneMember = { Definition: Place; Lines: LineRange list }
 
+/// Code that every copy of one body shares with every copy of another, so
+/// many partner pairs in one: each of Definitions with each of Others, or
+/// with each other when Others is empty. One that contains another is not its partner.
+type CloneMatch =
+    { SharedWindows: int
+      Entropy: float
+      Definitions: CloneMember list
+      Others: CloneMember list }
+
 /// Clones that copy the same code: partner pairs joined wherever two of them
 /// meet at a definition and share enough of the same windows to pair on.
 type CloneFamily =
@@ -553,6 +562,8 @@ type AnalysisResult =
       /// abstractions were not looked for.
       SharedRuns: Abstraction list option
       Clones: Clone list
+      /// The clones' partner pairs, most shared windows first.
+      CloneMatches: CloneMatch list
       /// Most copied lines first.
       CloneFamilies: CloneFamily list
       /// The most tokens repeated first.
