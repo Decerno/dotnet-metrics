@@ -483,9 +483,12 @@ pair of receivers has a run of its own, so pairs copied in turn,
 `t.A = s.A; u.A = v.A; t.B = s.B; u.B = v.B;`, make two runs rather than
 none. A run ends at a member it has already, and before a statement that
 jumps (`return`, `break`, `throw`, …; F# has none), that assigns or
-increments either receiver or one of their members, or that calls a method
-on either: a call on the current instance, or a bare call in C# and VB, may
-change it. Reading either receiver, or calling anything else, does not. Each
+increments either receiver or one of their members, passes either by `ref`,
+`out` or `ByRef`, or calls a method on either: a call on the current instance, or a bare call in C# and VB, may
+change it. Reading either receiver, or calling anything else, does not. A
+value inside an initializer or record that does so ends the run there too, as
+`Q = s.Next()` does in `new T { X = s.X, Q = s.Next(), Y = s.Y }`. The
+branches of an F# `if`, `match` or `try … with` are blocks of their own. Each
 row gives the receivers, the members in order, the gaps and the lines the
 run spans, whatever the rest of the method holds; most members come first,
 then fewest gaps. Each block is read once, statement by statement, against

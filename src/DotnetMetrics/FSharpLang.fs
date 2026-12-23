@@ -1449,31 +1449,6 @@ let private copyBlocks (uses: NameUses) (fields: Set<string>) (locals: Set<strin
         | Some (from, other) when name.idText = other && from <> target -> [ { Source = from; Target = target; Member = name.idText } ]
         | _ -> []
     let created typeName (r: range) = Created (typeName, r.StartLine, r.StartColumn + 1)
-    let named target arg =
-        match arg with
-        | Infix ("op_Equality", SynExpr.Ident name, value) -> copy target name (sourceOf value)
-        | _ -> []
-    let arguments target args =
-        match args with
-        | SynExpr.Paren (expr = SynExpr.Tuple (exprs = es)) -> es |> List.collect (named target)
-        | SynExpr.Paren (expr = e) -> named target e
-        | _ -> []
-    /// The copies e makes itself, not those of its parts.
-    let ownCopies e =
-        match e with
-        | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = ids); expr = value) ->
-            match memberOf ids with
-            | Some (target, _) -> copy target (List.last ids) (sourceOf value)
-            | None -> []
-        | SynExpr.Record (recordFields = fs) ->
-            let target = created "record" e.Range
-            [ for SynExprRecordField (fieldName = (SynLongIdent (id = ids), _); expr = value) in fs do
-                  match value with
-                  | Some value when not ids.IsEmpty -> yield! copy target (List.last ids) (sourceOf value)
-                  | _ -> () ]
-        | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident t; argExpr = args) when constructs t -> arguments (created t.idText e.Range) args
-        | SynExpr.New (targetType = t; expr = args) -> arguments (created (typeName t) e.Range) args
-        | _ -> []
     let receiverOf (i: Ident) = if selves.Contains i.idText then Self else Named i.idText
     let rec objectOf e =
         match e with
@@ -1491,11 +1466,13 @@ let private copyBlocks (uses: NameUses) (fields: Set<string>) (locals: Set<strin
         | SynExpr.DotSet (targetExpr = target)
         | SynExpr.Set (targetExpr = target)
         | SynExpr.DotIndexedSet (objectExpr = target) -> objectOf target
-        | SynExpr.App (isInfix = false; funcExpr = SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: _ :: _)))
-        | SynExpr.App (isInfix = false; funcExpr = SynExpr.DotGet (expr = SynExpr.Ident first)) -> [ receiverOf first ]
+        | SynExpr.App (isInfix = false; funcExpr = (SynExpr.TypeApp (expr = f) | f)) ->
+            match f with
+            | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: _ :: _)) -> [ receiverOf first ]
+            | SynExpr.DotGet (expr = inner) -> objectOf inner
+            | _ -> []
         | _ -> []
-    let blocks = ResizeArray<CopyStatement array> ()
-    // what a statement may change, read only for the blocks worth reading
+    // what a statement may change, read only for the blocks and values worth reading
     let writesOf s =
         let writes = ResizeArray<Receiver> ()
         let rec walk e =
@@ -1507,23 +1484,71 @@ let private copyBlocks (uses: NameUses) (fields: Set<string>) (locals: Set<strin
                 for c in children e do walk c
         walk s
         List.ofSeq (Seq.distinct writes)
+    let valued target name value =
+        match copy target name (sourceOf value) with
+        | [] -> [ Changes (writesOf value) ]
+        | copies -> List.map Copies copies
+    let named target arg =
+        match arg with
+        | Infix ("op_Equality", SynExpr.Ident name, value) -> valued target name value
+        | other -> [ Changes (writesOf other) ]
+    let arguments target args =
+        match args with
+        | SynExpr.Paren (expr = SynExpr.Tuple (exprs = es)) -> es |> List.collect (named target)
+        | SynExpr.Paren (expr = e) -> named target e
+        | _ -> []
+    /// The copies e makes itself, not those of its parts, with what the other
+    /// values it is built from may change between them.
+    let ownSteps e =
+        match e with
+        | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = ids); expr = value) ->
+            match memberOf ids with
+            | Some (target, _) -> copy target (List.last ids) (sourceOf value) |> List.map Copies
+            | None -> []
+        | SynExpr.Record (recordFields = fs) ->
+            let target = created "record" e.Range
+            [ for SynExprRecordField (fieldName = (SynLongIdent (id = ids), _); expr = value) in fs do
+                  match value with
+                  | Some value when not ids.IsEmpty -> yield! valued target (List.last ids) value
+                  | _ -> () ]
+        | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident t; argExpr = args) when constructs t -> arguments (created t.idText e.Range) args
+        | SynExpr.New (targetType = t; expr = args) -> arguments (created (typeName t) e.Range) args
+        | _ -> []
+    let blocks = ResizeArray<CopyStatement array> ()
     let rec block (statements: SynExpr list) =
-        let copies = statements |> List.map copiesOf
-        if copies |> List.sumBy List.length >= 2 then
+        let steps = statements |> List.map stepsOf
+        if steps |> List.sumBy (CopyStep.copies >> List.length) >= 2 then
             blocks.Add
-                [| for s, c in List.zip statements copies ->
-                       { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Copies = c; Writes = writesOf s; Jumps = false } |]
-    /// A statement's own copies; a nested sequence or lambda is a block of its own.
-    and copiesOf s =
-        let found = ResizeArray<MemberCopy> ()
+                [| for s, own in List.zip statements steps ->
+                       { Line = s.Range.StartLine; EndLine = s.Range.EndLine; Steps = own; Writes = writesOf s; Jumps = false } |]
+    /// A statement's own copies; a nested sequence, a lambda or a branch is a
+    /// block of its own.
+    and stepsOf s =
+        let found = ResizeArray<CopyStep> ()
         let rec walk e =
             LargeStack.guard ()
             match e with
             | SynExpr.Sequential _ -> block (sequence e)
             | SynExpr.Lambda _ -> for c in children e do block (sequence c)
+            | SynExpr.IfThenElse (ifExpr = condition; thenExpr = yes; elseExpr = no) ->
+                walk condition
+                block (sequence yes)
+                Option.iter (sequence >> block) no
+            | SynExpr.Match (expr = matched; clauses = cases)
+            | SynExpr.MatchBang (expr = matched; clauses = cases) ->
+                walk matched
+                branches cases
+            | SynExpr.MatchLambda (matchClauses = cases) -> branches cases
+            | SynExpr.TryWith (tryExpr = tried; withCases = cases) ->
+                block (sequence tried)
+                branches cases
             | _ ->
-                found.AddRange (ownCopies e)
+                found.AddRange (ownSteps e)
                 for c in children e do walk c
+        and branches cases =
+            for SynMatchClause (whenExpr = guard; resultExpr = result) in cases do
+                Option.iter walk guard
+                block (sequence result)
         walk s
         List.ofSeq found
     and sequence e =

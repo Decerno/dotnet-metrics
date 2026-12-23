@@ -796,35 +796,6 @@ let private copy target name source =
     | Some (from, other) when other = name && from <> target -> [ { Source = from; Target = target; Member = name } ]
     | _ -> []
 
-let private ownsCopies (d: SyntaxNode) = d :? StatementSyntax || d :? AnonymousFunctionExpressionSyntax
-
-/// The copies a statement makes, in order: an assignment's, and those of the
-/// object initializers in it. A nested statement or lambda has its own.
-let private copiesOf locals (s: SyntaxNode) =
-    let assigned =
-        match s with
-        | :? ExpressionStatementSyntax as e ->
-            match e.Expression with
-            | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentExpression ->
-                match memberOf locals a.Left with
-                | Some (target, name) -> copy target name (sourceOf locals a.Right)
-                | None -> []
-            | _ -> []
-        | _ -> []
-    let initialized =
-        [ for d in s.DescendantNodes (fun d -> d = s || not (ownsCopies d)) do
-              match d with
-              | :? BaseObjectCreationExpressionSyntax as c when not (isNull c.Initializer) && c.Initializer.IsKind SyntaxKind.ObjectInitializerExpression ->
-                  let typeName = match c with :? ObjectCreationExpressionSyntax as o -> o.Type.ToString () | _ -> "new()"
-                  let target = Created (typeName, startLine c, startColumn c)
-                  for e in c.Initializer.Expressions do
-                      match e with
-                      | :? AssignmentExpressionSyntax as a when (a.Left :? IdentifierNameSyntax) ->
-                          yield! copy target (a.Left :?> IdentifierNameSyntax).Identifier.ValueText (sourceOf locals a.Right)
-                      | _ -> ()
-              | _ -> () ]
-    assigned @ initialized
-
 /// The objects whose members a change through e reaches.
 let rec private objectOf (e: ExpressionSyntax) =
     LargeStack.guard ()
@@ -860,14 +831,18 @@ let rec private recordAssignment (writes: ResizeArray<Receiver>) (locals: Set<st
 
 let private increments = set [ SyntaxKind.PreIncrementExpression; SyntaxKind.PreDecrementExpression; SyntaxKind.PostIncrementExpression; SyntaxKind.PostDecrementExpression ]
 
-/// The receivers a statement may change, by assignment, ++ or --, or a call
-/// on them, and whether it jumps, lambdas and local functions aside.
+/// The receivers a statement may change, by assignment, ++ or --, a ref or
+/// out argument, or a call on them, and whether it jumps, lambdas and local functions aside.
 let private effectsOf locals (s: SyntaxNode) =
     let writes = ResizeArray<Receiver> ()
     let mutable jumps' = false
     for d in s.DescendantNodesAndSelf (fun d -> d = s || not (d :? AnonymousFunctionExpressionSyntax || isHelper d)) do
         match d with
+        // an initializer assigns to members of the object it builds
+        | :? AssignmentExpressionSyntax as a when (a.Parent :? InitializerExpressionSyntax) -> ()
         | :? AssignmentExpressionSyntax as a -> recordAssignment writes locals a.Left
+        | :? ArgumentSyntax as a when a.RefKindKeyword.IsKind SyntaxKind.RefKeyword || a.RefKindKeyword.IsKind SyntaxKind.OutKeyword ->
+            recordAssignment writes locals a.Expression
         | :? PrefixUnaryExpressionSyntax as u when increments.Contains (u.Kind ()) -> recordAssignment writes locals u.Operand
         | :? PostfixUnaryExpressionSyntax as u when increments.Contains (u.Kind ()) -> recordAssignment writes locals u.Operand
         | :? InvocationExpressionSyntax as call ->
@@ -881,6 +856,38 @@ let private effectsOf locals (s: SyntaxNode) =
         | _ when jumps.Contains (d.Kind ()) -> jumps' <- true
         | _ -> ()
     List.ofSeq (Seq.distinct writes), jumps'
+
+let private ownsCopies (d: SyntaxNode) = d :? StatementSyntax || d :? AnonymousFunctionExpressionSyntax
+
+/// The copies a statement makes, in order: an assignment's, and those of the
+/// object initializers in it, with what each other value there may change. A
+/// nested statement or lambda has its own.
+let private stepsOf locals (s: SyntaxNode) =
+    let assigned =
+        match s with
+        | :? ExpressionStatementSyntax as e ->
+            match e.Expression with
+            | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentExpression ->
+                match memberOf locals a.Left with
+                | Some (target, name) -> copy target name (sourceOf locals a.Right) |> List.map Copies
+                | None -> []
+            | _ -> []
+        | _ -> []
+    let initialized =
+        [ for d in s.DescendantNodes (fun d -> d = s || not (ownsCopies d)) do
+              match d with
+              | :? BaseObjectCreationExpressionSyntax as c when not (isNull c.Initializer) && c.Initializer.IsKind SyntaxKind.ObjectInitializerExpression ->
+                  let typeName = match c with :? ObjectCreationExpressionSyntax as o -> o.Type.ToString () | _ -> "new()"
+                  let target = Created (typeName, startLine c, startColumn c)
+                  for e in c.Initializer.Expressions do
+                      match e with
+                      | :? AssignmentExpressionSyntax as a when (a.Left :? IdentifierNameSyntax) ->
+                          match copy target (a.Left :?> IdentifierNameSyntax).Identifier.ValueText (sourceOf locals a.Right) with
+                          | [] -> yield Changes (fst (effectsOf locals a.Right))
+                          | copies -> yield! List.map Copies copies
+                      | _ -> ()
+              | _ -> () ]
+    assigned @ initialized
 
 /// The statement a copy belongs to, an arrow body's expression being one.
 let private statementOf (n: SyntaxNode) (d: SyntaxNode) =
@@ -906,12 +913,12 @@ let private copyBlocks locals (n: SyntaxNode) =
     |> Seq.distinct
     |> Seq.map blockOf
     |> Seq.distinctBy fst
-    |> Seq.map (fun (_, statements) -> statements, statements |> List.map (copiesOf locals))
-    |> Seq.filter (fun (_, copies) -> copies |> List.sumBy List.length >= 2)
-    |> Seq.map (fun (statements, copies) ->
-        [| for s, c in List.zip statements copies ->
+    |> Seq.map (fun (_, statements) -> statements, statements |> List.map (stepsOf locals))
+    |> Seq.filter (fun (_, steps) -> steps |> List.sumBy (CopyStep.copies >> List.length) >= 2)
+    |> Seq.map (fun (statements, steps) ->
+        [| for s, own in List.zip statements steps ->
                let writes, jumps = effectsOf locals s
-               { Line = startLine s; EndLine = endLine s; Copies = c; Writes = writes; Jumps = jumps } |])
+               { Line = startLine s; EndLine = endLine s; Steps = own; Writes = writes; Jumps = jumps } |])
     |> List.ofSeq
 
 let private unitOf fieldsOf statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =

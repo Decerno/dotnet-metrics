@@ -190,7 +190,16 @@ type MemberCopy = { Source: Receiver; Target: Receiver; Member: string }
 /// A statement of a block as property copy runs read it: the members it
 /// copies, the receivers whose members it may change, by assignment or a
 /// call, and whether it jumps.
-type CopyStatement = { Line: int; EndLine: int; Copies: MemberCopy list; Writes: Receiver list; Jumps: bool }
+/// What a statement does to copy runs as it runs, in order.
+type CopyStep =
+    | Copies of MemberCopy
+    /// Between its copies, it may change members of these.
+    | Changes of Receiver list
+
+module CopyStep =
+    let copies steps = steps |> List.choose (function Copies c -> Some c | Changes _ -> None)
+
+type CopyStatement = { Line: int; EndLine: int; Steps: CopyStep list; Writes: Receiver list; Jumps: bool }
 
 /// Copies of distinct members from one receiver to another in one block,
 /// with Gaps other statements between them.

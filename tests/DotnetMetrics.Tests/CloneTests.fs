@@ -782,6 +782,43 @@ let interrupted (t: Fish) (s: Fish) =
                     let _, run = List.exactlyOne (analyze [ "A.cs", source ]).PropertyRuns
                     Check.equal run.Members [ "X"; "Y" ] gap
             }
+            let membersOf path source = (analyze [ path, source ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)
+            test "a C# ref or out argument ends a copy run of its receiver" {
+                for gap, members in [ "Swap(ref s)", []; "Read(1, out t)", []; "Swap(ref s.Inner)", []; "Swap(ref u)", [ [ "X"; "Y" ] ]; "Look(in s)", [ [ "X"; "Y" ] ] ] do
+                    Check.equal (membersOf "A.cs" $"class A {{ void Copy(A t, A s, A u) {{ t.X = s.X; {gap}; t.Y = s.Y; }} }}") members gap
+            }
+            test "a VB ByRef argument ends a copy run of its receiver" {
+                for gap, members in [ "Swap(s)", []; "Swap(t)", []; "Swap(u)", [ [ "X"; "Y" ] ]; "Look(s)", [ [ "X"; "Y" ] ] ] do
+                    let source = $"Class A\nSub Swap(ByRef o As A)\nEnd Sub\nSub Look(ByVal o As A)\nEnd Sub\nSub Copy(t As A, s As A, u As A)\nt.X = s.X\n{gap}\nt.Y = s.Y\nEnd Sub\nEnd Class"
+                    Check.equal (membersOf "A.vb" source) members gap
+            }
+            test "a VB call through ?. ends a copy run of its first receiver" {
+                for gap, members in [ "s?.Reset()", []; "t?.Inner?.Reset()", []; "u?.Reset()", [ [ "X"; "Y" ] ] ] do
+                    Check.equal (membersOf "A.vb" $"Class A\nSub Copy(t As A, s As A, u As A)\nt.X = s.X\n{gap}\nt.Y = s.Y\nEnd Sub\nEnd Class") members gap
+                let inWith = "Class A\nSub Copy(t As A, s As A, u As A)\nWith t\n.X = s.X\nu?.Reset()\n.Y = s.Y\nEnd With\nEnd Sub\nEnd Class"
+                Check.equal (membersOf "A.vb" inWith) [ [ "X"; "Y" ] ] "?. is nearer than With"
+            }
+            test "an F# call with type arguments ends a copy run of its receiver" {
+                for gap, members in [ "t.Reset<int> ()", []; "s.Inner.Reset<int> ()", []; "s.[0].Reset<int> ()", []; "u.Reset<int> ()", [ [ "X"; "Y" ] ] ] do
+                    Check.equal (membersOf "A.fs" $"module A\nlet copy (t: A) (s: A) (u: A) =\n    t.X <- s.X\n    {gap}\n    t.Y <- s.Y") members gap
+            }
+            test "copies in F# branches that exclude each other are no run" {
+                let body code = "module A\nlet copy (t: A) (s: A) flag =\n" + code
+                for code in [ "    if flag then t.X <- s.X else t.Y <- s.Y"
+                              "    match flag with\n    | 1 -> t.X <- s.X\n    | _ -> t.Y <- s.Y"
+                              "    try t.X <- s.X with _ -> t.Y <- s.Y" ] do
+                    Check.isEmpty (membersOf "A.fs" (body code)) code
+                Check.equal (membersOf "A.fs" (body "    if flag then\n        t.X <- s.X\n        t.Y <- s.Y\n    else\n        t.Z <- s.Z")) [ [ "X"; "Y" ] ] "one branch copies both"
+            }
+            test "a change to the source inside an initializer parts its copies" {
+                for path, source in
+                    [ "A.cs", "class A { A Copy(A s) => new A { X = s.X, Y = s.Y, Q = s.Next(), Z = s.Z, W = s.W }; }"
+                      "A.vb", "Class A\nFunction Copy(s As A) As A\nReturn New A With {.X = s.X, .Y = s.Y, .Q = s.Next(), .Z = s.Z, .W = s.W}\nEnd Function\nEnd Class"
+                      "A.fs", "module A\nlet copy (s: A) = { X = s.X; Y = s.Y; Q = s.Next (); Z = s.Z; W = s.W }"
+                      "A.fs", "module A\nlet copy (s: A) = new A (X = s.X, Y = s.Y, Q = s.Next (), Z = s.Z, W = s.W)" ] do
+                    Check.equal (membersOf path source) [ [ "X"; "Y" ]; [ "Z"; "W" ] ] source
+                Check.equal (membersOf "A.cs" "class A { A Copy(A s, A u) => new A { X = s.X, Q = u.Next(), I = new B { X = 1 }, Y = s.Y }; }") [ [ "X"; "Y" ] ] "another object"
+            }
             test "a run ends before a jump, a change to either receiver or a longer gap" {
                 let members source = (analyze [ "A.cs", source ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)
                 let body middle = $"class A {{ void F(Seed t, Seed s, bool b) {{ t.A = s.A; t.B = s.B; {middle} t.C = s.C; t.D = s.D; }} }}"

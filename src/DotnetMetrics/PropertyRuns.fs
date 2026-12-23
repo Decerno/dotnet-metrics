@@ -30,7 +30,8 @@ type private Open =
 
 /// The runs in one block, one for each pair of receivers at a time, so
 /// interleaved pairs do not end each other. A run ends at a member it has
-/// already, and before a statement that jumps, that may change either
+/// already, where the object that is copied from or to may change between two
+/// copies, and before a statement that jumps, that may change either
 /// receiver, or that would leave more than maxGap statements since its
 /// last member. Linear in the statements, times the runs open at once.
 let private inBlock minMembers maxGap (comparer: StringComparer) (block: CopyStatement array) =
@@ -41,13 +42,19 @@ let private inBlock minMembers maxGap (comparer: StringComparer) (block: CopySta
         live.Remove r |> ignore
         if r.Members.Count >= minMembers then
             runs.Add { Source = r.Source; Target = r.Target; Members = List.ofSeq r.Members; Gaps = r.Gaps; FromLine = r.FromLine; ToLine = r.ToLine }
+    let touches receivers (r: Open) = receivers |> List.exists (fun w -> same w r.Source || same w r.Target)
     let start (c: MemberCopy) at (s: CopyStatement) =
         let r = { Source = c.Source; Target = c.Target; Members = ResizeArray [ c.Member ]; FromLine = s.Line; ToLine = s.EndLine; At = at; Gaps = 0 }
         live.Add r
         r
     block |> Array.iteri (fun at s ->
         let fed = ResizeArray<Open> ()
-        for c in s.Copies do
+        for step in s.Steps do
+          match step with
+          | Changes changed ->
+              for r in List.ofSeq live do
+                  if touches changed r then close r
+          | Copies c ->
             let r =
                 match live |> Seq.tryFind (fun r -> same r.Source c.Source && same r.Target c.Target) with
                 | Some r when r.Members.Exists (fun m -> comparer.Equals (m, c.Member)) ->
@@ -63,7 +70,7 @@ let private inBlock minMembers maxGap (comparer: StringComparer) (block: CopySta
             fed.Add r
         for r in List.ofSeq live do
             if not (fed.Contains r)
-               && (s.Jumps || at - r.At > maxGap || s.Writes |> List.exists (fun w -> same w r.Source || same w r.Target)) then
+               && (s.Jumps || at - r.At > maxGap || touches s.Writes r) then
                 close r)
     for r in List.ofSeq live do close r
     List.ofSeq runs
