@@ -97,9 +97,9 @@ let private numbered (prefixes: string array) (ts: BodyToken array) =
         |> String.concat "\u0000"
     key, names
 
-/// Prefixes by role: Other, Local, Field, SelfQualifier, Call, TypeName.
-let private fieldPrefixes = [| null; "$"; "#"; null; null; null |]
-let private parameterPrefixes = [| null; "$"; "#"; null; "@"; "^" |]
+/// Prefixes by role: Other, Local, Field, SelfQualifier, Call, TypeName, SelfLocal.
+let private fieldPrefixes = [| null; "$"; "#"; null; null; null; "$" |]
+let private parameterPrefixes = [| null; "$"; "#"; null; "@"; "^"; "$" |]
 
 /// The tokens a self qualifier before a field leaves: the qualifier and its
 /// dot dropped.
@@ -107,7 +107,7 @@ let private withoutSelves (tokens: BodyToken array) =
     let kept = ResizeArray<BodyToken> (tokens.Length)
     let mutable i = 0
     while i < tokens.Length do
-        if tokens[i].Role = BodyRole.SelfQualifier then i <- i + 2
+        if tokens[i].Qualifies then i <- i + 2
         else
             kept.Add tokens[i]
             i <- i + 1
@@ -137,21 +137,31 @@ let private exactGroups (bodies: Body seq) =
 
 type private Site = { Body: Body; Names: string list; Exact: string }
 
-/// Within one type, a body using a field another uses in a different slot
-/// swaps or shifts fields: that is different code, not a renaming.
-let private conflict a b =
-    a.Body.Place.Path = b.Body.Place.Path && a.Body.Container = b.Body.Container && a.Names <> b.Names
-    && a.Names |> List.indexed |> List.exists (fun (i, n) -> b.Names |> List.indexed |> List.exists (fun (j, m) -> m = n && i <> j))
+/// Sites that can be one group, and which slot each type's bodies use a field in.
+type private Cluster = { Sites: ResizeArray<Site>; Slots: Dictionary<struct (string * string * string), int> }
 
-let private clusters (sites: Site list) =
-    sites
-    |> List.sortBy (fun s -> Clones.byPlace s.Body.Place)
-    |> List.fold
-        (fun (found: Site list list) s ->
-            match found |> List.tryFindIndex (List.forall (conflict s >> not)) with
-            | Some i -> found |> List.updateAt i (found[i] @ [ s ])
-            | None -> found @ [ [ s ] ])
-        []
+/// Within one type, a body using a field another uses in a different slot
+/// swaps or shifts fields: that is different code, not a renaming, and
+/// starts a cluster of its own.
+let private clusters (sites: Site seq) =
+    let found = ResizeArray<Cluster> ()
+    for s in sites |> Seq.sortBy (fun s -> Clones.byPlace s.Body.Place) do
+        let slots = s.Names |> List.mapi (fun slot name -> struct (s.Body.Place.Path, s.Body.Container, name), slot)
+        let accepts cluster =
+            slots |> List.forall (fun (field, slot) ->
+                match cluster.Slots.TryGetValue field with
+                | true, known -> known = slot
+                | _ -> true)
+        let cluster =
+            match found |> Seq.tryFind accepts with
+            | Some cluster -> cluster
+            | None ->
+                let cluster = { Sites = ResizeArray (); Slots = Dictionary () }
+                found.Add cluster
+                cluster
+        cluster.Sites.Add s
+        for field, slot in slots do cluster.Slots[field] <- slot
+    found |> Seq.map (fun c -> List.ofSeq c.Sites) |> List.ofSeq
 
 let private fieldGroups minimum (bodies: Body seq) =
     bodies
@@ -161,13 +171,12 @@ let private fieldGroups minimum (bodies: Body seq) =
         if count < minimum then None else Some ((b.Language, key, count), { Body = b; Names = names; Exact = exactKey b }))
     |> Seq.groupBy fst
     |> Seq.collect (fun ((language, _, count), copies) ->
-        copies
-        |> Seq.map snd
-        |> List.ofSeq
-        |> clusters
+        let sites = copies |> Seq.map snd |> List.ofSeq
+        let alike (sites: Site list) = sites |> List.forall (fun s -> s.Exact = sites.Head.Exact)
+        (if alike sites then [] else clusters sites)
         |> List.choose (fun sites ->
             let first = sites.Head
-            if sites |> List.forall (fun s -> s.Exact = first.Exact) then None
+            if alike sites then None
             else
                 let kind = if sites |> List.forall (fun s -> s.Names = first.Names) then QualifiersDiffer else FieldsRenamed
                 group language count kind (sites |> List.map _.Body.Place)))

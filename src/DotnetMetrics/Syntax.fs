@@ -116,7 +116,7 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (uses: NameUses)
                     elif scope.Bare.Contains t.Text then roles[i] <- BodyRole.Field
                 elif ts[i - 1].Text = "." && i >= 2 && scope.Selves.Contains ts[i - 2].Text && not (qualified (i - 2)) && scope.Qualified.Contains t.Text then
                     roles[i] <- BodyRole.Field
-                    roles[i - 2] <- BodyRole.SelfQualifier
+                    roles[i - 2] <- if roles[i - 2] = BodyRole.Local then BodyRole.SelfLocal else BodyRole.SelfQualifier
                 if found && said = NameUse.Call && roles[i] = BodyRole.Other then roles[i] <- BodyRole.Call
     ts
     |> Array.mapi (fun i t ->
@@ -124,7 +124,7 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (uses: NameUses)
         { BodyToken.Line = t.Line
           Text = if t.Kind = StringLiteral then "\"\"" else System.String.Intern t.Text
           Role = role
-          Structure = role = BodyRole.Local || role = BodyRole.SelfQualifier || t.Kind = StringLiteral || structure t })
+          Structure = role = BodyRole.Local || role = BodyRole.SelfQualifier || role = BodyRole.SelfLocal || t.Kind = StringLiteral || structure t })
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 

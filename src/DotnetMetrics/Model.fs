@@ -166,6 +166,8 @@ type BodyRole =
     /// The method a call invokes.
     | Call = 4uy
     | TypeName = 5uy
+    /// A self qualifier that its declaration names, as F#'s, and so a local too.
+    | SelfLocal = 6uy
 
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
@@ -173,7 +175,8 @@ type BodyRole =
 [<Struct>]
 type BodyToken =
     { Line: int; Text: string; Role: BodyRole; Structure: bool }
-    member t.Local = t.Role = BodyRole.Local
+    member t.Local = t.Role = BodyRole.Local || t.Role = BodyRole.SelfLocal
+    member t.Qualifies = t.Role = BodyRole.SelfQualifier || t.Role = BodyRole.SelfLocal
 
 /// Whose members a copy reads or writes.
 type Receiver =
@@ -187,9 +190,6 @@ type Receiver =
 /// One member copied from a receiver to the same-named member of another.
 type MemberCopy = { Source: Receiver; Target: Receiver; Member: string }
 
-/// A statement of a block as property copy runs read it: the members it
-/// copies, the receivers whose members it may change, by assignment or a
-/// call, and whether it jumps.
 /// What a statement does to copy runs as it runs, in order.
 type CopyStep =
     | Copies of MemberCopy
@@ -199,6 +199,9 @@ type CopyStep =
 module CopyStep =
     let copies steps = steps |> List.choose (function Copies c -> Some c | Changes _ -> None)
 
+/// A statement of a block as property copy runs read it: the members it
+/// copies, the receivers whose members it may change, by assignment or a
+/// call, and whether it jumps.
 type CopyStatement = { Line: int; EndLine: int; Steps: CopyStep list; Writes: Receiver list; Jumps: bool }
 
 /// Copies of distinct members from one receiver to another in one block,

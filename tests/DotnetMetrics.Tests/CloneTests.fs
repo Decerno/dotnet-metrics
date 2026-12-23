@@ -911,6 +911,23 @@ let f (t: Fish) (s: Fish) =
                 let high = { Core.defaultOptions with Thresholds = limit "repeated-bodies" "min-tokens" 7.0 }
                 Check.isEmpty (Core.analyzeFiles files high).RepeatedBodies "minimum covers both searches"
             }
+            test "F# bodies that differ only in the self identifier's name are exact copies" {
+                let body self = $"    member {self}.Total (xs: int list) = (xs |> List.map (fun x -> x * {self}.Value + 3) |> List.sum) - {self}.Value * 7\n"
+                let source = "module A\ntype P(v: int) =\n    member this.Value = v\n" + body "this" + "type Q(v: int) =\n    member self.Value = v\n" + body "self"
+                Check.equal (List.exactlyOne (analyze [ "A.fs", source ]).RepeatedBodies).Match Exact ""
+            }
+            test "thousands of bodies reading fields group in near-linear time" {
+                let tokens name i = [| for text, role in [ name, BodyRole.Field; ".", BodyRole.Other; "Save", BodyRole.Call; "(", BodyRole.Other; "x", BodyRole.Local; ")", BodyRole.Other; "+", BodyRole.Other; string (i % 2), BodyRole.Other ] ->
+                                          { Line = i; Text = text; Role = role; Structure = false } |]
+                let body container name i : RepeatedBodies.Body =
+                    { Place = place "A.cs" i i; Language = "csharp"; Container = container; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
+                let count = 20000
+                for kind, name in [ "one field", (fun _ -> "port"); "a field each", (fun i -> $"port{i}") ] do
+                    let clock = System.Diagnostics.Stopwatch.StartNew ()
+                    let groups, _ = RepeatedBodies.find 4 [ for i in 1 .. count -> body $"C{i % 50}" (name i) i ]
+                    Check.equal groups.Length 2 kind
+                    Check.isTrue (clock.Elapsed.TotalSeconds < 5.0) $"{kind}: {clock.Elapsed}"
+            }
             test "explicit and implicit access to the same field differ only in qualifiers" {
                 let r = analyze [ "Store.cs", """class Store {
                     IStore port;
