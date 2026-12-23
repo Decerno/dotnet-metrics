@@ -29,6 +29,8 @@ let private unitOf language path line (texts: string list) : Clones.Unit =
       Language = language
       Tokens = texts |> List.mapi (fun i text -> token (line + 1 + i) text) |> Array.ofList }
 
+let private csUnitAt path line texts = unitOf "cs" path line texts
+
 /// A C# unit at line 1 of path.
 let private csUnit path texts = unitOf "cs" path 1 texts
 
@@ -570,6 +572,22 @@ End Class"""
             }
         ]
         testList "detection" [
+            test "hundreds of copies of one body pair up in seconds, each with its own lines" {
+                let count = 800
+                let body = [ for i in 1 .. 26 -> $"step{i}" ]
+                let copies = [ for i in 1 .. count -> csUnitAt $"F{i}.cs" i body ]
+                let longer = csUnitAt "Longer.cs" 5 ([ "before1"; "before2" ] @ body)
+                let clock = System.Diagnostics.Stopwatch.StartNew ()
+                let clones, families = Clones.analyzeWith Clones.defaults (longer :: copies)
+                Check.isTrue (clock.Elapsed.TotalSeconds < 10.0) $"{clock.Elapsed}"
+                Check.equal clones.Length (count + 1) ""
+                let second = clones |> List.find (fun c -> c.Place.Path = "F2.cs")
+                Check.equal second.Partners.Length count "every other copy and the longer body"
+                let linesWith path = second.Partners |> List.find (fun p -> p.Place.Path = path) |> fun p -> p.OwnLines, p.PartnerLines
+                Check.equal (linesWith "F7.cs") ([ range 3 28 ], [ range 8 33 ]) "a copy"
+                Check.equal (linesWith "Longer.cs") ([ range 3 28 ], [ range 8 33 ]) "within a longer body"
+                Check.equal (List.exactlyOne families).Members.Length (count + 1) ""
+            }
             test "renamed copies are clones of each other, line for line" {
                 let r = analyze [ "A.cs", csClass "A" "Customers"; "B.cs", csClass "B" "Orders" ]
                 match r.Clones with
