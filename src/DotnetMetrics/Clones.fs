@@ -139,22 +139,6 @@ let tokenEntropy (tokens: BodyToken seq) =
 let covered size (tokens: BodyToken array) (starts: int seq) =
     starts |> Seq.collect (fun s -> seq { s .. s + size - 1 }) |> Seq.distinct |> Seq.map (Array.get tokens)
 
-/// The units holding each key that two units or more hold.
-let private sharedOwners (keptOf: int64 array array) =
-    let all = Array.concat keptOf
-    let owner = keptOf |> Array.mapi (fun i ks -> Array.create ks.Length i) |> Array.concat
-    System.Array.Sort (all, owner)
-    let owners = Dictionary<int64, int list> ()
-    let mutable from = 0
-    while from < all.Length do
-        let mutable until = from + 1
-        while until < all.Length && all[until] = all[from] do
-            until <- until + 1
-        if until - from > 1 && seq { from + 1 .. until - 1 } |> Seq.exists (fun k -> owner[k] <> owner[from]) then
-            owners[all[from]] <- owner[from .. until - 1] |> Array.distinct |> List.ofArray
-        from <- until
-    owners
-
 /// The windows two units share: keys ascending, each with how many times it
 /// matched, and their sum.
 type private Shared = { Keys: int64 array; Counts: int array; Windows: int }
@@ -162,73 +146,126 @@ type private Shared = { Keys: int64 array; Counts: int array; Windows: int }
 /// A clone, its unit, and what it shares with each partner, in the partners' order.
 type private Scored = { Unit: int; Clone: Clone; Shared: (int * Shared) list }
 
-/// The clones among units that all share one language.
-let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list =
-    // The same key can carry in one body and not another: ( carries after a local.
-    let windowsOf =
+/// Units whose bodies are the same but for their locals' names and their lines,
+/// so that what one shares with any other unit, all do.
+type private Copies =
+    { Members: int array
+      /// Where each carrying window starts, and its key.
+      Windows: (int * int64) array
+      /// How often each key occurs that another unit holds too.
+      Counts: Map<int64, int> }
+
+let private bodyKey (tokens: BodyToken array) =
+    let locals = Dictionary<string, int> ()
+    tokens
+    |> Array.map (fun t ->
+        let text =
+            if not t.Local then t.Text
+            else
+                match locals.TryGetValue t.Text with
+                | true, i -> $"\u0001{i}"
+                | _ ->
+                    locals[t.Text] <- locals.Count
+                    $"\u0001{locals.Count - 1}"
+        if t.Structure then "\u0002" + text else text)
+    |> String.concat "\u0000"
+
+/// The copies among units, and which of them hold each key that two units or more hold.
+let private copiesIn size (units: Unit array) =
+    let bodies =
         units
-        |> Array.map (fun u ->
-            let carry = carriers s.Window u.Tokens
-            keys s.Window u.Tokens |> Array.indexed |> Array.filter (fun (start, _) -> carry[start]))
-    let owners = sharedOwners (windowsOf |> Array.map (Array.map snd))
-    let countsOf =
-        windowsOf |> Array.map (fun ws -> lazy (ws |> Array.map snd |> Array.filter owners.ContainsKey |> Array.countBy id |> Map.ofArray))
-    let score i : Scored option =
-        let unit = units[i]
-        let own = windowsOf[i]
-        let keysWith =
-            countsOf[i].Value
-            |> Map.toList
-            |> List.collect (fun (k, _) ->
-                owners[k] |> List.filter (fun j -> j <> i && not (nested unit.Place units[j].Place)) |> List.map (fun j -> j, k))
-            |> List.groupBy fst
-            |> List.map (fun (j, pairs) -> j, List.map snd pairs)
-        let matchesWith j (ks: int64 list) =
-            ks |> List.map (fun k -> k, min countsOf[i].Value[k] countsOf[j].Value[k]) |> Map.ofList
-        let partners =
-            keysWith
-            |> List.choose (fun (j, ks) ->
-                let matches = matchesWith j ks
-                let n = Seq.sum matches.Values
-                if n < minShared then None
+        |> Array.indexed
+        |> Array.groupBy (fun (_, u) -> bodyKey u.Tokens)
+        |> Array.map (fun (_, members) ->
+            let tokens = (snd members[0]).Tokens
+            // The same key can carry in one body and not another: ( carries after a local.
+            let carry = carriers size tokens
+            Array.map fst members, keys size tokens |> Array.indexed |> Array.filter (fun (start, _) -> carry[start]))
+    let holders = Dictionary<int64, ResizeArray<int>> ()
+    bodies |> Array.iteri (fun i (_, windows) ->
+        for key in windows |> Seq.map snd |> Seq.distinct do
+            match holders.TryGetValue key with
+            | true, found -> found.Add i
+            | _ -> holders.Add (key, ResizeArray [ i ]))
+    let shared key = holders[key].Count > 1 || (fst bodies[holders[key][0]]).Length > 1
+    let copies =
+        bodies |> Array.map (fun (members, windows) ->
+            { Members = members
+              Windows = windows
+              Counts = windows |> Array.map snd |> Array.filter shared |> Array.countBy id |> Map.ofArray })
+    copies, holders
+
+/// What copies share with others: the windows, their bits per token, and
+/// where they start in either.
+type private Match = { With: int; Shared: Shared; Bits: float; OwnStarts: int list; OtherStarts: int list }
+
+/// The clones among units that all share one language. What they share is
+/// worked out once for all copies of a body, and only lines for each unit.
+let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list =
+    let copies, holders = copiesIn s.Window units
+    let rank = Array.zeroCreate units.Length
+    units |> Array.indexed |> Array.sortBy (fun (_, u) -> byPlace u.Place) |> Array.iteri (fun at (i, _) -> rank[i] <- at)
+    let linesOf i starts = starts |> List.map (windowLines s.Window units[i].Tokens) |> mergeRanges
+    let matchesOf a =
+        let own = copies[a]
+        own.Counts
+        |> Map.toList
+        |> List.collect (fun (key, _) -> [ for b in holders[key] do if b <> a || own.Members.Length > 1 then b, key ])
+        |> List.groupBy fst
+        |> List.choose (fun (b, pairs) ->
+            let matches = pairs |> List.map (fun (_, key) -> key, min own.Counts[key] copies[b].Counts[key]) |> Map.ofList
+            let windows = Seq.sum matches.Values
+            if windows < minShared then None
+            else
+                let starts = matchedStarts matches own.Windows
+                let bits = tokenEntropy (covered s.Window units[own.Members[0]].Tokens starts)
+                if bits < s.MinEntropy then None
                 else
-                    let bits = tokenEntropy (covered s.Window unit.Tokens (matchedStarts matches own))
-                    if bits >= s.MinEntropy then Some (j, matches, n, bits) else None)
-            |> List.sortBy (fun (j, _, n, _) -> -n, byPlace units[j].Place)
-        if partners.IsEmpty then None
-        else
-            let clonedPerKey =
-                partners
-                |> List.collect (fun (_, matches, _, _) -> Map.toList matches)
-                |> List.groupBy fst
-                |> List.map (fun (k, counts) -> k, counts |> List.map snd |> List.max)
-            let cloned = clonedPerKey |> List.sumBy snd
-            let carried = windowsOf[i].Length
-            let linesOf j matches =
-                matchedStarts matches windowsOf[j] |> List.map (windowLines s.Window units[j].Tokens) |> mergeRanges
-            Some
-                { Unit = i
-                  Clone =
-                    { Place = unit.Place
-                      Language = unit.Language
-                      Density = float cloned / float carried
-                      ClonedWindows = cloned
-                      TotalWindows = carried
-                      Partners =
-                        partners
-                        |> List.map (fun (j, matches, n, bits) ->
-                            { ClonePartner.Place = units[j].Place
-                              SharedWindows = n
-                              OwnLines = linesOf i matches
-                              PartnerLines = linesOf j matches
-                              Entropy = bits }) }
-                  Shared =
-                    partners
-                    |> List.map (fun (j, matches, n, _) ->
-                        j, { Keys = Array.ofSeq matches.Keys; Counts = Array.ofSeq matches.Values; Windows = n }) }
-    List.init units.Length id
-    |> List.filter (fun i -> units[i].Tokens.Length - s.Window + 1 >= minWindows && countsOf[i].Value.Count > 0)
-    |> List.choose score
+                    Some
+                        { With = b
+                          Shared = { Keys = Array.ofSeq matches.Keys; Counts = Array.ofSeq matches.Values; Windows = windows }
+                          Bits = bits
+                          OwnStarts = starts
+                          OtherStarts = matchedStarts matches copies[b].Windows })
+    let scoreCopies a : Scored list =
+        let own = copies[a]
+        let matches =
+            matchesOf a
+            |> List.map (fun m -> m, copies[m.With].Members |> Array.map (fun j -> j, linesOf j m.OtherStarts))
+        let score i : Scored option =
+            let unit = units[i]
+            let partners =
+                [| for m, others in matches do
+                       let others = others |> Array.filter (fun (j, _) -> j <> i && not (nested unit.Place units[j].Place))
+                       if others.Length > 0 then
+                           let ownLines = linesOf i m.OwnStarts
+                           for j, lines in others do
+                               m, j, { ClonePartner.Place = units[j].Place
+                                       SharedWindows = m.Shared.Windows
+                                       OwnLines = ownLines
+                                       PartnerLines = lines
+                                       Entropy = m.Bits } |]
+                |> Array.sortBy (fun (m, j, _) -> (int64 -m.Shared.Windows <<< 32) + int64 rank[j])
+            if partners.Length = 0 then None
+            else
+                let cloned =
+                    HashSet<Shared> (partners |> Seq.map (fun (m, _, _) -> m.Shared), HashIdentity.Reference)
+                    |> Seq.collect (fun shared -> Seq.zip shared.Keys shared.Counts)
+                    |> Seq.groupBy fst
+                    |> Seq.sumBy (fun (_, counts) -> counts |> Seq.map snd |> Seq.max)
+                Some
+                    { Unit = i
+                      Clone =
+                        { Place = unit.Place
+                          Language = unit.Language
+                          Density = float cloned / float own.Windows.Length
+                          ClonedWindows = cloned
+                          TotalWindows = own.Windows.Length
+                          Partners = [ for _, _, partner in partners -> partner ] }
+                      Shared = [ for m, j, _ in partners -> j, m.Shared ] }
+        if units[own.Members[0]].Tokens.Length - s.Window + 1 < minWindows || own.Counts.IsEmpty then []
+        else own.Members |> Array.toList |> List.choose score
+    List.init copies.Length id |> List.collect scoreCopies |> List.sortBy _.Unit
 
 /// How many windows two units' shared windows have in common.
 let private common (a: Shared) (b: Shared) =
@@ -281,13 +318,20 @@ let private familiesOf minShared (units: Unit array) (listed: Set<int>) (scored:
             let root = find parent[x]
             parent[x] <- root
             root
+    let join x y = parent[find x] <- find y
     for _, pairs in rows do
-        for x in 0 .. pairs.Length - 1 do
-            for y in x + 1 .. pairs.Length - 1 do
-                let (_, (px, _, sx)), (_, (py, _, sy)) = pairs[x], pairs[y]
-                let rx, ry = find px, find py
-                let floor = max minShared (int (ceil (familyOverlap * float (max sx.Windows sy.Windows))))
-                if rx <> ry && common sx sy >= floor then parent[rx] <- ry
+        // pairs that share the very same windows here always join
+        let alike = Dictionary<Shared, int> (HashIdentity.Reference)
+        for _, (id, _, shared) in pairs do
+            match alike.TryGetValue shared with
+            | true, first -> join id first
+            | _ -> alike.Add (shared, id)
+        let distinct = Array.ofSeq alike
+        for x in 0 .. distinct.Length - 1 do
+          for y in x + 1 .. distinct.Length - 1 do
+            let (KeyValue (sx, px)), (KeyValue (sy, py)) = distinct[x], distinct[y]
+            let floor = max minShared (int (ceil (familyOverlap * float (max sx.Windows sy.Windows))))
+            if find px <> find py && common sx sy >= floor then join px py
     let lines = Dictionary<int, Dictionary<int, LineRange list>> ()
     let add family unit ranges =
         let members =
