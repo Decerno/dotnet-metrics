@@ -76,13 +76,27 @@ let private statementMarks (term: Term) (ends: int array) (roots: int array) =
                       struct (term.Starts[child], (if k = 1 then firstMark else laterMark))
                       child <- ends[child] ]
 
+/// The statements between two roots of a run that it steps over: from where
+/// the first root ends to where the next starts.
+let private skipped (term: Term) (ends: int array) (roots: int array) =
+    [ for before, after in Array.pairwise roots do
+          let between = seq { ends[before] .. after - 1 }
+          // chained statements have the rest of their sequence between them
+          let steps =
+              match term.Statements with
+              | Listed -> not (Seq.isEmpty between)
+              | Chained -> between |> Seq.exists (fun i -> term.Flags[i] &&& TermFlags.Sequence = TermFlags.None)
+          if steps then
+              let stop = term.Starts[before] + term.Lengths[before]
+              struct (stop, term.Starts[after] - stop) ]
+
 /// A pattern as the code of one of its uses: as written unless a variable
 /// stands where its use reads code spelled otherwise, as x is null's null.
 type Shown = { Text: string; AsWritten: bool }
 
 /// The pattern as the code of one of its uses, in a file of syntax, reads, its
 /// variables ?a, ?b and so on: each root pattern at its node, a run's elements
-/// one after another, and at each copy of a node's code a rewrite dropped.
+/// one after another without those between them, and at each copy of a node's code a rewrite dropped.
 let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) array) =
     let ends = Terms.ends term
     let holes = List<struct (int * int * int)> ()
@@ -118,10 +132,12 @@ let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) a
         | Braces -> []
         | VisualBasic
         | FSharp -> statementMarks term ends (roots |> Array.map (fun (struct (_, at)) -> at))
+    let gaps = skipped term ends (roots |> Array.map (fun (struct (_, at)) -> at))
     let inserts =
-        Seq.append
-            (marks |> Seq.map (fun (struct (s, mark)) -> struct (s, 0, ValueNone, string mark)))
-            (holes |> Seq.map (fun (struct (s, l, v)) -> struct (s, l, ValueSome v, "")))
+        Seq.concat
+            [ marks |> Seq.map (fun (struct (s, mark)) -> struct (s, 0, ValueNone, string mark))
+              gaps |> Seq.map (fun (struct (s, l)) -> struct (s, l, ValueNone, "\n"))
+              holes |> Seq.map (fun (struct (s, l, v)) -> struct (s, l, ValueSome v, "")) ]
         |> Seq.sortBy (fun (struct (s, l, _, _)) -> struct (s, l))
     let text = Text.StringBuilder ()
     let mutable from = start

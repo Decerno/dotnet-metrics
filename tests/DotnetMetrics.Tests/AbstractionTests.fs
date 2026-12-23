@@ -830,6 +830,20 @@ let tests =
                 Check.isTrue (runs.EnumerateArray () |> Seq.exists (fun r -> r.GetProperty("gaps").GetInt32 () = 1)) "JSON"
                 Check.stringContains (Report.render (Core.analyzeFiles (cs (into 1 [ "Clock.Tick();" ] csRun)) Core.defaultOptions) 25) "| Saves | Uses | Params | Gaps |" "Markdown"
             }
+            test "a pattern shows none of the statements its copies step over" {
+                let pattern files = (sharedRuns files |> List.filter (fun a -> a.Uses = 2 && a.Gaps > 0) |> List.maxBy _.Size).Pattern
+                let apart (pattern: string) joined =
+                    Check.isFalse (pattern.Contains "Tick" || pattern.Contains "Tock") pattern
+                    Check.stringContains pattern joined "the statements around the gap follow each other"
+                let csApart = inCs [ "One", "Order o", String.concat " " (into 1 [ "Clock.Tick();" ] csRun); "Two", "Order o", String.concat "\n" (into 1 [ "if (Clock.Tock) { }" ] csRun) ]
+                apart (pattern csApart) "; var ?d = ?a * ?b.Rate"
+                let vbApart = inVb [ "One", "o As Order", into 1 [ "Clock.Tick()" ] vbRun; "Two", "o As Order", into 1 [ "Clock.Tock = 1" ] vbRun ]
+                apart (pattern vbApart) " : Dim ?d = ?a * ?b.Rate"
+                let body (lines: string list) = String.concat "" [ for l in lines -> $"    {l}\n" ]
+                let fsApart = inFs [ "let one (o: Order) (total: decimal) =\n" + body (into 1 [ "clock.Tick ()" ] fsRun); "\nlet two (o: Order) (total: decimal) =\n" + body (into 1 [ "clock.Tock <- 1" ] fsRun) ]
+                let fsPattern = (fsAny fsApart |> List.filter (fun a -> a.Gaps > 0) |> List.maxBy _.Size).Pattern
+                apart fsPattern "; audit.Write"
+            }
             test "a statement that writes what the run uses parts it" {
                 Check.isEmpty (full (sharedRuns (cs (into 1 [ "total = Math.Round(total, 2);" ] csRun)))) "C#"
                 Check.isEmpty (full (sharedRuns (vb (into 1 [ "total = Math.Round(total, 2)" ] vbRun)))) "VB"
