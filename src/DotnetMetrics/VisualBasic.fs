@@ -92,9 +92,46 @@ let private locals (n: SyntaxNode) =
     |> Seq.filter (fun s -> s <> "" && s |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_'))
     |> Set.ofSeq
 
+/// Does id, a field's name, name a member of an anonymous object too, as in
+/// New With {Price} and New With {Me.Price}?
+let private namesMember (isLocal: string -> bool) (id: IdentifierNameSyntax) =
+    let read: SyntaxNode =
+        match id.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Name, id) -> m
+        | _ -> id
+    read.Parent :? InferredFieldInitializerSyntax && not (obj.ReferenceEquals (read, id) && isLocal id.Identifier.ValueText)
+
 /// An identifier naming a parameter or a type.
 let private namesOther (id: IdentifierNameSyntax) =
     id.Parent :? NameColonEqualsSyntax || SyntaxFacts.IsInTypeOnlyContext id
+
+let private lower (name: string) = name.ToLowerInvariant ()
+
+let private typeKey (t: TypeBlockSyntax) =
+    let arity = if isNull t.BlockStatement.TypeParameterList then 0 else t.BlockStatement.TypeParameterList.Parameters.Count
+    $"{lower t.BlockStatement.Identifier.ValueText}`{arity}"
+
+let private ownerOf (t: TypeBlockSyntax) =
+    t
+    |> pathOf (function
+        | :? NamespaceBlockSyntax as n -> Some (lower (n.NamespaceStatement.Name.ToString ()))
+        | :? TypeBlockSyntax as t -> Some (typeKey t)
+        | _ -> None)
+
+let private fields (declared: TypeBlockSyntax) =
+    seq {
+        for t in parts typeKey declared do
+            for memberNode in t.Members do
+                match memberNode with
+                | :? FieldDeclarationSyntax as f ->
+                    for d in f.Declarators do
+                        for v in d.Names do yield lower v.Identifier.ValueText
+                | :? PropertyStatementSyntax as p -> yield lower p.Identifier.ValueText
+                | :? PropertyBlockSyntax as p -> yield lower p.PropertyStatement.Identifier.ValueText
+                | _ -> ()
+    }
+    |> Set.ofSeq
+    |> fun names -> { Owner = ownerOf declared; Bare = names; Qualified = names; Selves = set [ "me"; "myclass" ] }
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -333,8 +370,6 @@ let private bodyCode (n: SyntaxNode) =
     | _ -> Seq.empty
 
 // --- terms ----------------------------------------------------------------
-
-let private lower (name: string) = name.ToLowerInvariant ()
 
 /// A method of the file as a call reads it: how many arguments it takes, and
 /// its ByRef parameters' positions and names, lowered.
@@ -840,7 +875,7 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
-let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -852,10 +887,14 @@ let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedU
             ps @ (m.Statements |> Seq.collect tokensOf |> List.ofSeq)
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
+    let ls = Set.map lower (locals n)
+    let isLocal name = ls.Contains (lower name)
+    let scope: FieldScope = fieldsOf n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
+      FieldOwner = scope.Owner
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
@@ -871,7 +910,7 @@ let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedU
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize (locals n) code
-      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (bodyCode n |> Seq.map lowerNames)
+      BodyTokens = bodyTokens structure ls (labels (fun id -> namesOther id || namesMember isLocal id) n) scope (bodyCode n |> Seq.map lowerNames)
       Term = Some (termOf calls (locals n) n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
@@ -1106,7 +1145,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) marks { Declared = byRefs nodes; Resolved = resolved })
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

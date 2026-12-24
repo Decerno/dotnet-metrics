@@ -155,17 +155,32 @@ type Term =
       /// x = x + e: a parameter at a node goes at its copy too.
       Echoes: Echo array }
 
+/// What a body token names. A self qualifier is the this, Me or self before
+/// a field, followed by the dot.
+type BodyRole =
+    | Other = 0uy
+    | Local = 1uy
+    | Field = 2uy
+    | SelfQualifier = 3uy
+    /// A self qualifier that its declaration names, as F#'s, and so a local too.
+    | SelfLocal = 4uy
+
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
 /// separator, as its language reads them, saying nothing copied alone.
 [<Struct>]
-type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool }
+type BodyToken =
+    { Line: int; Text: string; Role: BodyRole; Structure: bool }
+    member t.Local = t.Role = BodyRole.Local || t.Role = BodyRole.SelfLocal
+    member t.Qualifies = t.Role = BodyRole.SelfQualifier || t.Role = BodyRole.SelfLocal
 
 /// One definition as a language adapter reads it.
 type ParsedUnit =
     { Name: string
       Kind: string
       Container: string
+      /// The type whose fields its body reads, as FieldScope names it.
+      FieldOwner: string
       Line: int
       Column: int
       EndLine: int
@@ -233,6 +248,7 @@ type FunctionMetrics =
       SimpleName: string
       Kind: string
       Container: string
+      FieldOwner: string
       Line: int
       Column: int
       EndLine: int
@@ -361,7 +377,15 @@ type PatternSyntax =
     /// Statements on one line are parted by ;.
     | FSharp
 
-type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
+/// How the bodies of a repeated-body group match, locals renamed in each.
+type BodyMatch =
+    | Exact
+    /// The same fields, some reached through this, Me or a self identifier.
+    | QualifiersDiffer
+    /// Fields of the containing type renamed too.
+    | FieldsRenamed
+
+type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
@@ -495,7 +519,10 @@ type Summary =
       SharedRuns: int option
       Clones: int
       CloneFamilies: int
+      /// Repeated-body groups by how their bodies match.
       RepeatedBodies: int
+      QualifiersDifferBodies: int
+      FieldRenamedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int

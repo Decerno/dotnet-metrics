@@ -32,3 +32,27 @@ let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =
             Some (p.Line + 1, p.Character + 1)
         | _ -> None)
     |> Set.ofSeq
+
+/// Read each containing type once per file. A nested type has its own fields.
+let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Syntax.FieldScope) =
+    let cache = System.Collections.Generic.Dictionary<SyntaxNode, Syntax.FieldScope> ()
+    fun (node: SyntaxNode) ->
+        node.Ancestors ()
+        |> Seq.tryPick (function
+            | :? 't as t ->
+                match cache.TryGetValue t with
+                | true, fields -> Some fields
+                | _ ->
+                    let fields = collect t
+                    cache[t] <- fields
+                    Some fields
+            | _ -> None)
+        |> Option.defaultValue Syntax.FieldScope.empty
+
+/// The names name gives n and the nodes around it, outermost first.
+let pathOf (name: SyntaxNode -> string option) (n: SyntaxNode) =
+    n.AncestorsAndSelf () |> Seq.choose name |> Seq.rev |> String.concat "."
+
+/// The declarations of t's type under t's parent: the parts of a partial type.
+let parts<'t when 't :> SyntaxNode> (key: 't -> string) (t: 't) =
+    t.Parent.ChildNodes () |> Seq.choose (function :? 't as part when key part = key t -> Some part | _ -> None)

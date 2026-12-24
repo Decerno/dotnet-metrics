@@ -1,7 +1,6 @@
-/// Definitions whose whole bodies are the same once locals are numbered by
-/// first appearance and strings blanked, however common the body: a copy
-/// too short for a clone window, or one the clone filters leave out. Bodies
-/// that only read, write or return one name aren't reported.
+/// Whole-body copies, however short or common, bar those that only read,
+/// write or return one name. Field renaming is an additional comparison and
+/// never supplies seeds for statement runs.
 module DotnetMetrics.RepeatedBodies
 
 open System.Collections.Generic
@@ -11,22 +10,27 @@ let minTokens = 0
 
 type Body =
     { Place: Place
+      /// The type whose fields it reads, apart from any other in its file.
+      Container: string
       Language: string
       /// This, Me and the like: what its language names the object it reaches into by.
       SelfQualifiers: Set<string>
       Tokens: BodyToken array }
 
-/// One string per body; no token holds a NUL.
-let private normalized (tokens: BodyToken array) =
-    let ids = Dictionary<string, int> ()
-    let local name =
-        match ids.TryGetValue name with
-        | true, i -> i
-        | _ ->
-            ids[name] <- ids.Count
-            ids.Count - 1
-    tokens
-    |> Array.map (fun t -> if t.Local then $"${local t.Text}" else t.Text)
+let private number (ids: Dictionary<string, int>) name =
+    match ids.TryGetValue name with
+    | true, i -> i
+    | _ ->
+        let i = ids.Count
+        ids[name] <- i
+        i
+
+/// Keep the original key, including qualifiers, for exact copies and run
+/// seeds. No token contains a NUL.
+let private exactKey (body: Body) =
+    let locals = Dictionary<string, int> ()
+    body.Tokens
+    |> Array.map (fun t -> if t.Local then "$" + string (number locals t.Text) else t.Text)
     |> String.concat "\u0000"
 
 let private plumbing = set [ ";"; "="; "<-" ]
@@ -46,12 +50,24 @@ let private unqualified (selfQualifiers: Set<string>) (tokens: BodyToken array) 
             i <- i + 1
     kept.ToArray ()
 
+/// The tokens a self qualifier before a field leaves: the qualifier and its
+/// dot dropped.
+let private withoutSelves (tokens: BodyToken array) =
+    let kept = ResizeArray<BodyToken> (tokens.Length)
+    let mutable i = 0
+    while i < tokens.Length do
+        if tokens[i].Qualifies then i <- i + 2
+        else
+            kept.Add tokens[i]
+            i <- i + 1
+    kept.ToArray ()
+
 /// A getter, setter or reset: one name other than a local read or returned,
 /// or one assignment of a name, local or literal to a name, with no call,
 /// member access or operator.
 let private trivial (body: Body) =
     let language = body.Language
-    let ts = unqualified body.SelfQualifiers body.Tokens
+    let ts = withoutSelves body.Tokens |> unqualified body.SelfQualifiers
     // F# applies a name to what follows it; C# and VB call, index or reach
     // into it only with a bracket or a dot, and a property's accessors follow
     // each other with nothing between
@@ -70,20 +86,115 @@ let private trivial (body: Body) =
     && names.Length <= 1 + assignments
     && Seq.forall plain (seq { 0 .. ts.Length - 1 })
 
-/// Groups of two or more definitions of one language sharing a body of at
-/// least minTokens, the most tokens repeated first: those to report, then
-/// all of them, the trivial too, which still seed the statement run search.
-let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
-    let all =
-        bodies
-        |> Seq.filter (fun u -> u.Tokens.Length >= max 1 minTokens)
-        |> Seq.groupBy (fun u -> u.Language, normalized u.Tokens)
-        |> Seq.choose (fun ((language, _), group) ->
-            let places = group |> Seq.map _.Place |> Seq.distinct |> Seq.sortBy Clones.byPlace |> List.ofSeq
-            if places.Length < 2 then None
+/// The key of tokens whose role prefixes names numbers each name of that
+/// role by first use, and the names each role numbers, in that order.
+let private numbered (prefixes: string array) (ts: BodyToken array) =
+    let ids = prefixes |> Array.map (fun _ -> Dictionary<string, int> ())
+    let names = prefixes |> Array.map (fun _ -> ResizeArray<string> ())
+    let key =
+        ts
+        |> Array.map (fun t ->
+            let role = int t.Role
+            match prefixes[role] with
+            | null -> t.Text
+            | prefix ->
+                match ids[role].TryGetValue t.Text with
+                | true, i -> prefix + string i
+                | _ ->
+                    let i = ids[role].Count
+                    ids[role][t.Text] <- i
+                    names[role].Add t.Text
+                    prefix + string i)
+        |> String.concat "\u0000"
+    key, names
+
+/// Prefixes by role: Other, Local, Field, SelfQualifier, SelfLocal.
+let private fieldPrefixes = [| null; "$"; "#"; null; "$" |]
+
+/// Fields and locals numbered apart, with the field names in slot order.
+let private fieldKey (body: Body) =
+    let ts = withoutSelves body.Tokens
+    let key, names = numbered fieldPrefixes ts
+    key, ts.Length, List.ofSeq names[int BodyRole.Field]
+
+let private rank (g: RepeatedBody) = -(int64 (g.Definitions.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Definitions.Head
+
+let private group language count kind sites =
+    let places = sites |> Seq.distinct |> Seq.sortBy Clones.byPlace |> List.ofSeq
+    if places.Length < 2 then None
+    else Some { Language = language; TokenCount = count; Match = kind; Definitions = places }
+
+/// Each exact group, and whether its body is trivial.
+let private exactGroups (bodies: Body seq) =
+    bodies
+    |> Seq.groupBy (fun b -> b.Language, exactKey b)
+    |> Seq.choose (fun ((language, _), copies) ->
+        let first = Seq.head copies
+        group language first.Tokens.Length Exact (copies |> Seq.map _.Place) |> Option.map (fun g -> g, trivial first))
+    |> Seq.toArray
+
+type private Site = { Body: Body; Names: string list; Exact: string }
+
+/// Sites that can be one group, and which slot each type's bodies use a field in.
+type private Cluster = { Sites: ResizeArray<Site>; Slots: Dictionary<struct (string * string * string), int> }
+
+/// Within one type, a body using a field another uses in a different slot
+/// swaps or shifts fields: that is different code, not a renaming, and
+/// starts a cluster of its own.
+let private clusters (sites: Site seq) =
+    let found = ResizeArray<Cluster> ()
+    for s in sites |> Seq.sortBy (fun s -> Clones.byPlace s.Body.Place) do
+        let slots = s.Names |> List.mapi (fun slot name -> struct (s.Body.Place.Path, s.Body.Container, name), slot)
+        let accepts cluster =
+            slots |> List.forall (fun (field, slot) ->
+                match cluster.Slots.TryGetValue field with
+                | true, known -> known = slot
+                | _ -> true)
+        let cluster =
+            match found |> Seq.tryFind accepts with
+            | Some cluster -> cluster
+            | None ->
+                let cluster = { Sites = ResizeArray (); Slots = Dictionary () }
+                found.Add cluster
+                cluster
+        cluster.Sites.Add s
+        for field, slot in slots do cluster.Slots[field] <- slot
+    found |> Seq.map (fun c -> List.ofSeq c.Sites) |> List.ofSeq
+
+let private fieldGroups minimum (bodies: Body seq) =
+    bodies
+    |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field) && not (trivial b))
+    |> Seq.choose (fun b ->
+        let key, count, names = fieldKey b
+        if count < minimum then None else Some ((b.Language, key, count), { Body = b; Names = names; Exact = exactKey b }))
+    |> Seq.groupBy fst
+    |> Seq.collect (fun ((language, _, count), copies) ->
+        let sites = copies |> Seq.map snd |> List.ofSeq
+        let alike (sites: Site list) = sites |> List.forall (fun s -> s.Exact = sites.Head.Exact)
+        (if alike sites then [] else clusters sites)
+        |> List.choose (fun sites ->
+            let first = sites.Head
+            if alike sites then None
             else
-                let first = Seq.head group
-                Some ({ Language = language; TokenCount = first.Tokens.Length; Definitions = places }, trivial first))
-        |> Seq.sortBy (fun (g, _) -> -(int64 (g.Definitions.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Definitions.Head)
-        |> List.ofSeq
-    (all |> List.filter (snd >> not) |> List.map fst), List.map fst all
+                let kind = if sites |> List.forall (fun s -> s.Names = first.Names) then QualifiersDiffer else FieldsRenamed
+                group language count kind (sites |> List.map _.Body.Place)))
+    |> Seq.toArray
+
+/// Groups of two or more definitions of one language sharing a body of at
+/// least minTokens, all kinds ranked by the tokens repeated beyond the first
+/// copy: those to report, then every exact group, the trivial too, which
+/// still seed the statement run search. An exact group within a
+/// QualifiersDiffer group is reported as part of it.
+let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
+    let minimum = max 1 minTokens
+    let bodies = bodies |> Seq.filter (fun b -> b.Tokens.Length >= minimum) |> Seq.toArray
+    let exact = exactGroups bodies
+    let byField = fieldGroups minimum bodies
+    let qualified = byField |> Array.filter (fun g -> g.Match = QualifiersDiffer) |> Array.map (fun g -> HashSet<Place> g.Definitions)
+    let within (g: RepeatedBody) = qualified |> Array.exists (fun q -> g.Definitions |> List.forall q.Contains)
+    let reported =
+        exact
+        |> Seq.filter (fun (g, isTrivial) -> not isTrivial && not (within g))
+        |> Seq.map fst
+    let groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
+    groups, (exact |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq)

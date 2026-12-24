@@ -88,6 +88,22 @@ let private declaredName (n: SyntaxNode) =
 let private locals (n: SyntaxNode) =
     n.DescendantNodesAndSelf () |> Seq.choose declaredName |> Seq.filter ((<>) "") |> Set.ofSeq
 
+/// A name without the @ that code may write before any: only a keyword needs it.
+let private unescaped (name: string) =
+    let bare = name.TrimStart '@'
+    if SyntaxFacts.GetKeywordKind bare = SyntaxKind.None then bare else name
+
+/// Does id, a field's name, name a member of an anonymous object too, as in
+/// new { Price } and new { this.Price }?
+let private namesMember (locals: Set<string>) (id: IdentifierNameSyntax) =
+    let read: SyntaxNode =
+        match id.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Name, id) -> m
+        | _ -> id
+    match read.Parent with
+    | :? AnonymousObjectMemberDeclaratorSyntax as d -> isNull d.NameEquals && not (obj.ReferenceEquals (read, id) && locals.Contains id.Identifier.Text)
+    | _ -> false
+
 /// An identifier naming a parameter, a member of a new object or a type.
 let private namesOther (id: IdentifierNameSyntax) =
     match id.Parent with
@@ -95,6 +111,31 @@ let private namesOther (id: IdentifierNameSyntax) =
     | :? NameEqualsSyntax -> true
     | :? AssignmentExpressionSyntax as a -> obj.ReferenceEquals (a.Left, id) && a.Parent :? InitializerExpressionSyntax
     | _ -> SyntaxFacts.IsInTypeOnlyContext id
+
+let private typeKey (t: TypeDeclarationSyntax) = $"{t.Identifier.Text}`{t.Arity}"
+
+let private ownerOf (t: TypeDeclarationSyntax) =
+    t
+    |> pathOf (function
+        | :? BaseNamespaceDeclarationSyntax as n -> Some (n.Name.ToString ())
+        | :? TypeDeclarationSyntax as t -> Some (typeKey t)
+        | _ -> None)
+
+let private fields (declared: TypeDeclarationSyntax) =
+    seq {
+        for t in parts typeKey declared do
+            if not (isNull t.ParameterList) then
+                for p in t.ParameterList.Parameters do yield p.Identifier.Text
+            for memberNode in t.Members do
+                match memberNode with
+                | :? FieldDeclarationSyntax as f ->
+                    for v in f.Declaration.Variables do yield v.Identifier.Text
+                | :? PropertyDeclarationSyntax as p -> yield p.Identifier.Text
+                | _ -> ()
+    }
+    |> Seq.map unescaped
+    |> Set.ofSeq
+    |> fun names -> { Owner = ownerOf declared; Bare = names; Qualified = names; Selves = set [ "this" ] }
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -371,12 +412,13 @@ let private bodySpans (n: SyntaxNode) : Text.TextSpan list =
         | :? BlockSyntax as block -> Text.TextSpan.FromBounds (block.OpenBraceToken.Span.End, block.CloseBraceToken.SpanStart)
         | expression -> expression.Span)
 
+/// The body's tokens, a name spelled one way whether escaped or not.
 let private bodyCode (helperSpans: Text.TextSpan list) (n: SyntaxNode) =
     let body = bodySpans n
     n.DescendantTokens ()
     |> Seq.filter (fun t -> not t.IsMissing && body |> List.exists (fun s -> s.Contains t.Span))
     |> Seq.filter (fun t -> helperSpans |> List.forall (fun s -> not (s.Contains t.Span)))
-    |> Seq.map token
+    |> Seq.map (token >> fun t -> if t.Kind = Identifier then { t with Text = unescaped t.Text } else t)
 
 // --- terms ----------------------------------------------------------------
 
@@ -691,7 +733,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     Canonical.apply rewrites b.Term
 
 
-let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -709,10 +751,12 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
         |> List.filter (isNull >> not)
         |> List.collect (tokensOf helperSpans)
     let ls = locals n
+    let scope: FieldScope = fieldsOf n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
+      FieldOwner = scope.Owner
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
@@ -728,7 +772,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure (Set.map unescaped ls) (labels (fun id -> namesOther id || namesMember ls id) n) scope (bodyCode helperSpans n)
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
@@ -953,7 +997,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) marks)
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

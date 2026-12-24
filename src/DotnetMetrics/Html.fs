@@ -201,9 +201,9 @@ let private repeatedSection (r: AnalysisResult) top =
         [ para (Report.repeatedIntro r.Thresholds r.IncludeTests)
           (if r.RepeatedBodies.IsEmpty then em "none"
            else
-               Many [ table sortable [ "Language"; "Tokens"; "Copies"; "Definitions" ]
+               Many [ table sortable [ "Match"; "Language"; "Tokens"; "Copies"; "Definitions" ]
                           [ for g in List.truncate top r.RepeatedBodies ->
-                                [ textCell (Report.languageName g.Language); intCell g.TokenCount; intCell g.Definitions.Length; textCell (sites g.Definitions) ] ]
+                                [ textCell (Report.bodyMatch g); textCell (Report.languageName g.Language); intCell g.TokenCount; intCell g.Definitions.Length; textCell (sites g.Definitions) ] ]
                       moreLine top r.RepeatedBodies.Length ]) ]
 
 let private clonesSection (r: AnalysisResult) top =
