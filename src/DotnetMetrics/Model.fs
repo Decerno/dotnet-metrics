@@ -178,6 +178,40 @@ type BodyToken =
     member t.Local = t.Role = BodyRole.Local || t.Role = BodyRole.SelfLocal
     member t.Qualifies = t.Role = BodyRole.SelfQualifier || t.Role = BodyRole.SelfLocal
 
+/// Whose members a copy reads or writes.
+type Receiver =
+    /// The current instance, by this, Me, a self identifier or a bare member name.
+    | Self
+    | Named of string
+    /// The object an initializer, a record expression or named constructor
+    /// arguments build, by its type as written and where it starts.
+    | Created of typeName: string * line: int * column: int
+
+/// One member copied from a receiver to the same-named member of another.
+type MemberCopy = { Source: Receiver; Target: Receiver; Member: string }
+
+/// What a statement does to copy runs as it runs, in order.
+type CopyStep =
+    | Copies of MemberCopy
+    /// It may change members of these, or put other objects in their place.
+    | Changes of Receiver list
+
+module CopyStep =
+    let copies steps = steps |> List.choose (function Copies c -> Some c | Changes _ -> None)
+
+/// A statement of a block as property copy runs read it: the members it
+/// copies, and what it may change between them.
+type CopyStatement = { Line: int; EndLine: int; Steps: CopyStep list }
+
+/// Copies of distinct members from one receiver to another in one block, by
+/// statements in a row.
+type PropertyRun =
+    { Source: Receiver
+      Target: Receiver
+      Members: string list
+      FromLine: int
+      ToLine: int }
+
 /// One definition as a language adapter reads it.
 type ParsedUnit =
     { Name: string
@@ -206,6 +240,8 @@ type ParsedUnit =
       Tokens: string list
       /// The body's tokens, signature aside.
       BodyTokens: BodyToken array
+      /// The blocks that copy at least two members, each statement in order.
+      CopyBlocks: CopyStatement array list
       /// How the code first spells the names body tokens spell otherwise:
       /// VB's, which body tokens spell in lower case.
       Spellings: Map<string, string>
@@ -279,6 +315,7 @@ type FunctionMetrics =
       Reach: int option
       Tokens: string list
       BodyTokens: BodyToken array
+      CopyBlocks: CopyStatement array list
       Spellings: Map<string, string>
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
@@ -550,6 +587,7 @@ type Summary =
       QualifiersDifferBodies: int
       FieldRenamedBodies: int
       ParameterizedBodies: int
+      PropertyRuns: int
       Tests: int
       TestFiles: int
       SimilarTests: int
@@ -613,6 +651,8 @@ type AnalysisResult =
       RepeatedBodies: RepeatedBody list
       /// The most tokens repeated first.
       ParameterizedBodies: ParameterizedBody list
+      /// The most members first.
+      PropertyRuns: (Place * PropertyRun) list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
       Tests: TestInventory

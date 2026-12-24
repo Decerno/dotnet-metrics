@@ -962,6 +962,165 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
+let private sameReceiver a b =
+    match a, b with
+    | Named x, Named y -> sameName "vb" x y
+    | _ -> a = b
+
+let rec private bare (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> bare p.Expression
+    | _ -> e
+
+let private isSelf e =
+    match bare e with
+    | null -> false
+    | e -> e :? MeExpressionSyntax || e :? MyBaseExpressionSyntax || e :? MyClassExpressionSyntax
+
+/// The receiver e names. A field reached through Me is the receiver its bare
+/// name is, unless a local hides that. locals are in lower case.
+let private receiver (locals: Set<string>) (e: ExpressionSyntax) =
+    match bare e with
+    | null -> None
+    | e when isSelf e -> Some Self
+    | :? IdentifierNameSyntax as i -> Some (Named i.Identifier.ValueText)
+    | :? MemberAccessExpressionSyntax as m when isSelf m.Expression && not (locals.Contains (lower m.Name.Identifier.ValueText)) -> Some (Named m.Name.Identifier.ValueText)
+    | _ -> None
+
+/// What a With block's .Member reaches.
+let private withTarget locals (n: SyntaxNode) =
+    n.Ancestors ()
+    |> Seq.tryPick (function :? WithBlockSyntax as w -> Some w.WithStatement.Expression | _ -> None)
+    |> Option.bind (receiver locals)
+
+/// The member an assignment side names: one of a receiver or of a With
+/// block's object, or a name that is no local, which VB reaches through Me.
+let private memberOf (locals: Set<string>) (e: ExpressionSyntax) =
+    match bare e with
+    | :? IdentifierNameSyntax as i when not (locals.Contains (lower i.Identifier.ValueText)) -> Some (Self, i.Identifier.ValueText)
+    | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
+        (if isNull m.Expression then withTarget locals m else receiver locals m.Expression)
+        |> Option.map (fun r -> r, m.Name.Identifier.ValueText)
+    | _ -> None
+
+/// The member a copy reads: as memberOf, through ?. too, with or without a
+/// literal default in If(a, b).
+let rec private sourceOf locals (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match bare e with
+    | :? BinaryConditionalExpressionSyntax as b when (b.SecondExpression :? LiteralExpressionSyntax) -> sourceOf locals b.FirstExpression
+    | :? ConditionalAccessExpressionSyntax as c ->
+        match c.WhenNotNull with
+        | :? MemberAccessExpressionSyntax as m when isNull m.Expression -> receiver locals c.Expression |> Option.map (fun r -> r, m.Name.Identifier.ValueText)
+        | _ -> None
+    | e -> memberOf locals e
+
+let private copy target name source =
+    match source with
+    | Some (from, other) when sameName "vb" name other && not (sameReceiver from target) -> [ { Source = from; Target = target; Member = name } ]
+    | _ -> []
+
+/// The receiver a change to e, or to what it holds, is a change to. A member
+/// with nothing before its dot belongs to the nearest ?. it follows, or With.
+let rec private receiverOf (locals: Set<string>) (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match receiver locals e with
+    | Some r -> [ r ]
+    | None ->
+        match bare e with
+        | :? MemberAccessExpressionSyntax as m when isNull m.Expression ->
+            m.Ancestors ()
+            |> Seq.tryPick (function
+                | :? ConditionalAccessExpressionSyntax as c when not (isNull c.Expression) && c.WhenNotNull.Span.Contains m.Span -> Some (receiverOf locals c.Expression)
+                | :? WithBlockSyntax -> Some (withTarget locals m |> Option.toList)
+                | _ -> None)
+            |> Option.defaultValue []
+        | :? MemberAccessExpressionSyntax as m -> receiverOf locals m.Expression
+        | :? InvocationExpressionSyntax as i when not (isNull i.Expression) -> receiverOf locals i.Expression
+        | :? ConditionalAccessExpressionSyntax as c when not (isNull c.Expression) -> receiverOf locals c.Expression
+        | :? CastExpressionSyntax as c -> receiverOf locals c.Expression
+        | _ -> []
+
+/// The objects whose members a change through e reaches.
+let private objectOf locals (e: ExpressionSyntax) =
+    match e with
+    | :? MemberAccessExpressionSyntax as m when not (isNull m.Expression) -> receiverOf locals m.Expression
+    | _ -> receiverOf locals e
+
+/// What assigning to e may change: a bare member name is a member of Me and
+/// may be a receiver too.
+let private assignedBy (locals: Set<string>) (e: ExpressionSyntax) =
+    match e with
+    | :? IdentifierNameSyntax as i when not (locals.Contains (lower i.Identifier.ValueText)) -> [ Self; Named i.Identifier.ValueText ]
+    | :? MemberAccessExpressionSyntax as m when isSelf m.Expression -> Self :: receiverOf locals m
+    | _ -> objectOf locals e
+
+/// The receivers evaluating e may change: by a ByRef argument, a call on them,
+/// or a call they are handed to, lambdas aside. Indexing one of values, which
+/// VB writes as a call, changes nothing.
+let private changedBy locals (values: HashSet<string>) calls (e: ExpressionSyntax) =
+    [ for d in e.DescendantNodesAndSelf (fun d -> not (d :? LambdaExpressionSyntax)) do
+          match d with
+          | :? InvocationExpressionSyntax as call ->
+              match bare call.Expression with
+              | :? MemberAccessExpressionSyntax as m when not (values.Contains m.Name.Identifier.ValueText) -> yield! objectOf locals m
+              | :? SimpleNameSyntax as n when not (locals.Contains (lower n.Identifier.ValueText) || values.Contains n.Identifier.ValueText) -> Self
+              | _ -> ()
+          | :? SimpleArgumentSyntax as a ->
+              if writtenTo calls a then yield! assignedBy locals a.Expression
+              if a.Parent :? ArgumentListSyntax then yield! Option.toList (receiver locals a.Expression)
+          | _ -> () ]
+    |> List.distinct
+
+let private ownsCopies (d: SyntaxNode) = d :? ExecutableStatementSyntax || d :? LambdaExpressionSyntax
+
+/// The copies a statement makes, in order: an assignment's, and those of the
+/// object initializers in it, with what each other value there may change. A
+/// nested statement or lambda has its own.
+let private stepsOf locals values calls (s: SyntaxNode) =
+    let assigned =
+        match s with
+        | :? AssignmentStatementSyntax as a when a.IsKind SyntaxKind.SimpleAssignmentStatement ->
+            match memberOf locals a.Left with
+            | Some (target, name) ->
+                // Next = Next.Next puts another object in Next's place
+                (copy target name (sourceOf locals a.Right) |> List.map Copies) @ [ Changes (assignedBy locals a.Left |> List.filter (sameReceiver target >> not)) ]
+            | None -> []
+        | _ -> []
+    let initialized =
+        [ for d in s.DescendantNodes (fun d -> d = s || not (ownsCopies d)) do
+              match d with
+              | :? ObjectCreationExpressionSyntax as c ->
+                  match c.Initializer with
+                  | :? ObjectMemberInitializerSyntax as init ->
+                      let target = Created (c.Type.ToString (), startLine c, startColumn c)
+                      for f in init.Initializers do
+                          match f with
+                          | :? NamedFieldInitializerSyntax as named ->
+                              match copy target named.Name.Identifier.ValueText (sourceOf locals named.Expression) with
+                              | [] -> yield Changes (changedBy locals values calls named.Expression)
+                              | copies -> yield! List.map Copies copies
+                          | _ -> ()
+                  | _ -> ()
+              | _ -> () ]
+    assigned @ initialized
+
+/// The blocks under n that copy at least two members: the statements of
+/// each block node in order.
+let private copyBlocks locals values calls (n: SyntaxNode) =
+    n.DescendantNodes ()
+    |> Seq.filter (fun d -> d :? AssignmentStatementSyntax || (d :? ObjectCreationExpressionSyntax && not (isNull (d :?> ObjectCreationExpressionSyntax).Initializer)))
+    |> Seq.choose (fun d -> d.AncestorsAndSelf () |> Seq.tryFind (fun a -> a :? ExecutableStatementSyntax))
+    |> Seq.map _.Parent
+    |> Seq.distinct
+    |> Seq.map (fun block ->
+        [| for s in block.ChildNodes () do
+               if s :? ExecutableStatementSyntax then
+                   { Line = startLine s; EndLine = endLine s; Steps = stepsOf locals values calls s } |])
+    |> Seq.filter (fun statements -> statements |> Array.sumBy (fun s -> (CopyStep.copies s.Steps).Length) >= 2)
+    |> List.ofSeq
+
 let private unitOf fieldsOf statics (values: HashSet<string>) (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
@@ -1001,6 +1160,7 @@ let private unitOf fieldsOf statics (values: HashSet<string>) (marks: Set<string
       Tokens = normalize ls code
       BodyTokens = bodyTokens
       Spellings = spellingsOf bodyTokens (bodyCode n)
+      CopyBlocks = copyBlocks lowered values calls n
       Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)

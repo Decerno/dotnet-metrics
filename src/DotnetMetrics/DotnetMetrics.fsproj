@@ -45,6 +45,7 @@
     <Compile Include="Clones.fs" />
     <Compile Include="Syntax.fs" />
     <Compile Include="RepeatedBodies.fs" />
+    <Compile Include="PropertyRuns.fs" />
     <Compile Include="TestSimilarity.fs" />
     <Compile Include="Paths.fs" />
     <Compile Include="TestProjects.fs" />
