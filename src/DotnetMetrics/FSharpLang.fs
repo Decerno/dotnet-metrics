@@ -640,6 +640,94 @@ let private labelsIn (resolved: Resolved) (tree: ParsedInput) =
     let named = arguments |> List.filter (fun (place, guess) -> resolved |> Resolved.about NamedArgument place (fun () -> guess)) |> List.map fst
     Set.union (Set.ofSeq fields) (Set.ofList named)
 
+/// Names that read as applications but are worked out by the compiler.
+let private compileTime = set [ "nameof"; "typeof"; "typedefof"; "sizeof"; "defaultof" ]
+
+/// The types C# and VB name by keyword, which stay as written there.
+let private primitiveTypes =
+    set [ "bool"; "byte"; "sbyte"; "char"; "decimal"; "double"; "float"; "float32"; "single"; "int"; "int8"; "uint8"; "int16"; "uint16"
+          "int32"; "uint32"; "uint"; "int64"; "uint64"; "nativeint"; "unativeint"; "obj"; "string"; "unit"; "void" ]
+
+/// What the names that say something other than a value say: labelsIn's
+/// label; an application's function is a call; a type is a type name, and
+/// the namespaces and containing types before it labels. An application of a
+/// type the file declares, as Fish(...), constructs it, and xs[0] indexes.
+let private nameUsesIn (resolved: Resolved) (tree: ParsedInput) =
+    let uses = NameUses ()
+    for line, column in labelsIn resolved tree do addUse uses line column NameUse.Label
+    let mark said (i: Ident) = addUse uses i.idRange.StartLine (i.idRange.StartColumn + 1) said
+    let typeName (SynLongIdent (id = ids)) =
+        ids |> List.iteri (fun k i ->
+            mark (if k = ids.Length - 1 && not (primitiveTypes.Contains i.idText) then NameUse.TypeName else NameUse.Label) i)
+    // the traversal skips types: each is read where it stands
+    let rec markType (t: SynType) =
+        LargeStack.guard ()
+        match t with
+        | SynType.LongIdent name -> typeName name
+        | SynType.App (typeName = t; typeArgs = args) ->
+            markType t
+            List.iter markType args
+        | SynType.LongIdentApp (typeName = t; longDotId = name; typeArgs = args) ->
+            markType t
+            typeName name
+            List.iter markType args
+        | SynType.Tuple (path = segments) ->
+            for segment in segments do
+                match segment with
+                | SynTupleTypeSegment.Type t -> markType t
+                | _ -> ()
+        | SynType.Fun (argType = a; returnType = r) ->
+            markType a
+            markType r
+        | SynType.Array (elementType = t)
+        | SynType.Paren (innerType = t)
+        | SynType.HashConstraint (innerType = t)
+        | SynType.WithGlobalConstraints (typeName = t) -> markType t
+        | _ -> ()
+    let declared = Collections.Generic.HashSet<string> ()
+    let applied = ResizeArray<Ident> ()
+    let rec call f =
+        match f with
+        | SynExpr.Ident i -> applied.Add i
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids))
+        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (List.last ids)
+        | SynExpr.TypeApp (expr = inner) -> call inner
+        | _ -> ()
+    for o in everything (fun _ -> true) tree do
+        match o with
+        | :? SynTypeDefn as t ->
+            let (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids))) = t
+            if not ids.IsEmpty then declared.Add (List.last ids).idText |> ignore
+        | :? SynBindingReturnInfo as r ->
+            let (SynBindingReturnInfo (typeName = t)) = r
+            markType t
+        | :? SynSimplePat as p ->
+            match p with
+            | SynSimplePat.Typed (targetType = t) -> markType t
+            | _ -> ()
+        | :? SynPat as p ->
+            match p with
+            | SynPat.Typed (targetType = t)
+            | SynPat.IsInst (pat = t) -> markType t
+            | _ -> ()
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.Typed (targetType = t)
+            | SynExpr.Upcast (targetType = t)
+            | SynExpr.Downcast (targetType = t)
+            | SynExpr.TypeTest (targetType = t)
+            | SynExpr.ObjExpr (objType = t)
+            | SynExpr.New (targetType = t) -> markType t
+            | SynExpr.TypeApp (typeArgs = args) -> List.iter markType args
+            | SynExpr.App (flag = ExprAtomicFlag.Atomic; isInfix = false; argExpr = SynExpr.ArrayOrListComputed _) -> ()
+            | SynExpr.App (isInfix = false; funcExpr = f) -> call f
+            | _ -> ()
+        | _ -> ()
+    for i in applied do
+        if declared.Contains i.idText then mark NameUse.TypeName i
+        elif not (compileTime.Contains i.idText) then mark NameUse.Call i
+    uses
+
 // --- tokens ---------------------------------------------------------------
 
 let private closingTokens = set [ ")"; "]"; "}"; "|]"; "|}"; ">]"; ","; ";" ]
@@ -800,8 +888,8 @@ type private Context =
       /// The modules and types around a declaration as runners name them,
       /// outermost first, generic types with their arity.
       Types: string list
-      /// Where record labels and named arguments start.
-      Labels: Set<int * int>
+      /// What the file's names that are not values say.
+      NameUses: NameUses
       Fields: FieldScope
       /// The attributes on those modules and types.
       TypeAttributes: AttributeUse list
@@ -1376,7 +1464,8 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
-          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range) |> List.map unescaped)
+          BodyTokens = bodyTokens structure (locals + selves) ctx.NameUses { ctx.Fields with Selves = selves } (ts |> List.filter (inRange body.Range) |> List.map unescaped)
+          Spellings = Map.empty
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1534,7 +1623,8 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals ctx.Labels ctx.Fields (body |> List.map unescaped)
+          BodyTokens = bodyTokens structure locals ctx.NameUses ctx.Fields (body |> List.map unescaped)
+          Spellings = Map.empty
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1642,6 +1732,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Lloc = g.Lloc + s.Lloc - 1
                           Tokens = g.Tokens @ s.Tokens
                           BodyTokens = Array.append g.BodyTokens s.BodyTokens
+                          Spellings = Map.fold (fun m k v -> Map.add k v m) s.Spellings g.Spellings
                           Term = Terms.merge <!> g.Term <*> s.Term <|> g.Term <|> s.Term
                           References = g.References @ s.References } ]
                 | units -> units
@@ -1913,7 +2004,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; NameUses = nameUsesIn resolved tree; Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty

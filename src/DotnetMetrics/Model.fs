@@ -156,14 +156,18 @@ type Term =
       Echoes: Echo array }
 
 /// What a body token names. A self qualifier is the this, Me or self before
-/// a field, followed by the dot.
+/// a field, followed by the dot. Only the parameterized comparison reads Call
+/// and TypeName: to every other, they are names like Other.
 type BodyRole =
     | Other = 0uy
     | Local = 1uy
     | Field = 2uy
     | SelfQualifier = 3uy
+    /// The method a call invokes.
+    | Call = 4uy
+    | TypeName = 5uy
     /// A self qualifier that its declaration names, as F#'s, and so a local too.
-    | SelfLocal = 4uy
+    | SelfLocal = 6uy
 
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
@@ -202,6 +206,9 @@ type ParsedUnit =
       Tokens: string list
       /// The body's tokens, signature aside.
       BodyTokens: BodyToken array
+      /// How the code first spells the names body tokens spell otherwise:
+      /// VB's, which body tokens spell in lower case.
+      Spellings: Map<string, string>
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
       References: string list
@@ -272,6 +279,7 @@ type FunctionMetrics =
       Reach: int option
       Tokens: string list
       BodyTokens: BodyToken array
+      Spellings: Map<string, string>
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option
       References: string list
@@ -386,6 +394,24 @@ type BodyMatch =
     | FieldsRenamed
 
 type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
+
+/// One body of a parameterized group: the names in its call, type and field
+/// slots, each in first-use order.
+type BodyInstance = { Definition: Place; Calls: string list; Types: string list; Fields: string list }
+
+/// The slots of a parameterized group whose names differ between bodies.
+[<System.Flags>]
+type Varying =
+    | None = 0
+    | Calls = 1
+    | Types = 2
+    | Fields = 4
+
+type ParameterizedBody =
+    { Language: string
+      TokenCount: int
+      Varies: Varying
+      Instances: BodyInstance list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
@@ -523,6 +549,7 @@ type Summary =
       RepeatedBodies: int
       QualifiersDifferBodies: int
       FieldRenamedBodies: int
+      ParameterizedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int
@@ -584,6 +611,8 @@ type AnalysisResult =
       CloneFamilies: CloneFamily list
       /// The most tokens repeated first.
       RepeatedBodies: RepeatedBody list
+      /// The most tokens repeated first.
+      ParameterizedBodies: ParameterizedBody list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
       Tests: TestInventory

@@ -25,6 +25,7 @@ first, and why.
 | Entropy / surprisal | `Entropy` | a file's word entropy, and how unexpected its words are given the rest of the project; test files, with `--include-tests`, given the other test files |
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Repeated bodies | `RepeatedBodies` | whole bodies repeated after renaming locals, with a second comparison that also renames declared fields |
+| Parameterized bodies | `RepeatedBodies` | whole bodies that share a structure while the methods they call or the types they name vary |
 | Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
@@ -179,6 +180,7 @@ the like are tests wherever they are.
 | `abstractions` | `{ "min-size": 8, "max-arity": 4, "min-uses": 2, "max-results": 50 }` |
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `repeated-bodies` | `{ "min-tokens": 0 }` |
+| `parameterized-bodies` | `{ "min-tokens": 20 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
 `duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
@@ -385,6 +387,62 @@ JSON schema version 3 added `repeated_bodies`, each with its `language`,
 `qualifiers_differ` or `fields_renamed`. `summary.repeated_bodies` counts
 exact groups, `summary.qualifiers_differ_bodies` and
 `summary.field_renamed_bodies` the others.
+
+The **Parameterized bodies** section makes the same whole-body comparison
+with two more sequences of slots: the methods calls invoke get `@0`, `@1`,
+… and type names `^0`, `^1`, …, in order of first use. With declared fields
+`north` and `south`, `north.Read<Stone>(x)` and `south.Choose<Leaf>(y)`
+both become `#0.@0<^0>($0)`. Calling one method twice stays distinct from
+calling two. A type name is one wherever a type stands: declarations,
+`new`, casts, `is`, `as`, `typeof`, `default` and type arguments in C#;
+`As`, `New`, `CType`, `DirectCast`, `TryCast`, `TypeOf … Is`, `GetType` and
+`Of` in VB; annotations, `new`, `:?`, `:>`, `:?>`, type arguments and an
+application of a type the file declares, `Fish(...)`, in F#. `var`, the
+types C# and VB name by keyword and their F# spellings (`int`, `string`, …)
+and the namespaces before a type keep their spelling, and so do `nameof`,
+F#'s `typeof<_>` and the like, which the compiler works out: they are not
+calls. Member reads and receivers that are not fields keep their spelling
+too, so `Console.WriteLine(a)` and `Debug.Trace(a)` stay apart. Indexing is
+no call: VB writes `Names(0)` as it writes a call, and reads it as indexing
+when `Names` is a local, or a field or property the file declares and no
+method of the file takes that name; a member of another file reads as a
+call. F#'s `xs[0]` indexes. VB names match whatever their case, and the
+report spells them as the code first does.
+
+A name that is both a type and a member of the current type, such as
+`Color` in a class with a `Color Color` property, reads as the type before a
+member a type of that name in the file declares static (`Shared`, a VB
+module's or an enum's): `Color.FromName(s)` reaches the type, `Color.Darken()`
+the property. Where that type is declared in another file, syntax cannot
+tell, and the name reads as the property's field slot. F# reaches properties
+only through a self identifier, so the question does not arise there.
+A group needs a call or type slot that varies; groups where only fields vary
+stay with repeated bodies. The Varies column lists the names each varying
+call, type and field slot takes, such as `@0 = Blue, Turn / #0 = east, west`. Alike structure can hide different operations: read the calls
+before sharing code. `this.Run(a)` and `Run(a)` read alike, as do `Me.`
+and `MyClass.` calls in VB; an F# member always names its self identifier,
+so a bare call there is a function's. As among repeated bodies, bodies of one
+type that swap its fields stay apart, whatever they call. A repeated-body group whose copies all
+belong to one parameterized group is listed there and not again under
+repeated bodies. The section follows the same test and generated-file
+selection as repeated bodies, and supplies no seeds to the shared statement
+search.
+
+`parameterized-bodies.min-tokens` (default 20) is the fewest body tokens a
+copy has. The method that would replace the copies takes the varying call or
+type as an argument, `Shared(s, x => x.Plant(s))` or `Shared<Acorn>()`,
+about ten tokens, so a shorter body is about as long as the call replacing
+it: at 0, every one-line forwarder in a type, `_bed.Plant(s)`,
+`_bed.Prune(s)`, `_hose.Spray(s)`, made one group. A body that only forwards
+to one call, its arguments names, member reads or literals, as
+`_bed.Plant(s)` or F#'s `Some x`, stays out at any length: only its
+arguments make it long, and the shared method would take them all again.
+
+JSON schema version 6 adds `parameterized_bodies`, counted in
+`summary.parameterized_bodies`. Each group has `language`, `tokens`,
+`varies`, the kinds of slot that vary (`calls`, `types`, `fields`), and
+`instances`, each with its `definition` and the `calls`, `types` and
+`fields` in slot order.
 
 #### Lint rules
 
@@ -659,7 +717,8 @@ benchmarks/run.sh --update aspnetcore               # record this run as the new
 It records wall time and peak memory, and counts: files analyzed and not
 analyzed, functions, source lines, tests and the files that hold them,
 generated and excluded files left out by rule, near-duplicate pairs, clones,
-clone families, repeated-body groups of each kind, abstraction opportunities and shared statement runs. It prints what changed since the recorded results. Time and
+clone families, repeated-body groups of each kind, parameterized-body groups,
+abstraction opportunities and shared statement runs. It prints what changed since the recorded results. Time and
 memory are only reported; counts that differ exit 3, so a change that moves
 them is either a bug or recorded with `--update`.
 

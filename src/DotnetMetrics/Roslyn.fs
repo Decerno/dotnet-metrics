@@ -23,16 +23,6 @@ let spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
 /// A lint finding where n starts.
 let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
 
-/// Where the names under n that says name something other than a value start.
-let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =
-    n.DescendantNodes ()
-    |> Seq.choose (function
-        | :? 't as name when says name ->
-            let p = name.GetLocation().GetLineSpan().StartLinePosition
-            Some (p.Line + 1, p.Character + 1)
-        | _ -> None)
-    |> Set.ofSeq
-
 /// Read each containing type once per file. A nested type has its own fields.
 let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Syntax.FieldScope) =
     let cache = System.Collections.Generic.Dictionary<SyntaxNode, Syntax.FieldScope> ()
@@ -52,6 +42,16 @@ let fieldsByType<'t when 't :> SyntaxNode> (collect: 't -> Syntax.FieldScope) =
 /// The names name gives n and the nodes around it, outermost first.
 let pathOf (name: SyntaxNode -> string option) (n: SyntaxNode) =
     n.AncestorsAndSelf () |> Seq.choose name |> Seq.rev |> String.concat "."
+
+/// What the names under n that say something other than a value say, as
+/// says marks each node's.
+let nameUses (says: (SyntaxToken -> Syntax.NameUse -> unit) -> SyntaxNode -> unit) (n: SyntaxNode) =
+    let uses = Syntax.NameUses ()
+    let mark (t: SyntaxToken) said =
+        let p = t.GetLocation().GetLineSpan().StartLinePosition
+        Syntax.addUse uses (p.Line + 1) (p.Character + 1) said
+    for d in n.DescendantNodes () do says mark d
+    uses
 
 /// The declarations of t's type under t's parent: the parts of a partial type.
 let parts<'t when 't :> SyntaxNode> (key: 't -> string) (t: 't) =

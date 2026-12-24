@@ -385,7 +385,7 @@ End Namespace
         test "the JSON report lists the inventory" {
             use doc = JsonDocument.Parse (Json.render (analyze [ production; csharpTests ]))
             let root = doc.RootElement
-            Check.equal (root.GetProperty("schema_version").GetInt32 ()) 5 "the shape changed"
+            Check.equal (root.GetProperty("schema_version").GetInt32 ()) 6 "the shape changed"
             let cases = root.GetProperty("tests").GetProperty "cases"
             let first = cases[0]
             Check.equal (first.GetProperty("id").GetString ()) "Shop.Tests.OrderTests+Nested`1.Inner" ""

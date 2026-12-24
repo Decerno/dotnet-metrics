@@ -10,6 +10,7 @@
 /// they hold. Local functions are named helpers, measured as units of their own.
 module DotnetMetrics.CSharp
 
+open System.Collections.Generic
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
@@ -136,6 +137,64 @@ let private fields (declared: TypeDeclarationSyntax) =
     |> Seq.map unescaped
     |> Set.ofSeq
     |> fun names -> { Owner = ownerOf declared; Bare = names; Qualified = names; Selves = set [ "this" ] }
+
+/// Names that read as calls but are worked out by the compiler.
+let private compileTime = set [ "nameof" ]
+
+/// Names in a type position that name no type of their own.
+let private contextualTypes = set [ "var"; "dynamic"; "nint"; "nuint"; "unmanaged"; "notnull" ]
+
+/// The static members of each type the file declares, enum members
+/// included, by type name.
+let private staticsOf (nodes: SyntaxNode seq) =
+    let statics = Dictionary<string, HashSet<string>> ()
+    let add (t: BaseTypeDeclarationSyntax) (names: string seq) =
+        let key = t.Identifier.ValueText
+        if not (statics.ContainsKey key) then statics[key] <- HashSet<string> ()
+        statics[key].UnionWith names
+    let isStatic (m: MemberDeclarationSyntax) =
+        m.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.StaticKeyword || t.IsKind SyntaxKind.ConstKeyword)
+    for n in nodes do
+        match n with
+        | :? EnumDeclarationSyntax as e -> add e (e.Members |> Seq.map _.Identifier.ValueText)
+        | :? TypeDeclarationSyntax as t ->
+            add t [ for m in t.Members do
+                        if isStatic m then
+                            match m with
+                            | :? MethodDeclarationSyntax as m -> yield m.Identifier.ValueText
+                            | :? PropertyDeclarationSyntax as p -> yield p.Identifier.ValueText
+                            | :? BaseFieldDeclarationSyntax as f -> for v in f.Declaration.Variables -> v.Identifier.ValueText
+                            | _ -> () ]
+        | _ -> ()
+    statics
+
+/// What a name under n says, other than a value: a label, the method an
+/// invocation names, or a type. A namespace or containing type before a type
+/// is a label, and so is the receiver of a member that a type of the file
+/// declares static under that receiver's name: `Color.FromName(s)` reaches
+/// the type even where a property is named Color too.
+let private says (statics: Dictionary<string, HashSet<string>>) (locals: Set<string>) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+    match n with
+    | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
+        match name.Parent with
+        | :? QualifiedNameSyntax as q when obj.ReferenceEquals (q.Left, name) -> mark name.Identifier NameUse.Label
+        | _ when contextualTypes.Contains name.Identifier.ValueText -> mark name.Identifier NameUse.Label
+        | _ -> mark name.Identifier NameUse.TypeName
+    | :? IdentifierNameSyntax as id when namesOther id || namesMember locals id -> mark id.Identifier NameUse.Label
+    | :? InvocationExpressionSyntax as call ->
+        match call.Expression with
+        | :? SimpleNameSyntax as s when not (compileTime.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? MemberAccessExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
+        | :? MemberBindingExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
+        | _ -> ()
+    | :? MemberAccessExpressionSyntax as m ->
+        match m.Expression with
+        | :? IdentifierNameSyntax as receiver ->
+            match statics.TryGetValue receiver.Identifier.ValueText with
+            | true, members when members.Contains m.Name.Identifier.ValueText -> mark receiver.Identifier NameUse.Label
+            | _ -> ()
+        | _ -> ()
+    | _ -> ()
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -733,7 +792,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -772,7 +831,8 @@ let private unitOf fieldsOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure (Set.map unescaped ls) (labels (fun id -> namesOther id || namesMember ls id) n) scope (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure (Set.map unescaped ls) (nameUses (says statics ls) n) scope (bodyCode helperSpans n)
+      Spellings = Map.empty
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
@@ -997,7 +1057,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType fields) (staticsOf nodes) marks)
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
