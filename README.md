@@ -719,6 +719,15 @@ They run as a console program rather than under `dotnet test`; pass `/m` to run
 them in parallel. Assertions are Fuchu's `Assert.Equal` and `failtestf`,
 wrapped in a small `Check` module in `tests/DotnetMetrics.Tests/Support.fs`.
 
+`CopyRunTests.fs` generates method bodies as data, writes each in C#, VB and
+F# in any of the spellings that mean the same, and checks the property copy
+runs found against the rules. It runs 500 bodies a language from a fixed seed;
+to look for bugs, ask for more, new each time:
+
+```console
+GENERATED_CASES=20000 dotnet run --project tests/DotnetMetrics.Tests
+```
+
 The project uses [FSharpPlus](https://github.com/fsprojects/FSharpPlus) where it
 fits, for example in config validation, which accumulates every error with
 `traverse` and `zapp`.

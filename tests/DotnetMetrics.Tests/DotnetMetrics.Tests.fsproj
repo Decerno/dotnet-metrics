@@ -11,6 +11,7 @@
     <Compile Include="TokenIndexTests.fs" />
     <Compile Include="CloneTests.fs" />
     <Compile Include="CloneBaselineTests.fs" />
+    <Compile Include="CopyRunTests.fs" />
     <Compile Include="AbstractionTests.fs" />
     <Compile Include="CSharpTests.fs" />
     <Compile Include="FSharpTests.fs" />
