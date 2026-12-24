@@ -26,6 +26,7 @@ first, and why.
 | Compressed size / redundancy | `Compression` | an upper bound on a method's or file's Kolmogorov complexity, and how much of a file is repetition |
 | Repeated bodies | `RepeatedBodies` | whole bodies repeated after renaming locals, with a second comparison that also renames declared fields |
 | Parameterized bodies | `RepeatedBodies` | whole bodies that share a structure while the methods they call or the types they name vary |
+| Property copy runs | `PropertyRuns`, the adapters | statements copying members one by one to the same-named members of another object |
 | Near-duplicates | `Compression`, `MinHash`, `TokenIndex` | pairs of methods whose normalized compression distance says one is nearly a copy of the other, or, when asked, that share most of their tokens in the same order |
 | Abstraction opportunities | `Abstractions`, the adapters | code shapes that recur across methods with different arguments, often enough for one method to replace them: the pattern, with its parameters as holes, its uses, and how many bits of the code extracting it saves |
 | Shared statement runs | `Abstractions`, the adapters | consecutive statements that could form a shared method, found in clones, near-duplicates and repeated bodies |
@@ -181,6 +182,7 @@ the like are tests wherever they are.
 | `clones` | `{ "window-tokens": 20, "min-density": 0.2, "min-shared-windows": 6, "min-shared-windows-vb": 5, "min-shared-windows-fsharp": 3, "min-entropy": 2.5 }` |
 | `repeated-bodies` | `{ "min-tokens": 0 }` |
 | `parameterized-bodies` | `{ "min-tokens": 20 }` |
+| `property-runs` | `{ "min-members": 2 }` |
 | `similar-tests` | `{ "min-similarity": 0.6, "max-neighbours": 10 }` |
 
 `duplicates` compares definitions of at least `min-tokens` tokens in C# and VB
@@ -438,11 +440,48 @@ to one call, its arguments names, member reads or literals, as
 `_bed.Plant(s)` or F#'s `Some x`, stays out at any length: only its
 arguments make it long, and the shared method would take them all again.
 
+The **Property copy runs** section lists each run of statements in a
+row that copy at least `property-runs.min-members` (default 2, at least 2)
+members to the same-named members of another receiver, such as
+`target.X = source.X;` then `target.Y = source.Y;`: what a mapping method or
+copy constructor could do in one call. Copies also come from object
+initializers, `new T { X = s.X, Y = s.Y }` and VB's `New T With {.X = s.X}`,
+VB `With t` blocks, F# record expressions `{ X = s.X; Y = s.Y }`, and named
+arguments building a type, `new Fish(Size = s.Size)` or `Fish(Size = s.Size)`
+where the file declares `Fish`: elsewhere F# writes named arguments and
+comparisons alike. A source may be read through `?.` (C# and VB; F# has
+none), and with a literal default after `??` or in VB's `If(s?.X, 0)`. A
+member read under another name or a transformed value is no copy. Two
+objects built apart are two targets. The current instance is one receiver
+however it is reached, shown as `this` or `Me`: C# and VB take an
+unqualified name that is not a local for one of its members, inherited ones
+included, and F# its declared fields and any self identifier.
+
+The copies stand in a row: any other statement ends the run, a log line as
+much as a call that changes either object. Syntax can't tell which it is: a
+call may change an object under another name, and a statement may read the
+target half copied, so that no one call could replace the copies on both
+sides. Comments and blank lines are no statements. A run also ends at a
+member it has already, and at a copy that puts another object in the
+source's place, as `Next = Next.Next` does. Inside an initializer or
+record the copies need not be next to each other, and copies from two
+sources make two runs. There a value ends the run if it assigns to the
+source, calls a method on it or hands it to a call: `Q = s.Next()` and
+`Q = Count(s)` do in `new T { X = s.X, Q = …, Y = s.Y }`, `Q = Count(s.Z)`
+does not. A change through another name for the source is not seen there.
+A branch, a loop's body and a lambda are blocks of their own. Each row gives
+the receivers, the members in order and the lines the run spans, whatever
+the rest of the method holds; most members come first. The check follows
+the same test and generated-file selection as repeated bodies and supplies
+no seeds to the shared statement search.
+
 JSON schema version 6 adds `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
 `varies`, the kinds of slot that vary (`calls`, `types`, `fields`), and
 `instances`, each with its `definition` and the `calls`, `types` and
-`fields` in slot order.
+`fields` in slot order. It adds `property_runs` too, counted
+in `summary.property_runs`, each with its `definition`, `line`,
+`end_line`, `source`, `target` and `members`.
 
 #### Lint rules
 
@@ -718,7 +757,7 @@ It records wall time and peak memory, and counts: files analyzed and not
 analyzed, functions, source lines, tests and the files that hold them,
 generated and excluded files left out by rule, near-duplicate pairs, clones,
 clone families, repeated-body groups of each kind, parameterized-body groups,
-abstraction opportunities and shared statement runs. It prints what changed since the recorded results. Time and
+property copy runs, abstraction opportunities and shared statement runs. It prints what changed since the recorded results. Time and
 memory are only reported; counts that differ exit 3, so a change that moves
 them is either a bug or recorded with `--update`.
 

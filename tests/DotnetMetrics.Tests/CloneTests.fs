@@ -619,6 +619,248 @@ let wrapC (x: int) = ignore x
                 Check.equal (List.exactlyOne all.ParameterizedBodies).Instances.Length 3 ""
             }
         ]
+        testList "property copy runs" [
+            test "runs keep source, target, lines and member order" {
+                let r = analyze [ "A.cs", """class A {
+                    int Red, Blue;
+                    void Flow(A a, A b) {
+                        a.Red = Red;
+                        // trivia does not interrupt the run
+                        a.Blue = this.Blue;
+                        Work();
+                        this.Red = b.Red; Blue = b.Blue;
+                        a.Red = b.Red; a.Blue = b.Blue;
+                    }
+                }""" ]
+                Check.equal (r.PropertyRuns |> List.map (fun (_, a) -> a.Source, a.Target, a.Members, a.FromLine, a.ToLine))
+                    [ Self, Named "a", [ "Red"; "Blue" ], 4, 6
+                      Named "b", Self, [ "Red"; "Blue" ], 8, 8
+                      Named "b", Named "a", [ "Red"; "Blue" ], 9, 9 ] ""
+                Check.equal r.Summary.PropertyRuns 3 ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "Property copy runs" ""
+                    Check.stringContains report "Red, Blue" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let run = doc.RootElement.GetProperty("property_runs").[0]
+                Check.equal (run.GetProperty("source").GetString (), run.GetProperty("end_line").GetInt32 ()) ("this", 6) "the current instance as C# writes it"
+                Check.equal (run.GetProperty("members").GetArrayLength ()) 2 ""
+            }
+            test "copies need same-named members on one pair of receivers" {
+                let r = analyze [ "A.cs", """class A {
+                    void Flow(A a, A b, A c, int Pink, int Gold) {
+                        a.Red = b.Red; a.Red = b.Red;
+                        a.Blue = b.Red; a.Green = Transform(b.Green);
+                        a.Green = b.Green; a.Black = c.Black;
+                        b.White = c.White; Work(); b.Gray = c.Gray;
+                        b.Pink = Pink; b.Gold = Gold;
+                        a.X = a.X; a.Y = a.Y;
+                        if (true) a.A = b.A;
+                        a.B = b.B;
+                    }
+                }""" ]
+                Check.isEmpty r.PropertyRuns ""
+            }
+            test "VB members match whatever their case" {
+                let r = analyze [ "A.vb", """Class A
+    Sub Map(a As A, b As A)
+        a.Blue = b.BLUE
+        A.Red = B.red
+    End Sub
+End Class""" ]
+                Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Blue"; "Red" ] ""
+            }
+            test "F# member assignments in a row" {
+                let source = """module M
+let flow (a: A) (b: A) =
+    a.Red <- b.Red
+    a.Blue <- b.Blue
+    work ()
+    a.Green <- b.Green
+"""
+                let r = analyze [ "A.fs", source ]
+                Check.equal (snd (List.exactlyOne r.PropertyRuns)).Members [ "Red"; "Blue" ] "work () ends the run"
+            }
+            test "the current instance is the same receiver however it is reached" {
+                let fs = """module M
+type Fish() =
+    member val Size = 0 with get, set
+    member val Tag = "" with get, set
+    member x.CopyFrom (s: Fish) =
+        x.Size <- s.Size
+        x.Tag <- s.Tag
+"""
+                let vb = """Class Fish
+    Property Size As Integer
+    Property Tag As String
+    Sub CopyFrom(s As Fish)
+        Me.Size = s.Size
+        Tag = s.Tag
+    End Sub
+End Class"""
+                for path, source in [ "A.fs", fs; "A.vb", vb ] do
+                    let _, run = List.exactlyOne (analyze [ path, source ]).PropertyRuns
+                    Check.equal (run.Source, run.Target, run.Members) (Named "s", Self, [ "Size"; "Tag" ]) path
+                Check.stringContains (Report.render (analyze [ "A.vb", vb ]) 10) "| 2 | s | Me | Size, Tag |" ""
+            }
+            test "initializers, With blocks, records and named constructor arguments copy too" {
+                let runs path source =
+                    (analyze [ path, source ]).PropertyRuns
+                    |> List.map (fun (p, run) -> Report.receiverText p run.Source, Report.receiverText p run.Target, run.Members)
+                let cs = """class A {
+                    Seed One(Seed s) => new Seed { Depth = s.Depth, Name = s.Name };
+                    void Two(Seed t, Seed s) { t.Depth = s?.Depth ?? 0; t.Name = s?.Name; }
+                    void Three(Seed s) { var a = new Seed { Depth = s.Depth }; var b = new Seed { Name = s.Name }; }
+                }"""
+                Check.equal (runs "A.cs" cs) [ "s", "new Seed", [ "Depth"; "Name" ]; "s", "t", [ "Depth"; "Name" ] ] "two objects built apart are two targets"
+                let vb = """Class A
+    Function One(s As Tool) As Tool
+        Return New Tool With {.Weight = s.Weight, .Label = s.Label}
+    End Function
+    Sub Two(t As Tool, s As Tool)
+        With t
+            .Weight = s.Weight
+            .Label = s?.Label
+        End With
+    End Sub
+End Class"""
+                Check.equal (runs "A.vb" vb) [ "s", "new Tool", [ "Weight"; "Label" ]; "s", "t", [ "Weight"; "Label" ] ] ""
+                let fs = """module M
+type Fish() =
+    member val Size = 0 with get, set
+    member val Tag = "" with get, set
+type Rec = { Size: int; Tag: string }
+let one (s: Fish) = { Size = s.Size; Tag = s.Tag }
+let two (s: Fish) = Fish(Size = s.Size, Tag = s.Tag)
+let three (s: Fish) = new Fish(Size = s.Size, Tag = s.Tag)
+let four (s: Fish) = check (Size = s.Size, Tag = s.Tag)
+"""
+                Check.equal (runs "A.fs" fs)
+                    [ "s", "new record", [ "Size"; "Tag" ]; "s", "new Fish", [ "Size"; "Tag" ]; "s", "new Fish", [ "Size"; "Tag" ] ]
+                    "a function's arguments may be comparisons"
+            }
+            let membersOf path source = (analyze [ path, source ]).PropertyRuns |> List.map (fun (_, run) -> run.Members)
+            test "copies in F# branches that exclude each other are no run" {
+                let body code = "module A\nlet copy (t: A) (s: A) flag =\n" + code
+                for code in [ "    if flag then t.X <- s.X else t.Y <- s.Y"
+                              "    match flag with\n    | 1 -> t.X <- s.X\n    | _ -> t.Y <- s.Y"
+                              "    try t.X <- s.X with _ -> t.Y <- s.Y" ] do
+                    Check.isEmpty (membersOf "A.fs" (body code)) code
+                Check.equal (membersOf "A.fs" (body "    if flag then\n        t.X <- s.X\n        t.Y <- s.Y\n    else\n        t.Z <- s.Z")) [ [ "X"; "Y" ] ] "one branch copies both"
+            }
+            test "a change to the source inside an initializer parts its copies" {
+                for path, source in
+                    [ "A.cs", "class A { A Copy(A s) => new A { X = s.X, Y = s.Y, Q = s.Next(), Z = s.Z, W = s.W }; }"
+                      "A.vb", "Class A\nFunction Copy(s As A) As A\nReturn New A With {.X = s.X, .Y = s.Y, .Q = s.Next(), .Z = s.Z, .W = s.W}\nEnd Function\nEnd Class"
+                      "A.fs", "module A\nlet copy (s: A) = { X = s.X; Y = s.Y; Q = s.Next (); Z = s.Z; W = s.W }"
+                      "A.fs", "module A\nlet copy (s: A) = new A (X = s.X, Y = s.Y, Q = s.Next (), Z = s.Z, W = s.W)" ] do
+                    Check.equal (membersOf path source) [ [ "X"; "Y" ]; [ "Z"; "W" ] ] source
+                Check.equal (membersOf "A.cs" "class A { A Copy(A s, A u) => new A { X = s.X, Q = u.Next(), I = new B { X = 1 }, Y = s.Y }; }") [ [ "X"; "Y" ] ] "another object"
+            }
+            test "a C# local written with @ is a local" {
+                Check.isEmpty (membersOf "A.cs" "class A { void F(T t, int @X, int @Y) { t.X = @X; t.Y = @Y; } }") "copies no members of this"
+                Check.equal (membersOf "A.cs" "class A { T F(int @n) => new T { X = this.X, Q = @n = 3, Y = this.Y }; }") [ [ "X"; "Y" ] ] "writing it changes no member"
+            }
+            test "copies in an F# loop are no run with those around it" {
+                for loop in [ "for _ in xs do t.X <- s.X"; "for i in 1 .. 3 do t.X <- s.X"; "for i = 1 to 3 do t.X <- s.X"; "while go () do t.X <- s.X" ] do
+                    Check.isEmpty (membersOf "A.fs" $"module A\nlet copy (t: A) (s: A) xs go =\n    {loop}\n    t.Y <- s.Y") loop
+                Check.equal (membersOf "A.fs" "module A\nlet copy (t: A) (s: A) xs =\n    for _ in xs do\n        t.X <- s.X\n        t.Y <- s.Y") [ [ "X"; "Y" ] ] "one loop copies both"
+            }
+            let csBody body = $"class A : B {{ S source; void F(S t, S s, int n, bool go) {{ {body} }} }}"
+            let vbBody body = $"Class S\nPublic Property Items As Integer()\nEnd Class\nClass A\nInherits B\nPrivate source As S\nSub F(t As S, s As S, n As Integer, go As Boolean)\n{body}\nEnd Sub\nEnd Class"
+            let fsBody (body: string) =
+                "module A\ntype A () =\n    inherit B ()\n    member val Cache = S () with get, set\n    member x.F (t: S, s: S, n: int, go: bool) =\n        " + body.Replace ("\n", "\n        ")
+            test "a receiver is the same through this, base, parentheses, ! and a cast" {
+                for path, source in
+                    [ "A.cs", csBody "t.X = this.source.X; t.Y = source.Y;"
+                      "A.cs", csBody "(t).X = s!.X; t!.Y = (s.Y);"
+                      "A.cs", csBody "t.X = base.X; t.Y = Y!;"
+                      "A.vb", vbBody "t.X = Me.source.X\nt.Y = source.Y"
+                      "A.vb", vbBody "t.X = MyBase.X\nt.Y = (MyClass.Y)"
+                      "A.vb", vbBody "With Me.source\n.X = s.X\n.Y = s.Y\nEnd With"
+                      "A.fs", fsBody "x.Cache.X <- s.X\nx.Cache.Y <- (s).Y"
+                      "A.fs", fsBody "(t).X <- x.X\nt.Y <- base.Y" ] do
+                    Check.equal (membersOf path source) [ [ "X"; "Y" ] ] source
+            }
+            test "an F# try and its finally are blocks of their own" {
+                Check.isEmpty (membersOf "A.fs" (fsBody "t.X <- s.X\ntry\n    t.Y <- s.Y\nfinally\n    ()")) ""
+            }
+            test "a local function sees the locals and self around it" {
+                Check.equal (membersOf "A.cs" (csBody "S Later() => new S { X = this.X, Q = n = 1, Y = this.Y };")) [ [ "X"; "Y" ] ] "n is no member"
+                let run = (analyze [ "A.fs", fsBody "let later () =\n    t.X <- x.X\n    t.Y <- x.Y\nlater ()" ]).PropertyRuns |> List.exactlyOne |> snd
+                Check.equal run.Source Self "F#'s self identifier"
+            }
+            test "any other statement ends a run, whatever it does" {
+                for gap in [ "Console.WriteLine(1);"; "Log(t.X);"; "var n = 1;"; "s.Reset();"; "(s.Reset)();"; "Normalize(s);"; "a.Reset();"; "a.Y = 0;"; "var sum = t.X + t.Y;"; "ResetSource();"; "if (go) return;"; "{ t.Z = 1; }"; "u.X = s.X;"; "t.Z = u.Z;" ] do
+                    Check.isEmpty (membersOf "A.cs" $"class A {{ void F(S t, S s, S u, bool go) {{ var a = s; void ResetSource() {{ s.Y = 0; }} t.X = s.X; {gap} t.Y = s.Y; }} }}") gap
+                for gap in [ "Console.WriteLine(1)"; "Dim n = t.X"; "a.Reset()"; "Normalize(s)"; "If go Then Return" ] do
+                    Check.isEmpty (membersOf "A.vb" $"Class A\nSub F(t As S, s As S, go As Boolean)\nDim a = s\nt.X = s.X\n{gap}\nt.Y = s.Y\nEnd Sub\nEnd Class") gap
+                for gap in [ "printfn \"copying\""; "let n = t.X"; "a.Y <- 0"; "normalize s"; "let later () = s.Reset ()" ] do
+                    Check.isEmpty (membersOf "A.fs" $"module A\nlet f (t: S) (s: S) =\n    let a = s\n    t.X <- s.X\n    {gap}\n    t.Y <- s.Y") gap
+                Check.equal (membersOf "A.cs" "class A { void F(S t, S s) { t.A = s.A; t.B = s.B; Log(1); t.C = s.C; t.D = s.D; } }") [ [ "A"; "B" ]; [ "C"; "D" ] ] "the copies on each side"
+            }
+            test "an F# copy inside a larger expression is no statement of a run" {
+                Check.isEmpty (membersOf "A.fs" "module A\nlet f (t: S) (s: S) =\n    sink ((t.X <- s.X), s.Reset ())\n    t.Y <- s.Y") ""
+                Check.equal (membersOf "A.fs" "module A\nlet f (t: S) (s: S) =\n    do t.X <- s.X\n    (t.Y <- s.Y)") [ [ "X"; "Y" ] ] "do and parentheses aside"
+            }
+            test "an initializer that copies from two sources makes two runs" {
+                for path, source in
+                    [ "A.cs", "class A { S F(S s, S n) => new S { P = s.P, Q = n.Q, R = s.R, T = n.T }; }"
+                      "A.vb", "Class A\nFunction F(s As S, n As S) As S\nReturn New S With {.P = s.P, .Q = n.Q, .R = s.R, .T = n.T}\nEnd Function\nEnd Class"
+                      "A.fs", "module A\nlet f (s: S) (n: S) = { P = s.P; Q = n.Q; R = s.R; T = n.T }" ] do
+                    Check.equal (membersOf path source |> List.sort) [ [ "P"; "R" ]; [ "Q"; "T" ] ] path
+            }
+            test "an initializer's value ends the copies whose source it may change" {
+                let cs value = $"class A {{ S source; S F(S s, S u, S[] all) => new S {{ X = s.X, Q = {value}, Y = s.Y }}; }}"
+                for value in [ "s.Next()"; "s?.Next()"; "s?.Inner?.Next()"; "s.Inner.Next()"; "s!.Next()"; "((S)s).Next()"; "(s as S).Next()"; "((s.Next))()"; "Count(s)"; "new B(s)"; "Swap(ref s)"; "Swap(ref s.Z)"; "Read(out s.Z)"; "s.Z++"; "s.Z = 1"; "all[s.Next()]" ] do
+                    Check.isEmpty (membersOf "A.cs" (cs value)) value
+                for value in [ "1"; "s.Z"; "s.Z + 1"; "u.Next()"; "u?.Next()"; "Count(s.Z)"; "Next()"; "source.Next()"; "() => s.Next()"; "nameof(s)"; "new B { X = 1 }"; "(s, 1)" ] do
+                    Check.equal (membersOf "A.cs" (cs value)) [ [ "X"; "Y" ] ] value
+                let field value = $"class A {{ S source; S F() => new S {{ X = source.X, Q = {value}, Y = source.Y }}; }}"
+                for value in [ "this.source.Next()"; "this.source?.Next()"; "Count(this.source)"; "source = null" ] do
+                    Check.isEmpty (membersOf "A.cs" (field value)) value
+                let own value = $"class A {{ S F() => new S {{ X = this.X, Q = {value}, Y = Y }}; }}"
+                for value in [ "Next()"; "base.Next()"; "Count(this)" ] do
+                    Check.isEmpty (membersOf "A.cs" (own value)) value
+                let vb value = $"Class S\nPublic Property Items As Integer()\nEnd Class\nClass A\nFunction Swap(ByRef o As Object) As Integer\nEnd Function\nFunction F(s As S, u As S) As S\nReturn New S With {{.X = s.X, .Q = {value}, .Y = s.Y}}\nEnd Function\nEnd Class"
+                for value in [ "s.Next()"; "s?.Next()"; "S.Inner.Next()"; "DirectCast(s, S).Next()"; "Count(s)"; "New B(s)"; "Swap(s.Z)" ] do
+                    Check.isEmpty (membersOf "A.vb" (vb value)) value
+                for value in [ "1"; "s.Items(0)"; "u.Next()"; "Count(s.Z)"; "Function() s.Next()" ] do
+                    Check.equal (membersOf "A.vb" (vb value)) [ [ "X"; "Y" ] ] value
+                let fs value = $"module A\nlet f (s: S) (u: S) = {{ X = s.X; Q = {value}; Y = s.Y }}"
+                for value in [ "s.Next ()"; "s.Next<int> ()"; "s.Inner.Next ()"; "s.[0].Next ()"; "(s :?> S).Next ()"; "1 |> s.Put"; "s.Put <| 1"; "Util.Swap (&s.Z)"; "count s"; "count 1 s"; "count (1, s)"; "s |> count"; "new B (s)" ] do
+                    Check.isEmpty (membersOf "A.fs" (fs value)) value
+                for value in [ "1"; "s.Z + 1"; "u.Next ()"; "count s.Z"; "(fun () -> s.Next ())"; "s = u" ] do
+                    Check.equal (membersOf "A.fs" (fs value)) [ [ "X"; "Y" ] ] value
+            }
+            test "a copy that replaces the source with another object ends its run" {
+                for path, code, spelled in
+                    [ "A.cs", "class Node {{ Node Next; int X, Y; void Skip() {{ {0} }} }}", [ "X = Next.X; Next = Next.Next; Y = Next.Y;"; "X = Next.X; this.Next = this.Next.Next; Y = Next.Y;" ]
+                      "A.vb", "Class Node\nPublic [Next] As Node\nPublic X, Y As Integer\nSub Skip()\n{0}\nEnd Sub\nEnd Class", [ "X = Me.Next.X\nMe.Next = Me.Next.Next\nY = Me.Next.Y" ]
+                      "A.fs", "module A\ntype Node () =\n    member val Next: Node = null with get, set\n    member x.Skip () =\n        {0}", [ "x.X <- x.Next.X\n        x.Next <- x.Next.Next\n        x.Y <- x.Next.Y" ] ] do
+                    for body in spelled do
+                        Check.equal (membersOf path (System.String.Format (code, body))) [ [ "X"; "Next" ] ] body
+                Check.equal (membersOf "A.cs" "class Node { Node next; int x; Node(Node next) { this.next = next.next; this.x = next.x; } }") [ [ "next"; "x" ] ] "the parameter stays"
+            }
+            test "runs with more members come first" {
+                let r = analyze [ "A.cs", "class A { void F(S t, S s) { t.A = s.A; t.B = s.B; } void G(S t, S s) { t.A = s.A; t.B = s.B; t.C = s.C; } }" ]
+                Check.equal (r.PropertyRuns |> List.map (fun (p, _) -> p.Name)) [ "A.G"; "A.F" ] ""
+            }
+            test "a run copies at least min-members members" {
+                let files = [ "A.cs", "class A { void Two(A a, A b) { a.R = b.R; a.S = b.S; } void Three(A a, A b) { a.R = b.R; a.S = b.S; a.T = b.T; } }" ]
+                Check.equal (analyze files).PropertyRuns.Length 2 ""
+                let three = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "property-runs" "min-members" 3.0 }
+                Check.equal (three.PropertyRuns |> List.map (fun (p, _) -> p.Name)) [ "A.Three" ] ""
+                for bad in [ 1.0; 2.5 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "property-runs" "min-members" bad)) (string bad)
+            }
+            test "test and generated files are left out unless asked for" {
+                let code name = $"class {name} {{ void Copy(X a, X b) {{ a.R = b.R; a.S = b.S; }} }}"
+                let files = [ "A.cs", code "A"; "tests/B.cs", code "B"; "C.g.cs", code "C" ]
+                Check.equal (analyze files).Summary.PropertyRuns 1 ""
+                let all = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true; IncludeGenerated = true }
+                Check.equal all.PropertyRuns.Length 3 ""
+            }
+        ]
         testList "repeated bodies" [
             test "fields have their own slots, and new groups can overlap exact copies" {
                 let files =

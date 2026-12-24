@@ -51,6 +51,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Reach = None
       Tokens = u.Tokens
       BodyTokens = u.BodyTokens
+      CopyBlocks = u.CopyBlocks
       Spellings = u.Spellings
       Term = u.Term
       References = u.References
@@ -110,7 +111,7 @@ let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved.none path source
 
-let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (repeated: RepeatedBody list) parameterized (tests: TestInventory) lints : Summary =
+let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (repeated: RepeatedBody list) parameterized propertyRuns (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Test)
     { Files = files.Length
@@ -135,6 +136,7 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
       QualifiersDifferBodies = repeated |> List.filter (fun g -> g.Match = QualifiersDiffer) |> List.length
       FieldRenamedBodies = repeated |> List.filter (fun g -> g.Match = FieldsRenamed) |> List.length
       ParameterizedBodies = parameterized
+      PropertyRuns = propertyRuns
       Tests = tests.Cases.Length
       TestFiles = tests.Cases |> List.distinctBy _.Place.Path |> List.length
       SimilarTests = tests.Similar.Length
@@ -435,6 +437,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.IncludeTests files
     let repeated, repeatedSeeds, parameterized = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
+    let propertyRuns =
+        [ for f, fn, place in candidates do
+              for run in PropertyRuns.find (int (Thresholds.get limits "property-runs" "min-members")) (Syntax.caseInsensitive f.Language) fn.CopyBlocks -> place, run ]
+        |> List.sortBy (fun (place, run) -> -run.Members.Length, Clones.byPlace place, run.FromLine)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
     let found =
@@ -468,7 +474,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated parameterized.Length tests lints.Length
+      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated parameterized.Length propertyRuns.Length tests lints.Length
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
@@ -483,6 +489,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       CloneFamilies = families
       RepeatedBodies = repeated
       ParameterizedBodies = parameterized
+      PropertyRuns = propertyRuns
       IncludeTests = opts.IncludeTests
       Tests = tests
       Cleanup = cleanup
