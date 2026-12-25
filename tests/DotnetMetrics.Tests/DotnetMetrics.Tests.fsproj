@@ -10,6 +10,7 @@
     <Compile Include="InformationTests.fs" />
     <Compile Include="TokenIndexTests.fs" />
     <Compile Include="CloneTests.fs" />
+    <Compile Include="FieldTests.fs" />
     <Compile Include="CloneBaselineTests.fs" />
     <Compile Include="AbstractionTests.fs" />
     <Compile Include="CSharpTests.fs" />

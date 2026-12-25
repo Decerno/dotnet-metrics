@@ -65,25 +65,34 @@ let structural (operators: Set<string>) (texts: Set<string>) (t: Token) =
     | Identifier
     | Operator -> texts.Contains t.Text
 
+/// Where a body names fields and the self qualifiers before them, line and
+/// column.
+type FieldRoles = System.Collections.Generic.Dictionary<struct (int * int), BodyRole>
+
 let private qualifiers = set [ "."; "?." ]
 
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls
 /// structure marked as such. A name after a qualifier, or at one of labels
 /// (a named argument, an initializer's member, a type), is never a local.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (tokens: Token seq) : BodyToken array =
+/// fields changes nothing but roles.
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (fields: FieldRoles) (tokens: Token seq) : BodyToken array =
     let ts = literals tokens |> Array.ofList
     ts
     |> Array.mapi (fun i t ->
         match t.Kind with
-        | StringLiteral -> { BodyToken.Line = t.Line; Text = "\"\""; Local = false; Structure = true }
+        | StringLiteral -> { BodyToken.Line = t.Line; Text = "\"\""; Local = false; Structure = true; Role = BodyRole.Other }
         | _ ->
             let local =
                 t.Kind = Identifier
                 && locals.Contains t.Text
                 && not (i > 0 && qualifiers.Contains ts[i - 1].Text)
                 && not (labels.Contains (t.Line, t.Column))
-            { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t })
+            let role =
+                match fields.TryGetValue (struct (t.Line, t.Column)) with
+                | true, role -> role
+                | _ -> if local then BodyRole.Local else BodyRole.Other
+            { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t; Role = role })
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 

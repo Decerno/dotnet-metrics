@@ -10,6 +10,7 @@
 /// they hold. Local functions are named helpers, measured as units of their own.
 module DotnetMetrics.CSharp
 
+open System
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
@@ -88,6 +89,41 @@ let private declaredName (n: SyntaxNode) =
 let private locals (n: SyntaxNode) =
     n.DescendantNodesAndSelf () |> Seq.choose declaredName |> Seq.filter ((<>) "") |> Set.ofSeq
 
+/// What reads the member id names: id itself, or the x.id it ends.
+let private readOf (id: IdentifierNameSyntax) : SyntaxNode =
+    match id.Parent with
+    | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Name, id) -> m
+    | _ -> id
+
+/// Does id, a field's name, name a member of an anonymous object too, as in
+/// new { Price } and new { this.Price }?
+let private namesMember (id: IdentifierNameSyntax) =
+    match (readOf id).Parent with
+    | :? AnonymousObjectMemberDeclaratorSyntax as d -> isNull d.NameEquals
+    | _ -> false
+
+/// Does id start a type's or namespace's path, as Order in Order.Line, also
+/// where a pattern or a case label holds a constant, or the path a property
+/// pattern reads of another object, as in { Order.Line: 1 }?
+let private startsPath (id: IdentifierNameSyntax) =
+    let rec root (n: SyntaxNode) =
+        match n.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, n) -> root m
+        | :? ExpressionColonSyntax -> true
+        | _ -> false
+    let rec isConstant (n: SyntaxNode) =
+        match n.Parent with
+        | :? ExpressionSyntax as e -> isConstant e
+        | :? ConstantPatternSyntax
+        | :? RelationalPatternSyntax
+        | :? CaseSwitchLabelSyntax -> true
+        | _ -> false
+    let startsAccess =
+        match id.Parent with
+        | :? MemberAccessExpressionSyntax as m -> obj.ReferenceEquals (m.Expression, id)
+        | _ -> false
+    id.Parent :? QualifiedNameSyntax || root id || startsAccess && isConstant id
+
 /// An identifier naming a parameter, a member of a new object or a type.
 let private namesOther (id: IdentifierNameSyntax) =
     match id.Parent with
@@ -95,6 +131,53 @@ let private namesOther (id: IdentifierNameSyntax) =
     | :? NameEqualsSyntax -> true
     | :? AssignmentExpressionSyntax as a -> obj.ReferenceEquals (a.Left, id) && a.Parent :? InitializerExpressionSyntax
     | _ -> SyntaxFacts.IsInTypeOnlyContext id
+
+/// An extension block stands in the type that holds its members.
+let private isType (t: TypeDeclarationSyntax) = not (t :? ExtensionDeclarationSyntax)
+
+let private ownerOf (t: TypeDeclarationSyntax) =
+    let names (n: NameSyntax) = n.DescendantTokens () |> Seq.map _.ValueText |> String.concat ""
+    t
+    |> pathOf (function
+        | :? BaseNamespaceDeclarationSyntax as n -> Some (names n.Name)
+        | :? TypeDeclarationSyntax as t when isType t -> Some $"{t.Identifier.ValueText}`{t.Arity}"
+        | _ -> None)
+
+let private fields (t: TypeDeclarationSyntax) =
+    seq {
+        if not (isNull t.ParameterList) then
+            for p in t.ParameterList.Parameters do yield p.Identifier.ValueText
+        for memberNode in t.Members do
+            match memberNode with
+            | :? FieldDeclarationSyntax as f ->
+                for v in f.Declaration.Variables do yield v.Identifier.ValueText
+            | :? PropertyDeclarationSyntax as p -> yield p.Identifier.ValueText
+            | _ -> ()
+    }
+
+let private reach (id: IdentifierNameSyntax) =
+    if namesOther id || namesMember id || startsPath id then Elsewhere
+    else
+        match id.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Name, id) ->
+            if m.IsKind SyntaxKind.SimpleMemberAccessExpression && m.Expression :? ThisExpressionSyntax then Through m.Expression else Elsewhere
+        | :? MemberBindingExpressionSyntax -> Elsewhere
+        | _ -> Bare
+
+let private isPrimary (p: IParameterSymbol) =
+    p.DeclaringSyntaxReferences |> Seq.exists (fun r -> match r.GetSyntax().Parent.Parent with :? TypeDeclarationSyntax as t -> isType t | _ -> false)
+
+/// Where n names fields of the type around it. Only a name that the member
+/// around n also declares, a setter's value, or any in a query or an extension
+/// block needs the model.
+let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
+    let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
+    let declared = lazy (locals around |> Set.map _.TrimStart('@') |> Set.add "value")
+    let declaresMore = lazy (around.Parent :? ExtensionDeclarationSyntax || around.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
+    let isHidden name position = (declared.Value.Contains name || declaresMore.Value) && hidden model.Value isPrimary name position
+    n.DescendantNodes ()
+    |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
+    |> fieldRoles isHidden fields
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -691,7 +774,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     Canonical.apply rewrites b.Term
 
 
-let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf model (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -709,10 +792,12 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
         |> List.filter (isNull >> not)
         |> List.collect (tokensOf helperSpans)
     let ls = locals n
+    let owner, fields = fieldsOf n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
+      FieldOwner = owner
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
@@ -728,7 +813,7 @@ let private unitOf (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (fieldRolesOf model fields n) (bodyCode helperSpans n)
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
@@ -936,6 +1021,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
             p.StartLinePosition.Line + 1, p.StartLinePosition.Character + 1, t.ToString ())
     let nodes = root.DescendantNodes () |> List.ofSeq
     let fileTokens = allTokens |> List.map token
+    let model = lazy (CSharpCompilation.Create("File", [ tree ]).GetSemanticModel (tree, false))
     { Namespaces = nodes |> List.choose (function :? BaseNamespaceDeclarationSyntax as ns -> Some (ns.Name.ToString ()) | _ -> None) |> List.distinct
       Imports =
         nodes
@@ -953,7 +1039,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model marks)
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

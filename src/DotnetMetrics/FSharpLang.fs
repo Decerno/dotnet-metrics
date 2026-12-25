@@ -331,6 +331,17 @@ let private boundName (o: obj) =
 /// Every name a pattern under o binds, as locals.
 let private boundNames (o: obj) = everything (fun _ -> true) o |> Seq.choose boundName |> Set.ofSeq
 
+/// The types a tree writes, which the traversal skips, outermost only.
+let private typesIn (tree: ParsedInput) =
+    let rec types (o: obj) =
+        match o with
+        | :? SynType as t -> [ t ]
+        | :? System.Collections.IEnumerable as xs when generic (o.GetType ()) -> [ for x in xs do yield! types x ]
+        | _ -> []
+    everything (fun _ -> true) tree
+    |> Seq.collect (fun o -> readerFor (o.GetType ()) o |> Seq.filter (isNull >> not) |> Seq.collect types)
+    |> List.ofSeq
+
 // --- named arguments ------------------------------------------------------
 //
 // In f (name = value), name is a named argument only if f is a method, a
@@ -782,6 +793,179 @@ let private valueTestsIn (tree: ParsedInput) =
         |> Seq.tryPick (fun m -> [ expecto; fuchu ] |> List.tryFind (fun v -> v.Module = m))
     | ParsedInput.SigFile _ -> None
 
+/// The fields of a type, by how code reaches them.
+type private FieldScope =
+    { /// Namespace, modules and type, with how many type parameters it takes.
+      Owner: string
+      /// Reached by an unqualified name.
+      Bare: Set<string>
+      /// Reached through a self identifier.
+      Qualified: Set<string> }
+
+module private FieldScope =
+    let empty = { Owner = ""; Bare = Set.empty; Qualified = Set.empty }
+
+/// What a name declared other than as a field stands for.
+type private Bound =
+    /// The instance of the type around it.
+    | Instance
+    | Another
+
+/// What stands at a place, by the innermost of the ranges around it, of two
+/// alike the later. Each range knows the nearest one before it that may still
+/// be open where it starts, so a lookup passes only ranges around it.
+type private Spans<'t> (items: (range * 't) seq) =
+    let at line column = (int64 line <<< 32) ||| int64 column
+    let sorted =
+        items
+        |> Seq.map (fun (r, x) -> struct (at r.StartLine r.StartColumn, at r.EndLine r.EndColumn, x))
+        |> List.ofSeq
+        |> List.sortWith (fun (struct (s, e, _)) (struct (t, f, _)) -> if s <> t then compare s t else compare f e) // stable, unlike Array's
+        |> Array.ofList
+    let before = Array.create sorted.Length -1
+    do
+        for i in 1 .. sorted.Length - 1 do
+            let struct (start, _, _) = sorted[i]
+            let mutable k = i - 1
+            while k >= 0 && (let struct (_, stop, _) = sorted[k] in stop <= start) do k <- before[k]
+            before[i] <- k
+    member _.At (t: Token) =
+        let place = at t.Line (t.Column - 1)
+        let mutable low, high = 0, sorted.Length
+        while low < high do
+            let mid = (low + high) / 2
+            let struct (start, _, _) = sorted[mid]
+            if start <= place then low <- mid + 1 else high <- mid
+        let mutable k = low - 1
+        while k >= 0 && (let struct (_, stop, _) = sorted[k] in stop <= place) do k <- before[k]
+        if k < 0 then None else (let struct (_, _, x) = sorted[k] in Some x)
+
+/// Where each name declared other than as a field is visible.
+type private Binders = Collections.Generic.Dictionary<string, Spans<Bound>>
+
+/// Every name p binds, p's own included. Where p must match, as an argument
+/// does, a capitalized name is no union case.
+let private patternNames mustMatch (p: SynPat) =
+    Seq.append [ box p ] (everything (fun _ -> true) p)
+    |> Seq.choose (fun o ->
+        match o with
+        | :? SynPat as p ->
+            match p with
+            | SynPat.OptionalVal (ident, _) -> Some ident.idText
+            | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when mustMatch -> Some ident.idText
+            | _ -> boundName o
+        | _ -> boundName o)
+
+let private receiverOf (SynBinding (headPat = head)) =
+    match head with
+    | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> Some receiver.idText
+    | _ -> None
+
+/// The query a query { } holds.
+let private (|Query|_|) (o: obj) =
+    match o with
+    | :? SynExpr as e ->
+        match e with
+        | SynExpr.App (funcExpr = SynExpr.Ident builder; argExpr = SynExpr.ComputationExpr (expr = body)) when builder.idText = "query" -> Some body
+        | _ -> None
+    | _ -> None
+
+/// What stands before a query's into, and the name after it.
+let private (|Into|_|) e =
+    match e with
+    | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (funcExpr = before; argExpr = SynExpr.Ident into); argExpr = grouped) when into.idText = "into" -> Some (before, grouped)
+    | _ -> None
+
+/// The names a query's join, groupJoin and into declare, which read as
+/// arguments: each with where it stands, and from where on the query sees it.
+/// A join's source, before its on, doesn't.
+let private queryNames (query: SynExpr) =
+    let rec names e =
+        match e with
+        | SynExpr.Ident i -> [ i.idText ]
+        | SynExpr.Paren (expr = inner)
+        | SynExpr.Typed (expr = inner) -> names inner
+        | SynExpr.Tuple (exprs = es) -> List.collect names es
+        | _ -> []
+    [ for o in everything (function Query _ -> false | _ -> true) query do
+          match o with
+          | :? SynExpr as e ->
+              match e with
+              | SynExpr.JoinIn (lhsExpr = SynExpr.App (argExpr = joined); rhsExpr = (Into (SynExpr.App (argExpr = condition), _) | SynExpr.App (argExpr = condition))) ->
+                  for name in names joined do name, joined.Range, condition.Range
+              | Into (_, grouped) ->
+                  for name in names grouped do name, grouped.Range, grouped.Range
+              | _ -> ()
+          | _ -> () ]
+
+let private bindersIn (tree: ParsedInput) : Binders =
+    let found = ResizeArray<string * (range * Bound)> ()
+    let add bound (ranges: range list) (name: string) = for r in ranges do found.Add (name, (r, bound))
+    let receivers bound (bs: SynBinding seq) =
+        for b in bs do receiverOf b |> Option.iter (add bound [ (bindingExpr b).Range ])
+    let rec memberBindings (ms: SynMemberDefn list) =
+        ms
+        |> List.collect (function
+            | SynMemberDefn.Member (b, _) -> [ b ]
+            | SynMemberDefn.GetSetMember (get, set, _, _) -> Option.toList get @ Option.toList set
+            | SynMemberDefn.Interface (members = Some inner) -> memberBindings inner
+            | _ -> [])
+    let typeMembers (r: range) (ms: SynMemberDefn list) =
+        for m in ms do
+            match m with
+            | SynMemberDefn.ImplicitCtor (selfIdentifier = Some self) -> add Instance [ r ] self.idText
+            | _ -> ()
+        receivers Instance (memberBindings ms)
+    for o in everything (fun _ -> true) tree do
+        match o with
+        | :? SynTypeDefn as t ->
+            let (SynTypeDefn (typeRepr = repr; members = ms; implicitConstructor = ctor)) = t
+            match repr with
+            | SynTypeDefnRepr.ObjectModel (members = inner) -> typeMembers t.Range inner
+            | _ -> ()
+            typeMembers t.Range (Option.toList ctor @ ms)
+        | :? SynBinding as b ->
+            match b with
+            | SynBinding (headPat = SynPat.LongIdent (argPats = args) as head; expr = e) ->
+                match args with
+                | SynArgPats.Pats ps -> ps |> Seq.collect (patternNames true) |> Seq.iter (add Another [ head.Range; e.Range ])
+                | args -> boundNames args |> Set.iter (add Another [ head.Range; e.Range ])
+            | _ -> ()
+        | :? SynMatchClause as c ->
+            let (SynMatchClause (pat = p)) = c
+            patternNames false p |> Seq.iter (add Another [ c.Range ])
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.LetOrUse (isRecursive = isRec; bindings = bs; body = body) ->
+                for SynBinding (headPat = head) as b in bs do
+                    let ranges = head.Range :: body.Range :: (if isRec then bs |> List.map (bindingExpr >> _.Range) else [])
+                    match head with
+                    | SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]); argPats = SynArgPats.Pats args) when args.IsEmpty || Char.IsLower name.idText[0] || hasArgs b ->
+                        add Another ranges name.idText
+                    | _ -> patternNames true head |> Seq.iter (add Another ranges)
+            | SynExpr.Lambda (parsedData = Some (ps, _)) -> ps |> Seq.collect (patternNames true) |> Seq.iter (add Another [ e.Range ])
+            | SynExpr.For (ident = i; doBody = body) -> add Another [ i.idRange; body.Range ] i.idText
+            | SynExpr.ForEach (pat = p; bodyExpr = body) -> patternNames true p |> Seq.iter (add Another [ p.Range; body.Range ])
+            | Query body -> for name, at, from in queryNames body do add Another [ at; Range.mkRange at.FileName from.Start body.Range.End ] name
+            | SynExpr.ObjExpr (bindings = bs; members = ms; extraImpls = impls) ->
+                receivers Another bs
+                receivers Another (memberBindings ms)
+                for SynInterfaceImpl (bindings = bs; members = ms) in impls do
+                    receivers Another bs
+                    receivers Another (memberBindings ms)
+            | _ -> ()
+        | _ -> ()
+    let binders = Binders ()
+    for name, spans in found |> Seq.groupBy fst do binders[name] <- Spans (Seq.map snd spans)
+    binders
+
+/// What name stands for at a place; None where only a field or something
+/// outside the file declares it.
+let private boundAt (binders: Binders) name (t: Token) =
+    match binders.TryGetValue name with
+    | true, spans -> spans.At t
+    | _ -> None
+
 type private Context =
     { Path: string
       /// The code tokens in order, by line.
@@ -798,10 +982,38 @@ type private Context =
       Types: string list
       /// Where record labels and named arguments start.
       Labels: Set<int * int>
+      /// What hides a name, and where.
+      Binders: Binders
+      /// Where types are written.
+      TypeSpans: Spans<unit>
+      Fields: FieldScope
+      /// The fields of the types read so far, by owner: an extension follows its type.
+      FieldsOf: Collections.Generic.Dictionary<string, FieldScope>
       /// The attributes on those modules and types.
       TypeAttributes: AttributeUse list
       /// The framework [<Tests>] values hold tests of, if the file opens one.
       ValueTests: ValueTests option }
+
+/// Where the tokens of a body name fields of the type around it.
+let private fieldRoles (ctx: Context) (tokens: Token list) : FieldRoles =
+    let roles = FieldRoles ()
+    if not (ctx.Fields.Bare.IsEmpty && ctx.Fields.Qualified.IsEmpty) then
+        let ts = Array.ofList tokens
+        let nameOf (t: Token) = if t.Text.Length > 4 && t.Text.StartsWith "``" then t.Text[2 .. t.Text.Length - 3] else t.Text
+        let follows i qualifier = i > 0 && ts[i - 1].Text = qualifier
+        let qualified i = follows i "." || follows i "?."
+        let mark i role = roles[struct (ts[i].Line, ts[i].Column)] <- role
+        for i in 0 .. ts.Length - 1 do
+            let t = ts[i]
+            if t.Kind = Identifier && not (ctx.Labels.Contains (t.Line, t.Column)) then
+                let name = nameOf t
+                if not (qualified i) then
+                    if ctx.Fields.Bare.Contains name && (boundAt ctx.Binders name t).IsNone && (ctx.TypeSpans.At t).IsNone then mark i BodyRole.Field
+                elif i >= 2 && follows i "." && ctx.Fields.Qualified.Contains name && ts[i - 2].Kind = Identifier && not (qualified (i - 2))
+                     && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2] = Some Instance then
+                    mark i BodyRole.Field
+                    mark (i - 2) BodyRole.SelfQualifier
+    roles
 
 // --- tests ----------------------------------------------------------------
 
@@ -1350,11 +1562,13 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
         match head with
         | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> Set.singleton receiver.idText
         | _ -> Set.empty
+    let code = ts |> List.filter (inRange body.Range)
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
     let self =
         { Name = name
           Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then "test" else kind)
           Container = container
+          FieldOwner = ctx.Fields.Owner
           Line = r.StartLine
           Column = r.StartColumn + 1
           EndLine = r.EndLine
@@ -1370,7 +1584,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
           Flow = bodyFlow b
           Lloc = 1 + lloc body
           Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
-          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels (ts |> List.filter (inRange body.Range))
+          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels (fieldRoles ctx code) code
           Term = termOf ctx locals helperRanges body
           References = references locals referring
           TestFacts =
@@ -1512,6 +1726,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
         { Name = name
           Kind = "test"
           Container = container
+          FieldOwner = ctx.Fields.Owner
           Line = r.StartLine
           Column = r.StartColumn + 1
           EndLine = r.EndLine
@@ -1527,7 +1742,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals ctx.Labels body
+          BodyTokens = bodyTokens structure locals ctx.Labels (fieldRoles ctx body) body
           Term =
             match c.Body |> List.choose (termOf ctx locals helperRanges) with
             | [] -> None
@@ -1648,7 +1863,50 @@ let rec private members ctx container (ms: SynMemberDefn list) =
         | _ -> empty)
     |> List.fold (++) empty
 
-let private typeDefn ctx container (SynTypeDefn (typeInfo = SynComponentInfo (attributes = attrs; longId = ids; typeParams = typars); typeRepr = repr; members = ms)) =
+/// Constructor parameters and let values are reached by name, members and
+/// record fields only through a self identifier. A let with arguments is a
+/// function, and locals in initializers belong to those expressions.
+let private fields owner (repr: SynTypeDefnRepr) (ms: SynMemberDefn list) : FieldScope =
+    let property (SynBinding (headPat = head)) = headName head |> Option.toList
+    let rec isFunction t =
+        match t with
+        | SynType.WithGlobalConstraints (typeName = inner) -> isFunction inner
+        | t -> t.IsFun
+    let bare =
+        seq {
+            for m in ms do
+                match m with
+                | SynMemberDefn.ImplicitCtor (ctorArgs = args) -> yield! patternNames true args
+                | SynMemberDefn.LetBindings (bindings = bs) ->
+                    for SynBinding (headPat = head) as b in bs do
+                        if not (hasArgs b) then
+                            match headName head with
+                            | Some name -> yield name
+                            | None -> yield! patternNames true head
+                | _ -> ()
+        }
+    let qualified =
+        seq {
+            match repr with
+            | SynTypeDefnRepr.Simple (SynTypeDefnSimpleRepr.Record (recordFields = fs), _) ->
+                for SynField (idOpt = id) in fs do yield! Option.toList id |> List.map _.idText
+            | _ -> ()
+            for m in ms do
+                match m with
+                | SynMemberDefn.AutoProperty (ident = i) -> yield i.idText
+                | SynMemberDefn.AbstractSlot (slotSig = SynValSig (ident = SynIdent (i, _); synType = t)) when not (isFunction t) -> yield i.idText
+                | SynMemberDefn.ValField (fieldInfo = SynField (idOpt = Some i)) -> yield i.idText
+                // The parser calls a getter written as member x.P = ... a
+                // Member. Its empty argument list distinguishes it from x.P().
+                | SynMemberDefn.Member (SynBinding (headPat = (SynPat.LongIdent (argPats = SynArgPats.Pats []) as head)), _) ->
+                    yield! headName head |> Option.toList
+                | SynMemberDefn.GetSetMember (get, set, _, _) ->
+                    for b in Option.toList get @ Option.toList set do yield! property b
+                | _ -> ()
+        }
+    { Owner = owner; Bare = Set.ofSeq bare; Qualified = Set.ofSeq qualified }
+
+let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typeInfo = SynComponentInfo (attributes = attrs; longId = ids; typeParams = typars); typeRepr = repr; members = ms)) =
     let name = longName ids
     let inner = if container = "" then name else container + "." + name
     let arity = typars |> Option.map (fun (t: SynTyparDecls) -> t.TyparDecls.Length) |> Option.defaultValue 0
@@ -1657,7 +1915,15 @@ let private typeDefn ctx container (SynTypeDefn (typeInfo = SynComponentInfo (at
         match repr with
         | SynTypeDefnRepr.ObjectModel (members = rms) -> rms
         | _ -> []
-    { members ctx inner (reprMembers @ ms) with Declares = [ name ] }
+    let all = reprMembers @ ms
+    let own = fields (String.concat "." (ctx.Namespace :: ctx.Types)) repr (Option.toList ctor @ all)
+    let own =
+        match ctx.FieldsOf.TryGetValue own.Owner with
+        | true, before -> { own with Qualified = own.Qualified + before.Qualified }
+        | _ -> own
+    ctx.FieldsOf[own.Owner] <- own
+    let ctx = { ctx with Fields = own }
+    { members ctx inner all with Declares = [ name ] }
 
 let rec private decls ctx container (ds: SynModuleDecl list) =
     ds
@@ -1678,7 +1944,7 @@ and private moduleOrNamespace ctx (SynModuleOrNamespace (longId = ids; kind = ki
     let full = longName ids
     let ctx =
         if kind.IsModule then { ctx with Namespace = longName (List.truncate (ids.Length - 1) ids); Types = [ (List.last ids).idText ]; TypeAttributes = attributeUses (rangeText ctx.Lines) attrs }
-        else { ctx with Namespace = full; Types = []; TypeAttributes = [] }
+        else { ctx with Namespace = full; Types = []; Fields = FieldScope.empty; TypeAttributes = [] }
     let inner = decls ctx (if kind.IsModule then full else "") ds
     let declared =
         if kind.IsModule then
@@ -1860,7 +2126,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let lexemes = lex path lines
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labelsIn resolved tree; Binders = bindersIn tree; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty
