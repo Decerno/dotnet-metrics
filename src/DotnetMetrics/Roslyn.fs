@@ -38,6 +38,16 @@ let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =
 let pathOf (name: SyntaxNode -> string option) (n: SyntaxNode) =
     n.AncestorsAndSelf () |> Seq.choose name |> Seq.rev |> String.concat "."
 
+/// What the names under n that say something other than a value say, as
+/// says marks each node's.
+let nameUses (says: (SyntaxToken -> Syntax.NameUse -> unit) -> SyntaxNode -> unit) (n: SyntaxNode) =
+    let uses = Syntax.NameUses ()
+    let mark (t: SyntaxToken) said =
+        let p = t.GetLocation().GetLineSpan().StartLinePosition
+        Syntax.addUse uses (p.Line + 1) (p.Character + 1) said
+    for d in n.DescendantNodes () do says mark d
+    uses
+
 /// The type around a node, as owner names it, and the fields any of its
 /// declarations among nodes has: a partial type can have several, and a
 /// nested type has its own.

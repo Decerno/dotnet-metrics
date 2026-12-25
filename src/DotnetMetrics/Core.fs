@@ -51,6 +51,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Reach = None
       Tokens = u.Tokens
       BodyTokens = u.BodyTokens
+      Spellings = u.Spellings
       Term = u.Term
       References = u.References
       TestFacts = u.TestFacts }
@@ -109,7 +110,7 @@ let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved.none path source
 
-let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (repeated: RepeatedBody list) (tests: TestInventory) lints : Summary =
+let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (repeated: RepeatedBody list) parameterized (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Test)
     { Files = files.Length
@@ -133,6 +134,7 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
       RepeatedBodies = repeated |> List.filter (fun g -> g.Match = Exact) |> List.length
       QualifiersDifferBodies = repeated |> List.filter (fun g -> g.Match = QualifiersDiffer) |> List.length
       FieldRenamedBodies = repeated |> List.filter (fun g -> g.Match = FieldsRenamed) |> List.length
+      ParameterizedBodies = parameterized
       Tests = tests.Cases.Length
       TestFiles = tests.Cases |> List.distinctBy _.Place.Path |> List.length
       SimilarTests = tests.Similar.Length
@@ -305,13 +307,18 @@ let private clones limits candidates =
               { Clones.Place = place; Clones.Language = f.Language; Clones.Tokens = fn.BodyTokens } ]
 
 let private repeatedBodies limits candidates =
-    RepeatedBodies.find (int (Thresholds.get limits "repeated-bodies" "min-tokens"))
+    let minimum = int (Thresholds.get limits "repeated-bodies" "min-tokens")
+    let bodies: RepeatedBodies.Body list =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { RepeatedBodies.Place = place
                 RepeatedBodies.Container = fn.FieldOwner
                 RepeatedBodies.Language = f.Language
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
-                RepeatedBodies.Tokens = fn.BodyTokens } ]
+                RepeatedBodies.Tokens = fn.BodyTokens
+                RepeatedBodies.Spellings = fn.Spellings } ]
+    let repeated, seeds = RepeatedBodies.find minimum bodies
+    let parameterized = RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens")) bodies
+    RepeatedBodies.outside parameterized repeated, seeds, parameterized
 
 let private nearDuplicates limits candidates =
     let limit = Thresholds.get limits "duplicates"
@@ -427,7 +434,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.IncludeTests files
-    let repeated, repeatedSeeds = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
+    let repeated, repeatedSeeds, parameterized = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, families = timed "clones" (fun () -> clones limits candidates)
     let found =
@@ -461,7 +468,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated tests lints.Length
+      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated parameterized.Length tests lints.Length
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
@@ -475,6 +482,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       Clones = clones
       CloneFamilies = families
       RepeatedBodies = repeated
+      ParameterizedBodies = parameterized
       IncludeTests = opts.IncludeTests
       Tests = tests
       Cleanup = cleanup

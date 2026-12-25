@@ -206,6 +206,18 @@ let private repeatedSection (r: AnalysisResult) top =
                                 [ textCell (Report.bodyMatch g); textCell (Report.languageName g.Language); intCell g.TokenCount; intCell g.Definitions.Length; textCell (sites g.Definitions) ] ]
                       moreLine top r.RepeatedBodies.Length ]) ]
 
+let private parameterizedSection (r: AnalysisResult) top =
+    let sites = Report.sitesText (Report.isTestPlace r)
+    section "parameterized-bodies" "Parameterized bodies"
+        [ para (Report.parameterizedIntro r.Thresholds r.IncludeTests)
+          (if r.ParameterizedBodies.IsEmpty then em "none"
+           else
+               Many [ table sortable [ "Varies"; "Tokens"; "Copies"; "Definitions" ]
+                          [ for g in List.truncate top r.ParameterizedBodies ->
+                                [ textCell (Report.variations g); intCell g.TokenCount; intCell g.Instances.Length
+                                  textCell (sites (g.Instances |> List.map _.Definition)) ] ]
+                      moreLine top r.ParameterizedBodies.Length ]) ]
+
 let private clonesSection (r: AnalysisResult) top =
     let isTest = Report.isTestPlace r
     let members (f: CloneFamily) =
@@ -330,6 +342,7 @@ let render (r: AnalysisResult) top =
                     duplicatesSection r top
                     clonesSection r top
                     repeatedSection r top
+                    parameterizedSection r top
                     abstractionsSection r top
                     sharedRunsSection r top
                     testsSection r top

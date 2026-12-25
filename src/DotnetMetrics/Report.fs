@@ -267,7 +267,7 @@ let repeatedIntro (limits: Limits) inTests =
     "Exact groups match after renaming locals and blanking strings; two methods returning different strings can match. "
     + "Qualifiers-differ groups also match a field with and without this or Me. "
     + "Field-renamed groups also number fields declared on the containing type. "
-    + "Bodies that only read, write or return one name are left out. "
+    + "Bodies that only read, write or return one name are left out, and so are groups whose copies all belong to one parameterized group, which lists them. "
     + "Groups can overlap. Most tokens repeated first. "
     + (if minTokens > 1.0 then copiesScope inTests $"{fmt minTokens} body tokens"
        elif inTests then "Test code included, marked (test); empty bodies aside."
@@ -302,6 +302,47 @@ let renderRepeatedBodies (r: AnalysisResult) top =
            + (r.RepeatedBodies |> List.truncate top |> List.map (fun g ->
                 $"| {bodyMatch g} | {languageName g.Language} | {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
            + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
+    + "\n"
+
+let parameterizedIntro (limits: Limits) inTests =
+    let minTokens = Thresholds.get limits "parameterized-bodies" "min-tokens"
+    "Whole bodies alike once calls (@) and type names (^) are numbered too, as fields (#) are, each name keeping its slot wherever it recurs. "
+    + "Alike structure can hide different operations: read the calls before sharing code. Most tokens repeated first. "
+    + copiesScope inTests $"{fmt minTokens} body tokens"
+
+/// The slots whose names differ between instances, with the names each takes.
+let variations (g: ParameterizedBody) =
+    let slots prefix select =
+        g.Instances
+        |> List.map select
+        |> List.transpose
+        |> List.mapi (fun i names -> i, List.distinctBy (Syntax.nameKey g.Language) names)
+        |> List.choose (fun (i, names) ->
+            if names.Length < 2 then None
+            else
+                let shown = names |> List.truncate sitesShown |> String.concat ", "
+                let more = if names.Length > sitesShown then $" and {names.Length - sitesShown} more" else ""
+                Some $"{prefix}{i} = {shown}{more}")
+    [ if g.Varies.HasFlag Varying.Calls then yield! slots "@" _.Calls
+      if g.Varies.HasFlag Varying.Types then yield! slots "^" _.Types
+      if g.Varies.HasFlag Varying.Fields then yield! slots "#" _.Fields ]
+    |> String.concat " / "
+
+/// The kinds of slot a group varies in, as JSON names them.
+let varyingKeys (v: Varying) =
+    [ if v.HasFlag Varying.Calls then "calls"
+      if v.HasFlag Varying.Types then "types"
+      if v.HasFlag Varying.Fields then "fields" ]
+
+let renderParameterizedBodies (r: AnalysisResult) top =
+    let sites = sitesText (isTestPlace r)
+    "## Parameterized bodies\n\n" + parameterizedIntro r.Thresholds r.IncludeTests + "\n\n"
+    + (if r.ParameterizedBodies.IsEmpty then "_none_\n"
+       else
+           "| Varies | Tokens | Copies | Definitions |\n|---|---|---|---|\n"
+           + (r.ParameterizedBodies |> List.truncate top |> List.map (fun g ->
+                $"| {cell (variations g)} | {g.TokenCount} | {g.Instances.Length} | {cell (sites (g.Instances |> List.map _.Definition))} |\n") |> lines)
+           + if r.ParameterizedBodies.Length > top then $"\n{r.ParameterizedBodies.Length - top} more in the JSON output.\n" else "")
     + "\n"
 
 let private windows n = plural n "window"
@@ -493,6 +534,7 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Exact repeated body groups", string s.RepeatedBodies
       "Qualifier-differing body groups", string s.QualifiersDifferBodies
       "Field-renamed body groups", string s.FieldRenamedBodies
+      "Parameterized body groups", string s.ParameterizedBodies
       "Tests", string s.Tests
       "Similar test pairs", string s.SimilarTests
       "Lint findings", string s.Lints ]
@@ -565,6 +607,7 @@ let render (r: AnalysisResult) top =
     + renderDuplicates r top
     + renderClones r top
     + renderRepeatedBodies r top
+    + renderParameterizedBodies r top
     + renderAbstractions r top
     + renderSharedRuns r top
     + renderTests r top

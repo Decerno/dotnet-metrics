@@ -296,6 +296,7 @@ let private bodyOf line r : RepeatedBodies.Body =
       Container = string r.Type
       Language = "csharp"
       SelfQualifiers = set [ "this" ]
+      Spellings = Map.empty
       Tokens =
         [| if r.Qualified then
                token BodyRole.SelfQualifier "this"
