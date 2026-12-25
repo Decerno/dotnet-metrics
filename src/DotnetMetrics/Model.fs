@@ -155,17 +155,29 @@ type Term =
       /// x = x + e: a parameter at a node goes at its copy too.
       Echoes: Echo array }
 
+/// What a body token names, as the field comparison reads it. A self
+/// qualifier is the this, Me or self before a field, followed by the dot.
+type BodyRole =
+    | Other = 0uy
+    | Local = 1uy
+    | Field = 2uy
+    | SelfQualifier = 3uy
+
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
-/// separator, as its language reads them, saying nothing copied alone.
+/// separator, as its language reads them, saying nothing copied alone. Only
+/// the field comparison reads Role.
 [<Struct>]
-type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool }
+type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool; Role: BodyRole }
 
 /// One definition as a language adapter reads it.
 type ParsedUnit =
     { Name: string
       Kind: string
       Container: string
+      /// The type whose fields its body reads: its namespace, the types around it
+      /// and how many type parameters each takes.
+      FieldOwner: string
       Line: int
       Column: int
       EndLine: int
@@ -233,6 +245,7 @@ type FunctionMetrics =
       SimpleName: string
       Kind: string
       Container: string
+      FieldOwner: string
       Line: int
       Column: int
       EndLine: int
@@ -361,7 +374,15 @@ type PatternSyntax =
     /// Statements on one line are parted by ;.
     | FSharp
 
-type RepeatedBody = { Language: string; TokenCount: int; Definitions: Place list }
+/// How the bodies of a repeated-body group match, locals renamed in each.
+type BodyMatch =
+    | Exact
+    /// The same fields, some reached through this, Me or a self identifier.
+    | QualifiersDiffer
+    /// Fields of the containing type renamed too.
+    | FieldsRenamed
+
+type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
 
 /// A code shape that recurs across definitions, with ?a, ?b and so on where its
 /// uses differ: one method with Arity parameters could replace every use.
@@ -495,7 +516,10 @@ type Summary =
       SharedRuns: int option
       Clones: int
       CloneFamilies: int
+      /// Repeated-body groups by how their bodies match.
       RepeatedBodies: int
+      QualifiersDifferBodies: int
+      FieldRenamedBodies: int
       Tests: int
       TestFiles: int
       SimilarTests: int

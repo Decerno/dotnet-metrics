@@ -12,6 +12,7 @@
 /// hold. VB has no local functions, so a unit has no helpers.
 module DotnetMetrics.VisualBasic
 
+open System
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.VisualBasic
 open Microsoft.CodeAnalysis.VisualBasic.Syntax
@@ -92,9 +93,71 @@ let private locals (n: SyntaxNode) =
     |> Seq.filter (fun s -> s <> "" && s |> Seq.forall (fun c -> System.Char.IsLetterOrDigit c || c = '_'))
     |> Set.ofSeq
 
+/// Does id, a field's name, name a member of an anonymous object too, as in
+/// New With {Price}, New With {Me.Price} and a query's Select x, Price?
+let private namesMember (id: IdentifierNameSyntax) =
+    let read: SyntaxNode =
+        match id.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Name, id) -> m
+        | _ -> id
+    match read.Parent with
+    | :? InferredFieldInitializerSyntax -> true
+    | :? ExpressionRangeVariableSyntax as v when isNull v.NameEquals ->
+        match v.Parent with
+        | :? SelectClauseSyntax as s -> s.Variables.Count > 1
+        | _ -> true
+    | _ -> false
+
 /// An identifier naming a parameter or a type.
 let private namesOther (id: IdentifierNameSyntax) =
     id.Parent :? NameColonEqualsSyntax || SyntaxFacts.IsInTypeOnlyContext id
+
+let private lower (name: string) = name.ToLowerInvariant ()
+
+let private ownerOf (t: TypeBlockSyntax) =
+    let arity (t: TypeBlockSyntax) = if isNull t.BlockStatement.TypeParameterList then 0 else t.BlockStatement.TypeParameterList.Parameters.Count
+    let names (n: NameSyntax) = n.DescendantTokens () |> Seq.map _.ValueText |> String.concat ""
+    t
+    |> pathOf (function
+        | :? NamespaceBlockSyntax as n -> Some (lower (names n.NamespaceStatement.Name))
+        | :? TypeBlockSyntax as t -> Some $"{lower t.BlockStatement.Identifier.ValueText}`{arity t}"
+        | _ -> None)
+
+let private fields (t: TypeBlockSyntax) =
+    seq {
+        for memberNode in t.Members do
+            match memberNode with
+            | :? FieldDeclarationSyntax as f ->
+                for d in f.Declarators do
+                    for v in d.Names do yield lower v.Identifier.ValueText
+            | :? PropertyStatementSyntax as p -> yield lower p.Identifier.ValueText
+            | :? PropertyBlockSyntax as p -> yield lower p.PropertyStatement.Identifier.ValueText
+            | _ -> ()
+    }
+
+let private reach (id: IdentifierNameSyntax) =
+    if namesOther id || namesMember id || id.Parent :? QualifiedNameSyntax then Elsewhere
+    else
+        match id.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Name, id) ->
+            match m.Expression with
+            | :? MeExpressionSyntax
+            | :? MyClassExpressionSyntax when m.IsKind SyntaxKind.SimpleMemberAccessExpression -> Through m.Expression
+            | _ -> Elsewhere
+        | :? NamedFieldInitializerSyntax as f when obj.ReferenceEquals (f.Name, id) -> Elsewhere
+        | _ -> Bare
+
+/// Where n names fields of the type around it. Only a name that n also
+/// declares needs the model: its own name, which a getter may assign its
+/// result to, and a setter's value are such names too, and a query declares
+/// names in more ways than locals reads.
+let private fieldRolesOf (model: Lazy<SemanticModel>) fields name (n: SyntaxNode) =
+    let declared = lazy (locals n |> Set.map lower |> Set.add "value" |> Set.add (lower name))
+    let queries = lazy (n.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
+    let isHidden name position = (declared.Value.Contains name || queries.Value) && hidden model.Value (fun _ -> false) name position
+    n.DescendantNodes ()
+    |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (lower id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
+    |> fieldRoles isHidden fields
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -333,8 +396,6 @@ let private bodyCode (n: SyntaxNode) =
     | _ -> Seq.empty
 
 // --- terms ----------------------------------------------------------------
-
-let private lower (name: string) = name.ToLowerInvariant ()
 
 /// A method of the file as a call reads it: how many arguments it takes, and
 /// its ByRef parameters' positions and names, lowered.
@@ -840,7 +901,7 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
-let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf model (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -852,10 +913,12 @@ let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedU
             ps @ (m.Statements |> Seq.collect tokensOf |> List.ofSeq)
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
+    let owner, fields = fieldsOf n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
+      FieldOwner = owner
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
@@ -871,7 +934,7 @@ let private unitOf (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedU
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize (locals n) code
-      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (bodyCode n |> Seq.map lowerNames)
+      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (fieldRolesOf model fields name n) (bodyCode n |> Seq.map lowerNames)
       Term = Some (termOf calls (locals n) n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
@@ -1073,6 +1136,7 @@ let private commentKinds =
 let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : ParsedFile =
     let tree = VisualBasicSyntaxTree.ParseText (source, parseOptions, path)
     let root = tree.GetRoot ()
+    let model = lazy (VisualBasicCompilation.Create("File", [ tree ]).GetSemanticModel (tree, false))
     let trivia = root.DescendantTrivia (fun _ -> true) |> Seq.filter (fun t -> commentKinds.Contains (t.Kind ())) |> List.ofSeq
     let codeLines =
         root.DescendantTokens ()
@@ -1106,7 +1170,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) model marks { Declared = byRefs nodes; Resolved = resolved })
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
