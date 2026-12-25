@@ -71,12 +71,30 @@ type FieldRoles = System.Collections.Generic.Dictionary<struct (int * int), Body
 
 let private qualifiers = set [ "."; "?." ]
 
+/// What a name says where it is not a value: a label (a named argument, an
+/// initializer's member, a record label), a type, or the method a call invokes.
+/// Where one name says two, the later case wins.
+type NameUse =
+    | Call = 0uy
+    | Label = 1uy
+    | TypeName = 2uy
+
+/// The names of a body that say something other than a value, by where they
+/// start: line and column.
+type NameUses = System.Collections.Generic.Dictionary<struct (int * int), NameUse>
+
+let addUse (uses: NameUses) line column (said: NameUse) =
+    match uses.TryGetValue (struct (line, column)) with
+    | true, known when known >= said -> ()
+    | _ -> uses[struct (line, column)] <- said
+
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls
 /// structure marked as such. A name after a qualifier, or at one of labels
 /// (a named argument, an initializer's member, a type), is never a local.
-/// fields changes nothing but roles.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (fields: FieldRoles) (tokens: Token seq) : BodyToken array =
+/// uses and fields change nothing but roles: a type or label is neither local
+/// nor field, and a call keeps its role only where it is neither.
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (uses: NameUses) (fields: FieldRoles) (tokens: Token seq) : BodyToken array =
     let ts = literals tokens |> Array.ofList
     ts
     |> Array.mapi (fun i t ->
@@ -88,10 +106,16 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int
                 && locals.Contains t.Text
                 && not (i > 0 && qualifiers.Contains ts[i - 1].Text)
                 && not (labels.Contains (t.Line, t.Column))
+            let at = struct (t.Line, t.Column)
             let role =
-                match fields.TryGetValue (struct (t.Line, t.Column)) with
-                | true, role -> role
-                | _ -> if local then BodyRole.Local else BodyRole.Other
+                match uses.TryGetValue at, fields.TryGetValue at with
+                | (true, NameUse.TypeName), _ -> BodyRole.TypeName
+                | (true, NameUse.Label), _ -> BodyRole.Other
+                | (true, NameUse.Call), (true, BodyRole.Other) -> BodyRole.Call
+                | _, (true, role) -> role
+                | _ when local -> BodyRole.Local
+                | (true, _), _ -> BodyRole.Call
+                | _ -> BodyRole.Other
             { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t; Role = role })
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")

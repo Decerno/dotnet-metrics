@@ -11,6 +11,7 @@
 module DotnetMetrics.CSharp
 
 open System
+open System.Collections.Generic
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open Microsoft.CodeAnalysis.CSharp.Syntax
@@ -188,6 +189,69 @@ let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
     n.DescendantNodes ()
     |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
     |> fieldRoles isHidden isOutside fields
+
+/// Names that read as calls but are worked out by the compiler.
+let private compileTime = set [ "nameof" ]
+
+/// Names in a type position that name no type of their own.
+let private contextualTypes = set [ "var"; "dynamic"; "nint"; "nuint"; "unmanaged"; "notnull" ]
+
+/// What each type the file declares holds that only its name reaches: static
+/// members, enum members and nested types, by type name.
+let private staticsOf (nodes: SyntaxNode seq) =
+    let statics = Dictionary<string, HashSet<string>> ()
+    let add (t: BaseTypeDeclarationSyntax) (names: string seq) =
+        let key = t.Identifier.ValueText
+        if not (statics.ContainsKey key) then statics[key] <- HashSet<string> ()
+        statics[key].UnionWith names
+    let isStatic (m: MemberDeclarationSyntax) =
+        m.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.StaticKeyword || t.IsKind SyntaxKind.ConstKeyword)
+    for n in nodes do
+        match n with
+        | :? EnumDeclarationSyntax as e -> add e (e.Members |> Seq.map _.Identifier.ValueText)
+        | :? TypeDeclarationSyntax as t ->
+            add t [ for m in t.Members do
+                        match m with
+                        | :? BaseTypeDeclarationSyntax as t -> yield t.Identifier.ValueText
+                        | :? DelegateDeclarationSyntax as d -> yield d.Identifier.ValueText
+                        | _ when isStatic m ->
+                            match m with
+                            | :? MethodDeclarationSyntax as m -> yield m.Identifier.ValueText
+                            | :? PropertyDeclarationSyntax as p -> yield p.Identifier.ValueText
+                            | :? BaseFieldDeclarationSyntax as f -> for v in f.Declaration.Variables -> v.Identifier.ValueText
+                            | _ -> ()
+                        | _ -> () ]
+        | _ -> ()
+    statics
+
+/// What a name under n says, other than a value: a label, the method an
+/// invocation names, or a type. A namespace or containing type before a type
+/// is a label, and so is the receiver of a member that a type of the file
+/// declares static under that receiver's name: `Color.FromName(s)` reaches
+/// the type even where a property is named Color too. A pattern or case of one
+/// name reads as a constant: it is a type only where the file declares it.
+let private says (statics: Dictionary<string, HashSet<string>>) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+    match n with
+    | :? SimpleNameSyntax as name when (match name.Parent with :? QualifiedNameSyntax as q -> obj.ReferenceEquals (q.Left, name) | _ -> false) -> mark name.Identifier NameUse.Label
+    | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
+        mark name.Identifier (if contextualTypes.Contains name.Identifier.ValueText then NameUse.Label else NameUse.TypeName)
+    | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
+    | :? IdentifierNameSyntax as id when (id.Parent :? ConstantPatternSyntax || id.Parent :? CaseSwitchLabelSyntax) && statics.ContainsKey id.Identifier.ValueText ->
+        mark id.Identifier NameUse.TypeName
+    | :? InvocationExpressionSyntax as call ->
+        match call.Expression with
+        | :? SimpleNameSyntax as s when not (compileTime.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? MemberAccessExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
+        | :? MemberBindingExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
+        | _ -> ()
+    | :? MemberAccessExpressionSyntax as m ->
+        match m.Expression with
+        | :? IdentifierNameSyntax as receiver ->
+            match statics.TryGetValue receiver.Identifier.ValueText with
+            | true, members when members.Contains m.Name.Identifier.ValueText -> mark receiver.Identifier NameUse.Label
+            | _ -> ()
+        | _ -> ()
+    | _ -> ()
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -784,7 +848,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf model (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf model statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -823,7 +887,8 @@ let private unitOf fieldsOf model (marks: Set<string>) (n: SyntaxNode) : ParsedU
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (fieldRolesOf model fields n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf model fields n) (bodyCode helperSpans n)
+      Spellings = Map.empty
       Term = Some (termOf ls (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
@@ -1049,7 +1114,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model (staticsOf nodes) marks)
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
