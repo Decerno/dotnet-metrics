@@ -938,7 +938,8 @@ let private bindersIn (tree: ParsedInput) : Binders =
             match e with
             | SynExpr.LetOrUse (isRecursive = isRec; bindings = bs; body = body) ->
                 for SynBinding (headPat = head) as b in bs do
-                    let ranges = head.Range :: body.Range :: (if isRec then bs |> List.map (bindingExpr >> _.Range) else [])
+                    // one range for a recursive name: one for each binding would be quadratic
+                    let ranges = if isRec then [ e.Range ] else [ head.Range; body.Range ]
                     match head with
                     | SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]); argPats = SynArgPats.Pats args) when args.IsEmpty || Char.IsLower name.idText[0] || hasArgs b ->
                         add Another ranges name.idText

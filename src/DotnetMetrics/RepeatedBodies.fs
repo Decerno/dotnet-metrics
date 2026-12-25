@@ -37,7 +37,7 @@ let private plumbing = set [ ";"; "="; "<-" ]
 
 let private reaches = set [ "("; "["; "."; "?." ]
 
-let private isName (text: string) = text <> "" && (System.Char.IsLetter text[0] || text[0] = '_' || text[0] = '@')
+let private isName (text: string) = text <> "" && (System.Char.IsLetter text[0] || text[0] = '_' || text[0] = '@' || text[0] = '`')
 
 /// The tokens left once each self qualifier and its dot, such as this., is dropped.
 let private unqualified (selfQualifiers: Set<string>) (tokens: BodyToken array) =
@@ -70,6 +70,7 @@ let private trivial (body: Body) =
     let ts = withoutSelves body.Tokens |> unqualified body.SelfQualifiers
     // F# assigns with <-: its = compares
     let plumbing = if language = "fsharp" then plumbing.Remove "=" else plumbing
+    let compares (t: BodyToken) = t.Role = BodyRole.Comparison
     // F# applies a name to what follows it; C# and VB call, index or reach
     // into it only with a bracket or a dot, and a property's accessors follow
     // each other with nothing between
@@ -80,9 +81,9 @@ let private trivial (body: Body) =
     let plain i =
         let t = ts[i]
         if t.Local || isName t.Text && not t.Structure then not (used i)
-        else t.Structure || plumbing.Contains t.Text
+        else t.Structure || plumbing.Contains t.Text && not (compares t)
     let names = ts |> Array.filter (fun t -> not t.Local && not t.Structure && isName t.Text) |> Array.distinctBy _.Text
-    let assignments = ts |> Array.filter (fun t -> t.Text = "=" || t.Text = "<-") |> Array.length
+    let assignments = ts |> Array.filter (fun t -> (t.Text = "=" || t.Text = "<-") && not (compares t)) |> Array.length
     assignments <= 1
     && names.Length >= 1
     && names.Length <= 1 + assignments
@@ -111,10 +112,10 @@ let private numbered (prefixes: string array) (ts: BodyToken array) =
         |> String.concat "\u0000"
     key, names
 
-/// Prefixes by role: Other, Local, Field, SelfQualifier.
-let private fieldPrefixes = [| null; "$"; "#"; null |]
+/// Prefixes by role: Other, Local, Field, SelfQualifier, Comparison.
+let private fieldPrefixes = [| null; "$"; "#"; null; null |]
 
-let private spelledPrefixes = [| null; "$"; null; null |]
+let private spelledPrefixes = [| null; "$"; null; null; null |]
 
 /// Fields and locals numbered apart, with the field names in slot order.
 let private fieldKey (body: Body) =

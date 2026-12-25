@@ -159,6 +159,14 @@ let private fieldRolesOf (model: Lazy<SemanticModel>) fields name (n: SyntaxNode
     |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (lower id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
     |> fieldRoles isHidden fields
 
+/// Marks each = in n that compares, as in Return Low = 0 or Case = 0.
+let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
+    for t in n.DescendantTokens () do
+        if t.IsKind SyntaxKind.EqualsToken && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalCaseClauseSyntax) then
+            let { Line = line; Column = column } = token t
+            roles[struct (line, column)] <- BodyRole.Comparison
+    roles
+
 // --- decisions and flow ---------------------------------------------------
 
 let private decision (n: SyntaxNode) =
@@ -934,7 +942,7 @@ let private unitOf fieldsOf model (marks: Set<string>) (calls: Calls) (n: Syntax
       Flow = flow noHelpers n
       Lloc = lloc n
       Tokens = normalize (locals n) code
-      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (fieldRolesOf model fields name n) (bodyCode n |> Seq.map lowerNames)
+      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (fieldRolesOf model fields name n |> markComparisons n) (bodyCode n |> Seq.map lowerNames)
       Term = Some (termOf calls (locals n) n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
