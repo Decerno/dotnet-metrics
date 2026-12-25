@@ -147,6 +147,12 @@ let private reach (id: IdentifierNameSyntax) =
         | :? NamedFieldInitializerSyntax as f when obj.ReferenceEquals (f.Name, id) -> Elsewhere
         | _ -> Bare
 
+/// A For's or Catch's variable may be declared there, though it is written as
+/// a read is.
+let private declares (t: SyntaxToken) =
+    let declaresRead (n: SyntaxNode) = n :? ForOrForEachStatementSyntax || n :? CatchStatementSyntax
+    if t.IsKind SyntaxKind.IdentifierToken && (not (t.Parent :? IdentifierNameSyntax) || declaresRead t.Parent.Parent) then Some (lower t.ValueText) else None
+
 /// Where n names fields of the type around it. Only a name that n also
 /// declares needs the model: its own name, which a getter may assign its
 /// result to, and a setter's value are such names too, and a query declares
@@ -154,10 +160,16 @@ let private reach (id: IdentifierNameSyntax) =
 let private fieldRolesOf (model: Lazy<SemanticModel>) fields name (n: SyntaxNode) =
     let declared = lazy (locals n |> Set.map lower |> Set.add "value" |> Set.add (lower name))
     let queries = lazy (n.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
-    let isHidden name position = (declared.Value.Contains name || queries.Value) && hidden model.Value (fun _ -> false) name position
+    let isHidden name (id: SyntaxNode) =
+        let at position = hidden model.Value (fun _ -> false) name position
+        // the model sees no local of the body from inside a With's own line
+        let atWith () = id.Ancestors () |> Seq.tryPick (function :? WithStatementSyntax as w -> Some (at w.SpanStart) | _ -> None) |> Option.defaultValue false
+        (declared.Value.Contains name || queries.Value) && (at id.SpanStart || atWith ())
+    let isFunction (d: SyntaxNode) = d :? LambdaExpressionSyntax
+    let isOutside = if n.DescendantNodes () |> Seq.exists isFunction then outsideFunctions isFunction declares n else fun _ _ -> false
     n.DescendantNodes ()
     |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (lower id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
-    |> fieldRoles isHidden fields
+    |> fieldRoles isHidden isOutside fields
 
 /// Marks each = in n that compares, as in Return Low = 0 or Case = 0.
 let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =

@@ -17,7 +17,7 @@ type Body =
       SelfQualifiers: Set<string>
       Tokens: BodyToken array }
 
-let private number (ids: Dictionary<string, int>) name =
+let private number (ids: Dictionary<'name, int>) name =
     match ids.TryGetValue name with
     | true, i -> i
     | _ ->
@@ -112,10 +112,21 @@ let private numbered (prefixes: string array) (ts: BodyToken array) =
         |> String.concat "\u0000"
     key, names
 
-/// Prefixes by role: Other, Local, Field, SelfQualifier, Comparison.
-let private fieldPrefixes = [| null; "$"; "#"; null; null |]
+/// Prefixes by role: Other, Local, Field, SelfQualifier, Comparison, Self.
+let private fieldPrefixes = [| null; "$"; "#"; null; null; "this" |]
 
-let private spelledPrefixes = [| null; "$"; null; null; null |]
+/// The key of copies to report. The original key takes a name for a local
+/// wherever the body declares a local of that name; here it is one only where
+/// it is bound, and a self identifier is another than a local of its name.
+let private reportedKey (body: Body) =
+    let locals = Dictionary<struct (bool * string), int> ()
+    body.Tokens
+    |> Array.map (fun t ->
+        if not t.Local || t.Role = BodyRole.Field || t.Role = BodyRole.Other then t.Text
+        else
+            let self = t.Role = BodyRole.SelfQualifier || t.Role = BodyRole.Self
+            "$" + string (number locals (struct (self, bare t.Text))))
+    |> String.concat "\u0000"
 
 /// Fields and locals numbered apart, with the field names in slot order.
 let private fieldKey (body: Body) =
@@ -130,10 +141,10 @@ let private group language count kind sites =
     if places.Length < 2 then None
     else Some { Language = language; TokenCount = count; Match = kind; Definitions = places }
 
-/// Each exact group, and whether its body is trivial.
-let private exactGroups (bodies: Body seq) =
+/// Each group of one key, and whether its body is trivial.
+let private exactGroups key (bodies: Body seq) =
     bodies
-    |> Seq.groupBy (fun b -> b.Language, exactKey b)
+    |> Seq.groupBy (fun b -> b.Language, key b)
     |> Seq.choose (fun ((language, _), copies) ->
         let first = Seq.head copies
         group language first.Tokens.Length Exact (copies |> Seq.map _.Place) |> Option.map (fun g -> g, Seq.forall trivial copies))
@@ -146,10 +157,11 @@ type private Site = { Body: Body; Names: string list; Variant: string }
 /// Sites that can be one group, and which slot each type's bodies use a field in.
 type private Cluster = { Sites: ResizeArray<Site>; Slots: Dictionary<struct (string * string * string), int> }
 
-/// Adds s to cluster, unless its type's bodies there use one of its fields in
-/// a different slot: that swaps or shifts fields, and is different code, not
-/// a renaming.
-let private joins (cluster: Cluster) (s: Site) =
+/// Adds copies, alike in type, fields and variant, to cluster, unless its
+/// type's bodies there use one of its fields in a different slot: that swaps
+/// or shifts fields, and is different code, not a renaming.
+let private joins (cluster: Cluster) (copies: Site array) =
+    let s = copies[0]
     let slots = s.Names |> List.mapi (fun slot name -> struct (s.Body.Place.Path, s.Body.Container, name), slot)
     let agrees =
         slots |> List.forall (fun (field, slot) ->
@@ -157,33 +169,40 @@ let private joins (cluster: Cluster) (s: Site) =
             | true, known -> known = slot
             | _ -> true)
     if agrees then
-        cluster.Sites.Add s
+        cluster.Sites.AddRange copies
         for field, slot in slots do cluster.Slots[field] <- slot
     agrees
 
 let private emptyCluster () = { Sites = ResizeArray (); Slots = Dictionary () }
 
+let private byPlace (s: Site) = Clones.byPlace s.Body.Place
+
+/// The sites that join any cluster together, in order of the first of each.
+let private alike (sites: Site seq) =
+    sites
+    |> Seq.groupBy (fun s -> s.Variant, s.Body.Place.Path, s.Body.Container, s.Names)
+    |> Seq.map (snd >> Array.ofSeq)
+
 /// The groups of sites of more than one variant, no site in two. Two variants
 /// left out could not have been a group: a site takes partners of other
 /// variants before copies of its own, which might rule those partners out.
 let private clusters (sites: Site seq) =
-    let sites = sites |> Seq.sortBy (fun s -> Clones.byPlace s.Body.Place) |> Seq.toArray
     let differ (cluster: Cluster) = cluster.Sites |> Seq.exists (fun s -> s.Variant <> cluster.Sites[0].Variant)
     let found = ResizeArray<Cluster> ()
-    for s in sites do
-        if not (found.Exists (fun c -> joins c s)) then
+    for copies in sites |> Seq.sortBy byPlace |> alike do
+        if not (found.Exists (fun c -> joins c copies)) then
             let cluster = emptyCluster ()
-            joins cluster s |> ignore
+            joins cluster copies |> ignore
             found.Add cluster
-    let grouped, alike = found |> Seq.toArray |> Array.partition differ
-    let left = alike |> Seq.collect _.Sites |> Seq.groupBy _.Variant |> Seq.map (fun (variant, ss) -> variant, LinkedList<Site> ss) |> Seq.toArray
+    let grouped, single = found |> Seq.toArray |> Array.partition differ
+    let left = single |> Seq.collect _.Sites |> Seq.groupBy _.Variant |> Seq.map (fun (variant, ss) -> variant, LinkedList<Site array> (alike ss)) |> Seq.toArray
     let regrouped =
         [ for variant, same in left do
               while same.Count > 0 do
                   let cluster = emptyCluster ()
                   joins cluster same.First.Value |> ignore
                   same.RemoveFirst ()
-                  let take (from: LinkedList<Site>) =
+                  let take (from: LinkedList<Site array>) =
                       let mutable node = from.First
                       while not (isNull node) do
                           let next = node.Next
@@ -193,35 +212,32 @@ let private clusters (sites: Site seq) =
                   if differ cluster then
                       take same
                       cluster ]
-    Seq.append grouped regrouped |> Seq.map (fun c -> List.ofSeq c.Sites) |> List.ofSeq
+    Seq.append grouped regrouped |> Seq.map (fun c -> c.Sites |> Seq.sortBy byPlace |> List.ofSeq) |> List.ofSeq
 
 let private fieldGroups minimum (bodies: Body seq) =
     bodies
     |> Seq.filter (fun b -> b.Tokens |> Array.exists (fun t -> t.Role = BodyRole.Field) && not (trivial b))
     |> Seq.choose (fun b ->
         let key, count, names = fieldKey b
-        if count < minimum then None else Some ((b.Language, key, count), { Body = b; Names = names; Variant = exactKey b }))
+        if count < minimum then None else Some ((b.Language, key, count), { Body = b; Names = names; Variant = reportedKey b }))
     |> Seq.groupBy fst
     |> Seq.collect (fun ((language, _, count), copies) ->
         let sites = copies |> Seq.map snd |> List.ofSeq
         clusters sites
         |> List.choose (fun sites ->
-            // the exact comparison takes a field for a local that another part of the body declares
-            let spelled s = fst (numbered spelledPrefixes s.Body.Tokens)
-            let same by = sites |> List.forall (fun s -> by s = by sites.Head)
-            let kind = if not (same (fun s -> String.concat "\u0000" s.Names)) then FieldsRenamed elif same spelled then Exact else QualifiersDiffer
+            let kind = if sites |> List.exists (fun s -> s.Names <> sites.Head.Names) then FieldsRenamed else QualifiersDiffer
             group language count kind (sites |> List.map _.Body.Place)))
     |> Seq.toArray
 
 /// Groups of two or more definitions of one language sharing a body of at
 /// least minTokens, all kinds ranked by the tokens repeated beyond the first
-/// copy: those to report, then every exact group, the trivial too, which
-/// still seed the statement run search. An exact group within a group of the
+/// copy: those to report, then every group exact by the original key, the
+/// trivial too, which still seed the statement run search. An exact group within a group of the
 /// same fields is reported as part of it.
 let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
     let minimum = max 1 minTokens
     let bodies = bodies |> Seq.filter (fun b -> b.Tokens.Length >= minimum) |> Seq.toArray
-    let exact = exactGroups bodies
+    let exact = exactGroups reportedKey bodies
     let byField = fieldGroups minimum bodies
     // no body is in two field groups
     let sameFields = Dictionary<Place, int> ()
@@ -235,4 +251,4 @@ let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
         |> Seq.filter (fun (g, isTrivial) -> not isTrivial && not (within g))
         |> Seq.map fst
     let groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
-    groups, (exact |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq)
+    groups, (exactGroups exactKey bodies |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq)

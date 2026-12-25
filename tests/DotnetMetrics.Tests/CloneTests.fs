@@ -683,6 +683,92 @@ type Store(first: IStore) as self =
                 Check.equal (List.exactlyOne r.RepeatedBodies).Match Exact ""
                 Check.equal r.Summary.RepeatedBodies 1 ""
             }
+            test "fields that lambda parameters are named like keep their names in an exact copy" {
+                let kinds f g = (analyze [ "A.cs", $"class S {{ int x, z; int F(int[] ys) => {f}; int G(int[] ys) => {g}; }}" ]).RepeatedBodies |> List.map _.Match
+                Check.equal (kinds "x + ys.Sum(x => x * 2)" "z + ys.Sum(z => z * 2)") [ FieldsRenamed ] "renamed"
+                Check.isEmpty (kinds "(x - z) + ys.Sum(x => x * 2) + ys.Sum(z => z * 3)" "(z - x) + ys.Sum(z => z * 2) + ys.Sum(x => x * 3)") "swapped"
+                Check.equal (kinds "ys.Sum(x => x * 2) + 1" "ys.Sum(z => z * 2) + 1") [ Exact ] "locals only"
+            }
+            test "a copy whose field is inherited or in another file stays exact beside a lambda parameter of its name" {
+                let run name k = $"int {name}(int[] ys, int {k}) => x + ys.Sum(x => x * {k});"
+                let names files = (analyze files).RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name |> List.sort)
+                Check.equal (names [ "A.cs", "class S { int x; " + run "F" "k" + " } class T : Base { " + run "G" "j" + " }" ]) [ Exact, [ "S.F"; "T.G" ] ] "inherited"
+                Check.equal (names [ "P1.cs", "partial class P { int x; " + run "F" "k" + " }"; "P2.cs", "partial class P { " + run "G" "k" + run "H" "k" + " }" ]) [ Exact, [ "P.F"; "P.G"; "P.H" ] ] "another file"
+                let fs = "module M =\n    let name = Some \"a\"\n    let get () = match name with Some name -> name.Length + 77 | None -> 0\ntype U (name: string option) =\n    member _.Get () = match name with Some name -> name.Length + 77 | None -> 0\n"
+                Check.equal (names [ "M.fs", fs ] |> List.map fst) [ Exact ] "F# module value"
+                let parameters = "class S { int x; " + "int I(int[] ys) => x + ys.Sum(x => x * 2); } class T { int G(int[] ys, int a) => a + ys.Sum(a => a * 2); int H(int[] ys, int b) => b + ys.Sum(b => b * 2); }"
+                Check.equal (names [ "A.cs", parameters ]) [ Exact, [ "T.G"; "T.H" ] ] "parameters"
+            }
+            test "a name is a field or a parameter by where it is bound, not by its other uses" {
+                let names path source = (analyze [ path, source ]).RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name |> List.sort)
+                let get (name: string) = $"match {name} with Some {name} -> {name}.Length + 77 | None -> 0"
+                let name, other = get "name", get "other"
+                let fs = $"module M =\n    let get (name: string option) = {name}\n    let put (other: string option) = {other}\ntype U (name: string option) =\n    member _.Get () = {name}\n"
+                Check.equal (names "M.fs" fs) [ Exact, [ "M.M.get"; "M.M.put" ] ] "F#"
+                let sum name parameter = $"int {name}(int[] ys, int {parameter}) => {parameter} + ys.Sum({parameter} => {parameter} * 2);"
+                Check.equal (names "A.cs" ("class S { int x; int F(int[] ys) => x + ys.Sum(x => x * 2); } class T { " + sum "G" "x" + sum "H" "z" + " }")) [ Exact, [ "T.G"; "T.H" ] ] "C#"
+                let vb name parameter = $"Function {name}(ys As Integer(), {parameter} As Integer) As Integer\nReturn {parameter} * 3 + ys.Length\nEnd Function\n"
+                Check.equal (names "A.vb" ("Class S\nPrivate x As Integer\nFunction F(ys As Integer()) As Integer\nReturn x * 3 + ys.Length\nEnd Function\nEnd Class\nClass T\n" + vb "G" "x" + vb "H" "z" + "End Class")) [ Exact, [ "T.G"; "T.H" ] ] "VB"
+            }
+            test "a local stays one beside a lambda parameter of its name, however it is declared" {
+                let cs body = "A.cs", (fun x -> $"int {x}F(int[] xs, int n) {{ {(body: string -> string) x} }}"), (fun (ms: string) -> "class S { " + ms + " }")
+                let vb body = "A.vb", (fun x -> $"Function {x}F(xs As Integer(), n As Integer) As Integer\n{(body: string -> string) x}\nEnd Function\n"), (fun (ms: string) -> "Class S\n" + ms + "End Class")
+                let vbLambda x = $"Foo(xs.Select(Function({x}) {x} + 1))\n"
+                for path, method, wrap in
+                    [ cs (fun x -> $"G(xs.Select({x} => {x} + 1)); return H(from a in xs join z in xs on a equals z into {x} select a + {x}.Count());")
+                      cs (fun x -> $"int {x} = n; return g(); int g() {{ return {x} + xs.Sum({x} => {x} * 9105); }}")
+                      vb (fun x -> vbLambda x + $"Return Bar(From a In xs Group Join z In xs On a Equals z Into {x} = Group Select a + {x}.Count())")
+                      vb (fun x -> vbLambda x + $"For [{x}] = 1 To 2\nFoo({x} + 1)\nNext\nReturn 1")
+                      vb (fun x -> vbLambda x + $"For Each {x} In xs\nFoo({x} + 1)\nNext\nReturn 1")
+                      vb (fun x -> vbLambda x + $"Try\nFoo(1)\nCatch {x} As Exception\nFoo({x})\nEnd Try\nReturn 1") ] do
+                    let r = analyze [ path, wrap (method "low" + method "high") ]
+                    Check.isNonEmpty r.RepeatedBodies (method "low")
+                    Check.isEmpty (r.RepeatedBodies |> List.filter (fun g -> g.Match <> Exact)) (method "low")
+            }
+            test "a VB With reads the local, not a field of its name" {
+                let run name (local: string) = $"Function {name}(s As String) As Integer\nDim {local} = s\nWith {local}\nReturn .Length + 1\nEnd With\nEnd Function\n"
+                let r = analyze [ "A.vb", "Class D\nPrivate low, high As Integer\n" + run "A" "low" + run "B" "high" + "End Class" ]
+                Check.equal (r.RepeatedBodies |> List.map _.Match) [ Exact ] ""
+            }
+            test "an F# self identifier is itself whether or not it reads a field" {
+                let kinds body = (analyze [ "M.fs", "module M\ntype T (port: int) =\n    member val Size = 1 with get, set\n    member this.Run (n: int) = n + 1\n" + body ]).RepeatedBodies |> List.map _.Match
+                Check.equal (kinds "    member this.A (n: int) = this.Size * 2 + this.Run n\n    member this.B (n: int) = port * 2 + this.Run n\n") [ FieldsRenamed ] "a method of its own"
+                Check.equal (kinds "    member this.A (f: (int -> int) -> int) = this.Size + f (fun this -> this * 7)\n    member this.B (f: (int -> int) -> int) = this.Size + f (fun a -> a * 7)\n") [ Exact ] "a lambda's parameter of its name"
+            }
+            test "names F# computation expressions, patterns and loops bind are locals" {
+                let kinds body = (analyze [ "M.fs", "module M\nlet f run = " + body "one" + "\nlet g run = " + body "two" + "\n" ]).RepeatedBodies |> List.map _.Match
+                for body in
+                    [ fun x -> $"async {{ let! {x} = run 1\n                    return {x} + 1 }}"
+                      fun x -> $"async {{ use! {x} = run 1\n                    return {x} + 1 }}"
+                      fun x -> $"async {{ let! {x} = run 1\n                    and! k = run 2\n                    return {x} + k }}"
+                      fun x -> $"async {{ match! run 1 with {x} -> return {x} + 1 }}"
+                      fun x -> $"[ for {x} in run 1 do yield {x} + 1 ]"
+                      fun x -> $"for {x} in 1 .. 9 do run ({x} + 1)"
+                      fun x -> $"for {x} = 1 to 9 do run ({x} + 1)"
+                      fun x -> $"run 1 |> Seq.map (function Some {x} -> {x} + 1 | None -> 0)"
+                      fun x -> $"try run 1 with {x} -> raise (exn (\"\", {x}))"
+                      fun x -> $"query {{ for {x} in run 1 do\n                    where ({x} > 1)\n                    select ({x} + 1) }}"
+                      fun x -> $"let inline {x} k = k + 1 in {x} (run 1)"
+                      fun x -> $"let ({x}, _) as k = run 1 in {x} + fst k" ] do
+                    Check.equal (kinds body) [ Exact ] (body "x")
+            }
+            test "an F# member passing on itself is no copy of one passing on a parameter" {
+                let kinds self a b = (analyze [ "M.fs", $"module M\ntype T () =\n    member val X = 1 with get, set\n    member this.A (g: T -> int, o: T) = this.X * 3 + g {a}\n    member {self}.B (g: T -> int, o: T) = {self}.X * 3 + g {b}\n" ]).RepeatedBodies |> List.map _.Match
+                Check.isEmpty (kinds "this" "this" "o") "itself and a parameter"
+                Check.equal (kinds "self" "this" "self") [ Exact ] "itself, under another name"
+            }
+            test "an F# join's name is seen in the right key alone, and after a plain join" {
+                let two kind left right last into =
+                    let run name field = $"    member _.{name} (xs: int list, ys: int list) =\n        query {{ for x in xs do\n                {kind} port in ys on (x + {left field} = {right field}){into}\n                select (x, {last field}) }}\n"
+                    (analyze [ "M.fs", "module M\ntype T (port: int, spare: int) =\n" + run "A" "port" + run "B" "spare" ]).RepeatedBodies |> List.map _.Match
+                let field, fixedName = id, (fun (_: string) -> "1")
+                for kind, into in [ "join", ""; "groupJoin", " into g"; "leftOuterJoin", " into g" ] do
+                    Check.equal (two kind field fixedName fixedName into) [ FieldsRenamed ] $"{kind}, left key"
+                    Check.isEmpty (two kind fixedName field fixedName into) $"{kind}, right key"
+                Check.isEmpty (two "join" fixedName fixedName field "") "after a join"
+                for kind in [ "groupJoin"; "leftOuterJoin" ] do
+                    Check.equal (two kind fixedName fixedName field " into g") [ FieldsRenamed ] $"after a {kind}"
+            }
             test "an exact group is reported whichever copy comes first" {
                 let own = "type A = { X: int } with member this.Get () = this.X\n"
                 let inherited name = $"type {name} () =\n    inherit Base ()\n    member this.Get () = this.X\n"
@@ -715,6 +801,17 @@ type Store(first: IStore) as self =
                 let clock = System.Diagnostics.Stopwatch.StartNew ()
                 let groups, _ = RepeatedBodies.find 1 bodies
                 Check.equal (groups |> List.countBy _.Match) [ QualifiersDiffer, count ] ""
+                Check.isTrue (clock.Elapsed.TotalSeconds < 5.0) $"{clock.Elapsed}"
+            }
+            test "thousands of copies that swap two fields report in near-linear time" {
+                let body line first second : RepeatedBodies.Body =
+                    { Place = place "A.cs" line line; Language = "csharp"; Container = "A"; SelfQualifiers = set [ "this" ]
+                      Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |] }
+                let count = 10000
+                let bodies = [ for i in 0 .. count - 1 do body (2 * i + 1) "low" "high"; body (2 * i + 2) "high" "low" ]
+                let clock = System.Diagnostics.Stopwatch.StartNew ()
+                let groups, _ = RepeatedBodies.find 1 bodies
+                Check.equal (groups |> List.map (fun g -> g.Match, g.Definitions.Length)) [ Exact, count; Exact, count ] ""
                 Check.isTrue (clock.Elapsed.TotalSeconds < 5.0) $"{clock.Elapsed}"
             }
             test "field matching leaves clone tokens as they were" {

@@ -877,8 +877,8 @@ let private (|Into|_|) e =
     | _ -> None
 
 /// The names a query's join, groupJoin and into declare, which read as
-/// arguments: each with where it stands, and from where on the query sees it.
-/// A join's source, before its on, doesn't.
+/// arguments: each with where the query sees it. A join's own name is seen in
+/// the right key of its condition and, unless an into follows, after it.
 let private queryNames (query: SynExpr) =
     let rec names e =
         match e with
@@ -887,14 +887,22 @@ let private queryNames (query: SynExpr) =
         | SynExpr.Typed (expr = inner) -> names inner
         | SynExpr.Tuple (exprs = es) -> List.collect names es
         | _ -> []
+    let after (r: range) = Range.mkRange r.FileName r.End query.Range.End
+    let rec rightKey e =
+        match e with
+        | SynExpr.Paren (expr = inner) -> rightKey inner
+        | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true); argExpr = right) -> right.Range
+        | _ -> e.Range
     [ for o in everything (function Query _ -> false | _ -> true) query do
           match o with
           | :? SynExpr as e ->
               match e with
-              | SynExpr.JoinIn (lhsExpr = SynExpr.App (argExpr = joined); rhsExpr = (Into (SynExpr.App (argExpr = condition), _) | SynExpr.App (argExpr = condition))) ->
-                  for name in names joined do name, joined.Range, condition.Range
+              | SynExpr.JoinIn (lhsExpr = SynExpr.App (argExpr = joined); rhsExpr = Into (SynExpr.App (argExpr = condition), _)) ->
+                  for name in names joined do name, [ joined.Range; rightKey condition ]
+              | SynExpr.JoinIn (lhsExpr = SynExpr.App (argExpr = joined); rhsExpr = SynExpr.App (argExpr = condition)) ->
+                  for name in names joined do name, [ joined.Range; rightKey condition; after condition.Range ]
               | Into (_, grouped) ->
-                  for name in names grouped do name, grouped.Range, grouped.Range
+                  for name in names grouped do name, [ grouped.Range; after grouped.Range ]
               | _ -> ()
           | _ -> () ]
 
@@ -902,7 +910,7 @@ let private bindersIn (tree: ParsedInput) : Binders =
     let found = ResizeArray<string * (range * Bound)> ()
     let add bound (ranges: range list) (name: string) = for r in ranges do found.Add (name, (r, bound))
     let receivers bound (bs: SynBinding seq) =
-        for b in bs do receiverOf b |> Option.iter (add bound [ (bindingExpr b).Range ])
+        for SynBinding (headPat = head) as b in bs do receiverOf b |> Option.iter (add bound [ head.Range; (bindingExpr b).Range ])
     let rec memberBindings (ms: SynMemberDefn list) =
         ms
         |> List.collect (function
@@ -947,7 +955,7 @@ let private bindersIn (tree: ParsedInput) : Binders =
             | SynExpr.Lambda (parsedData = Some (ps, _)) -> ps |> Seq.collect (patternNames true) |> Seq.iter (add Another [ e.Range ])
             | SynExpr.For (ident = i; doBody = body) -> add Another [ i.idRange; body.Range ] i.idText
             | SynExpr.ForEach (pat = p; bodyExpr = body) -> patternNames true p |> Seq.iter (add Another [ p.Range; body.Range ])
-            | Query body -> for name, at, from in queryNames body do add Another [ at; Range.mkRange at.FileName from.Start body.Range.End ] name
+            | Query body -> for name, seen in queryNames body do add Another seen name
             | SynExpr.ObjExpr (bindings = bs; members = ms; extraImpls = impls) ->
                 receivers Another bs
                 receivers Another (memberBindings ms)
@@ -995,25 +1003,30 @@ type private Context =
       /// The framework [<Tests>] values hold tests of, if the file opens one.
       ValueTests: ValueTests option }
 
-/// Where the tokens of a body name fields of the type around it.
+/// Where the tokens of a body name fields of the type around it, its instance,
+/// or something outside the scope of a local of that name.
 let private fieldRoles (ctx: Context) (tokens: Token list) : FieldRoles =
     let roles = FieldRoles ()
-    if not (ctx.Fields.Bare.IsEmpty && ctx.Fields.Qualified.IsEmpty) then
-        let ts = Array.ofList tokens
-        let nameOf (t: Token) = if t.Text.Length > 4 && t.Text.StartsWith "``" then t.Text[2 .. t.Text.Length - 3] else t.Text
-        let follows i qualifier = i > 0 && ts[i - 1].Text = qualifier
-        let qualified i = follows i "." || follows i "?."
-        let mark i role = roles[struct (ts[i].Line, ts[i].Column)] <- role
-        for i in 0 .. ts.Length - 1 do
-            let t = ts[i]
-            if t.Kind = Identifier && not (ctx.Labels.Contains (t.Line, t.Column)) then
-                let name = nameOf t
-                if not (qualified i) then
-                    if ctx.Fields.Bare.Contains name && (boundAt ctx.Binders name t).IsNone && (ctx.TypeSpans.At t).IsNone then mark i BodyRole.Field
-                elif i >= 2 && follows i "." && ctx.Fields.Qualified.Contains name && ts[i - 2].Kind = Identifier && not (qualified (i - 2))
-                     && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2] = Some Instance then
-                    mark i BodyRole.Field
-                    mark (i - 2) BodyRole.SelfQualifier
+    let ts = Array.ofList tokens
+    let nameOf (t: Token) = if t.Text.Length > 4 && t.Text.StartsWith "``" then t.Text[2 .. t.Text.Length - 3] else t.Text
+    let follows i qualifier = i > 0 && ts[i - 1].Text = qualifier
+    let qualified i = follows i "." || follows i "?."
+    let mark i role = roles[struct (ts[i].Line, ts[i].Column)] <- role
+    for i in 0 .. ts.Length - 1 do
+        let t = ts[i]
+        if t.Kind = Identifier && not (ctx.Labels.Contains (t.Line, t.Column)) then
+            let name = nameOf t
+            if not (qualified i) then
+                match boundAt ctx.Binders name t with
+                | Some Another -> ()
+                | Some Instance -> mark i BodyRole.Self
+                | None ->
+                    if ctx.Fields.Bare.Contains name && (ctx.TypeSpans.At t).IsNone then mark i BodyRole.Field
+                    elif ctx.Binders.ContainsKey name then mark i BodyRole.Other
+            elif i >= 2 && follows i "." && ctx.Fields.Qualified.Contains name && ts[i - 2].Kind = Identifier && not (qualified (i - 2))
+                 && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2] = Some Instance then
+                mark i BodyRole.Field
+                mark (i - 2) BodyRole.SelfQualifier
     roles
 
 // --- tests ----------------------------------------------------------------
