@@ -167,6 +167,11 @@ let private reach (id: IdentifierNameSyntax) =
 let private isPrimary (p: IParameterSymbol) =
     p.DeclaringSyntaxReferences |> Seq.exists (fun r -> match r.GetSyntax().Parent.Parent with :? TypeDeclarationSyntax as t -> isType t | _ -> false)
 
+let private isFunction (n: SyntaxNode) = n :? AnonymousFunctionExpressionSyntax || n :? LocalFunctionStatementSyntax
+
+let private declares (t: SyntaxToken) =
+    if t.IsKind SyntaxKind.IdentifierToken && not (t.Parent :? IdentifierNameSyntax) then Some t.ValueText else None
+
 /// Where n names fields of the type around it. Only a name that the member
 /// around n also declares, a setter's value, or any in a query or an extension
 /// block needs the model.
@@ -174,10 +179,15 @@ let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
     let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
     let declared = lazy (locals around |> Set.map _.TrimStart('@') |> Set.add "value")
     let declaresMore = lazy (around.Parent :? ExtensionDeclarationSyntax || around.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
-    let isHidden name position = (declared.Value.Contains name || declaresMore.Value) && hidden model.Value isPrimary name position
+    let isHidden name (id: SyntaxNode) = (declared.Value.Contains name || declaresMore.Value) && hidden model.Value isPrimary name id.SpanStart
+    let isOutside =
+        if n.DescendantNodes () |> Seq.exists isFunction then
+            // top-level statements share their locals
+            outsideFunctions isFunction declares (if around :? GlobalStatementSyntax then around.Parent else around)
+        else fun _ _ -> false
     n.DescendantNodes ()
     |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
-    |> fieldRoles isHidden fields
+    |> fieldRoles isHidden isOutside fields
 
 // --- decisions and flow ---------------------------------------------------
 

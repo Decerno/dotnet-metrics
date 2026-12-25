@@ -79,18 +79,48 @@ let hidden (model: SemanticModel) (isField: IParameterSymbol -> bool) name posit
         | :? IMethodSymbol as m -> m.MethodKind = MethodKind.LocalFunction
         | _ -> false)
 
-/// Where ids name fields, each with how it reaches them.
-let fieldRoles (isHidden: string -> int -> bool) (fields: HashSet<string>) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
+/// Is a name that only lambdas and local functions in root declare outside
+/// them all at position? Syntax alone, as the model takes time in proportion
+/// to the depth of the code for each name. declares gives the name of a token
+/// that may be more than a read of it: a scope taken for wider than it is
+/// tells less, and never takes a local for something else.
+let outsideFunctions (isFunction: SyntaxNode -> bool) (declares: SyntaxToken -> string option) (root: SyntaxNode) =
+    let functionOf (t: SyntaxToken) =
+        t.Parent.Ancestors () |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, root))) |> Seq.tryFind isFunction
+    // outermost first, so a function inside the last one kept adds nothing
+    let outermost (spans: Text.TextSpan seq) =
+        let kept = List<Text.TextSpan> ()
+        for s in spans |> Seq.sortBy (fun s -> s.Start, -s.Length) do
+            if kept.Count = 0 || s.Start >= kept[kept.Count - 1].End then kept.Add s
+        kept
+    let scopes = Dictionary<string, List<Text.TextSpan>> ()
+    for name, tokens in root.DescendantTokens () |> Seq.choose (fun t -> declares t |> Option.map (fun name -> name, t)) |> Seq.groupBy fst do
+        let functions = tokens |> Seq.map (snd >> functionOf) |> Seq.toArray
+        if functions |> Array.forall Option.isSome then scopes[name] <- functions |> Seq.map (fun f -> f.Value.Span) |> outermost
+    fun name (position: int) ->
+        match scopes.TryGetValue name with
+        | true, spans ->
+            let mutable low, high = 0, spans.Count
+            while low < high do
+                let mid = (low + high) / 2
+                if spans[mid].Start <= position then low <- mid + 1 else high <- mid
+            low = 0 || position >= spans[low - 1].End
+        | _ -> false
+
+/// Where ids name fields, each with how it reaches them, and where one stands
+/// outside every scope that declares its name.
+let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isOutside: string -> int -> bool) (fields: HashSet<string>) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
     let roles = Syntax.FieldRoles ()
     let mark (n: SyntaxNode) role =
         let p = (lineSpan n).StartLinePosition
         roles[struct (p.Line + 1, p.Character + 1)] <- role
     for name, id, reach in ids do
-        if fields.Contains name then
-            match reach with
-            | Through self ->
-                mark self BodyRole.SelfQualifier
-                mark id BodyRole.Field
-            | Bare -> if not (isHidden name id.SpanStart) then mark id BodyRole.Field
-            | Elsewhere -> ()
+        let isField = fields.Contains name
+        match reach with
+        | Through self when isField ->
+            mark self BodyRole.SelfQualifier
+            mark id BodyRole.Field
+        | Bare when isField -> if not (isHidden name id) then mark id BodyRole.Field
+        | Bare when isOutside name id.SpanStart -> mark id BodyRole.Other
+        | _ -> ()
     roles
