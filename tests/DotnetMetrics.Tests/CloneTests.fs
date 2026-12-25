@@ -568,6 +568,35 @@ type Store(first: IStore) as self =
                 Check.isEmpty (analyze [ "M.fs", pair "``true``" "true" ]).RepeatedBodies "literal"
                 Check.isEmpty (analyze [ "M.fs", pair "``$0``" "x" ]).RepeatedBodies "local"
             }
+            test "a VB comparison of one name is no reset" {
+                let two (body: string -> string) = (analyze [ "A.vb", "Class S\nPrivate Low, High As Integer\n" + body "Low" + body "High" + "End Class\n" ]).RepeatedBodies |> List.map _.Match
+                for what, body in
+                    [ "Return", (fun f -> $"Function A{f}() As Boolean\nReturn {f} = 0\nEnd Function\n")
+                      "Return, parenthesized", (fun f -> $"Function A{f}() As Boolean\nReturn (Me.{f} = 0)\nEnd Function\n")
+                      "If", (fun f -> $"Function A{f}() As Boolean\nIf {f} = 0 Then Return True\nReturn False\nEnd Function\n")
+                      "Case", (fun f -> $"Function A{f}(n As Integer) As Boolean\nSelect Case n\nCase = {f}\nReturn True\nEnd Select\nReturn False\nEnd Function\n")
+                      "an assigned comparison", (fun f -> $"Sub A{f}(ByRef same As Boolean)\nsame = {f} = 0\nEnd Sub\n") ] do
+                    Check.equal (two body) [ FieldsRenamed ] what
+                for what, body in
+                    [ "reset", (fun f -> $"Sub A{f}()\n{f} = 0\nEnd Sub\n")
+                      "qualified reset", (fun f -> $"Sub A{f}()\nMe.{f} = 0\nEnd Sub\n")
+                      "getter", (fun f -> $"Function A{f}() As Integer\nReturn {f}\nEnd Function\n") ] do
+                    Check.isEmpty (two body) what
+            }
+            test "an F# getter or reset of a name in double backticks is trivial" {
+                let groups body =
+                    (analyze [ "M.fs", "module M\ntype T () =\n    let mutable ``a b`` = 1\n    let mutable ``c d`` = 1\n    member _.A () = " + body "``a b``" + "\n    member _.B () = " + body "``c d``" + "\n" ]).RepeatedBodies
+                    |> List.map _.Match
+                Check.isEmpty (groups id) "getter"
+                Check.isEmpty (groups (fun f -> $"{f} <- 0")) "reset"
+                Check.equal (groups (fun f -> $"{f} + 1")) [ FieldsRenamed ] "more than a getter"
+            }
+            test "names of an F# let rec hide fields in every binding" {
+                let two f g = $"module M\ntype T (port: int, spare: int) =\n    member _.A (n: int) =\n        let rec go k = {f} (k - 1) + 1\n        and port k = go k\n        go n\n    member _.B (n: int) =\n        let rec go k = {g} (k - 1) + 1\n        and spare k = go k\n        go n\n"
+                Check.isEmpty ((analyze [ "M.fs", two "port" "spare" ]).RepeatedBodies |> List.filter (fun g -> g.Match = FieldsRenamed)) "hidden"
+                let after (name: string) = $"    member _.{name} (n: int) =\n        let k = (let rec go k = go (k - 1) in go n)\n        k + {name.ToLower ()}\n"
+                Check.equal ((analyze [ "M.fs", "module M\ntype T (port: int, spare: int) =\n" + after "Port" + after "Spare" ]).RepeatedBodies |> List.filter (fun g -> g.Match = FieldsRenamed)).Length 1 "after them"
+            }
             test "an F# comparison of one name is no reset" {
                 let source name op = $"type {name} () =\n    member val Low = 1 with get, set\n    member self.Run{name} (limit: int) = self.Low {op} limit\n"
                 let groups op = (analyze [ "M.fs", "module M\n" + source "P" op + source "Q" op ]).RepeatedBodies

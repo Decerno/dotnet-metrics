@@ -156,17 +156,19 @@ type Term =
       Echoes: Echo array }
 
 /// What a body token names, as the field comparison reads it. A self
-/// qualifier is the this, Me or self before a field, followed by the dot.
+/// qualifier is the this, Me or self before a field, followed by the dot. A
+/// comparison is a VB = that assigns nothing.
 type BodyRole =
     | Other = 0uy
     | Local = 1uy
     | Field = 2uy
     | SelfQualifier = 3uy
+    | Comparison = 4uy
 
 /// A body token as clone windows read it: a local keeps its name for each
 /// window to number. Structure is a local, keyword, literal, bracket or
 /// separator, as its language reads them, saying nothing copied alone. Only
-/// the field comparison reads Role.
+/// the field comparison and the check for trivial bodies read Role.
 [<Struct>]
 type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool; Role: BodyRole }
 
