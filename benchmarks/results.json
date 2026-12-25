@@ -1,19 +1,19 @@
 {
   "fsharp": {
     "commit": "775aac53dbbfbb6f3a3bc7281696d4bf83e4617b",
-    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
-    "wall_seconds": 252.22,
-    "peak_memory_mb": 3173,
+    "tool": "d6f6fe2c064fb5f4203700491a68d83c5a7f18b5",
+    "wall_seconds": 277.61,
+    "peak_memory_mb": 3235,
     "stage_seconds": {
-      "load": 144.72,
-      "annotate": 9.94,
-      "test-links": 13.87,
+      "load": 167.15,
+      "annotate": 10.32,
+      "test-links": 14.07,
       "queue": 0.34,
-      "repeated-bodies": 0.28,
-      "duplicates": 2.39,
-      "clones": 2.31,
-      "abstractions": 13.96,
-      "similar-tests": 5.56
+      "repeated-bodies": 0.87,
+      "duplicates": 2.34,
+      "clones": 2.35,
+      "abstractions": 12.81,
+      "similar-tests": 5.66
     },
     "counts": {
       "files": 5988,
@@ -29,26 +29,28 @@
       "duplicates": 7721,
       "clones": 2204,
       "clone_families": 1311,
-      "repeated_bodies": 1061,
+      "repeated_bodies": 1044,
+      "qualifiers_differ_bodies": 2,
+      "field_renamed_bodies": 252,
       "abstractions": 50,
       "shared_runs": 50
     }
   },
   "aspnetcore": {
     "commit": "37c1b59faad79b88391bff53bd2fc0f8a1929941",
-    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
-    "wall_seconds": 196.59,
-    "peak_memory_mb": 2399,
+    "tool": "d6f6fe2c064fb5f4203700491a68d83c5a7f18b5",
+    "wall_seconds": 201.44,
+    "peak_memory_mb": 2658,
     "stage_seconds": {
-      "load": 79.75,
-      "annotate": 4.78,
-      "test-links": 18.85,
+      "load": 84.73,
+      "annotate": 4.12,
+      "test-links": 18.94,
       "queue": 0.34,
-      "repeated-bodies": 0.28,
-      "duplicates": 9.59,
-      "clones": 4.31,
-      "abstractions": 9.25,
-      "similar-tests": 17.94
+      "repeated-bodies": 1.24,
+      "duplicates": 8.91,
+      "clones": 4.24,
+      "abstractions": 9.35,
+      "similar-tests": 17.02
     },
     "counts": {
       "files": 10675,
@@ -68,25 +70,27 @@
       "clones": 4338,
       "clone_families": 2021,
       "repeated_bodies": 1834,
+      "qualifiers_differ_bodies": 0,
+      "field_renamed_bodies": 528,
       "abstractions": 50,
       "shared_runs": 50
     }
   },
   "efcore": {
     "commit": "c17b95eda51d58a7321af40c6558598fe0a1c43e",
-    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
-    "wall_seconds": 142.36,
-    "peak_memory_mb": 2561,
+    "tool": "d6f6fe2c064fb5f4203700491a68d83c5a7f18b5",
+    "wall_seconds": 151.47,
+    "peak_memory_mb": 2787,
     "stage_seconds": {
-      "load": 73.92,
-      "annotate": 2.62,
+      "load": 79.19,
+      "annotate": 2.55,
       "test-links": 12.82,
       "queue": 0.31,
-      "repeated-bodies": 0.24,
-      "duplicates": 4.39,
-      "clones": 6.29,
-      "abstractions": 9.55,
-      "similar-tests": 8.36
+      "repeated-bodies": 0.90,
+      "duplicates": 4.22,
+      "clones": 6.47,
+      "abstractions": 8.95,
+      "similar-tests": 8.19
     },
     "counts": {
       "files": 5503,
@@ -105,25 +109,27 @@
       "clones": 3990,
       "clone_families": 1815,
       "repeated_bodies": 1765,
+      "qualifiers_differ_bodies": 0,
+      "field_renamed_bodies": 248,
       "abstractions": 50,
       "shared_runs": 50
     }
   },
   "virtocommerce": {
     "commit": "dcf2ec0975c0aa8421baf3766a0269cedc4aabcf",
-    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
-    "wall_seconds": 13.61,
-    "peak_memory_mb": 266,
+    "tool": "d6f6fe2c064fb5f4203700491a68d83c5a7f18b5",
+    "wall_seconds": 14.11,
+    "peak_memory_mb": 287,
     "stage_seconds": {
-      "load": 9.20,
-      "annotate": 0.47,
+      "load": 9.47,
+      "annotate": 0.48,
       "test-links": 0.44,
       "queue": 0.06,
-      "repeated-bodies": 0.04,
+      "repeated-bodies": 0.16,
       "duplicates": 0.36,
-      "clones": 0.37,
-      "abstractions": 1.40,
-      "similar-tests": 0.28
+      "clones": 0.36,
+      "abstractions": 1.47,
+      "similar-tests": 0.29
     },
     "counts": {
       "files": 1060,
@@ -142,25 +148,27 @@
       "clones": 193,
       "clone_families": 117,
       "repeated_bodies": 49,
+      "qualifiers_differ_bodies": 0,
+      "field_renamed_bodies": 38,
       "abstractions": 50,
       "shared_runs": 40
     }
   },
   "nopcommerce": {
     "commit": "ccb4dccefa4d469883c9e29e3f595dd3fffb9da3",
-    "tool": "87eb2a3d754a78714443645cd8f8927721533a4e",
-    "wall_seconds": 48.77,
-    "peak_memory_mb": 1064,
+    "tool": "d6f6fe2c064fb5f4203700491a68d83c5a7f18b5",
+    "wall_seconds": 54.79,
+    "peak_memory_mb": 1096,
     "stage_seconds": {
-      "load": 21.62,
-      "annotate": 1.42,
-      "test-links": 0.90,
-      "queue": 0.16,
-      "repeated-bodies": 0.18,
-      "duplicates": 3.71,
-      "clones": 7.36,
-      "abstractions": 10.45,
-      "similar-tests": 0.15
+      "load": 24.36,
+      "annotate": 1.64,
+      "test-links": 0.89,
+      "queue": 0.17,
+      "repeated-bodies": 0.80,
+      "duplicates": 6.28,
+      "clones": 7.49,
+      "abstractions": 10.02,
+      "similar-tests": 0.27
     },
     "counts": {
       "files": 3682,
@@ -177,6 +185,8 @@
       "clones": 2288,
       "clone_families": 1125,
       "repeated_bodies": 243,
+      "qualifiers_differ_bodies": 0,
+      "field_renamed_bodies": 103,
       "abstractions": 50,
       "shared_runs": 50
     }
