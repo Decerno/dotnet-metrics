@@ -662,8 +662,9 @@ let private primitiveTypes =
 /// What the names that say something other than a value say: labelsIn's
 /// label; an application's function is a call; a type is a type name, and
 /// the namespaces and containing types before it labels. An application of a
-/// type the file declares, as Fish(...), constructs it, xs[0] indexes, and
-/// operators and builders, as async { }, are written as they are.
+/// type the file declares, as Fish(...) or Sea.Fish(...), constructs it, but
+/// x.Fish(...) calls a member of a value; xs[0] indexes, and operators and
+/// builders, as async { }, are written as they are.
 let private nameUsesIn (labels: Set<int * int>) (tree: ParsedInput) =
     let uses = NameUses ()
     for line, column in labels do addUse uses line column NameUse.Label
@@ -699,13 +700,18 @@ let private nameUsesIn (labels: Set<int * int>) (tree: ParsedInput) =
         | _ -> ()
     typesIn tree |> List.iter markType
     let declared = Collections.Generic.HashSet<string> ()
-    let applied = ResizeArray<Ident> ()
+    let applied = ResizeArray<struct (Ident * bool)> ()
+    // modules, namespaces and types are capitalized, values seldom are
+    let isValue (i: Ident) = i.idText <> "" && (Char.IsLower i.idText[0] || i.idText[0] = '_')
     let rec call f =
         match f with
-        | SynExpr.Ident i -> applied.Add i
-        | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids))
-        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (List.last ids)
-        | SynExpr.TypeApp (expr = inner) -> call inner
+        | SynExpr.Ident i -> applied.Add (struct (i, true))
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: rest)) ->
+            applied.Add (struct (List.last (first :: rest), rest.IsEmpty || not (isValue first)))
+        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (struct (List.last ids, false))
+        | SynExpr.TypeApp (expr = inner)
+        | SynExpr.Paren (expr = inner)
+        | SynExpr.Typed (expr = inner) -> call inner
         | _ -> ()
     for o in everything (fun _ -> true) tree do
         match o with
@@ -715,14 +721,16 @@ let private nameUsesIn (labels: Set<int * int>) (tree: ParsedInput) =
         | :? SynExpr as e ->
             match e with
             | SynExpr.App (flag = ExprAtomicFlag.Atomic; isInfix = false; argExpr = SynExpr.ArrayOrListComputed _) -> ()
+            | SynExpr.App (isInfix = false; funcExpr = SynExpr.Paren _ as f; argExpr = (SynExpr.ArrayOrListComputed _ | SynExpr.ArrayOrList _) as index)
+                when index.Range.Start = f.Range.End -> ()
             | SynExpr.App (isInfix = false; argExpr = SynExpr.ComputationExpr _) -> ()
             | Infix (("op_PipeRight" | "op_PipeRight2" | "op_PipeRight3"), _, f)
             | Infix (("op_PipeLeft" | "op_PipeLeft2" | "op_PipeLeft3"), f, _) -> call f
             | SynExpr.App (isInfix = false; funcExpr = f) -> call f
             | _ -> ()
         | _ -> ()
-    for i in applied do
-        if declared.Contains i.idText then mark NameUse.TypeName i
+    for struct (i, canConstruct) in applied do
+        if canConstruct && declared.Contains i.idText then mark NameUse.Constructor i
         elif not (compileTime.Contains i.idText || i.idText.StartsWith "op_") then mark NameUse.Call i
     uses
 

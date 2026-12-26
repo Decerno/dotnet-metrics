@@ -72,12 +72,14 @@ type FieldRoles = System.Collections.Generic.Dictionary<struct (int * int), Body
 let private qualifiers = set [ "."; "?." ]
 
 /// What a name says where it is not a value: a label (a named argument, an
-/// initializer's member, a record label), a type, or the method a call invokes.
+/// initializer's member, a record label), a type, the type F# constructs by
+/// applying its name, or the method a call invokes.
 /// Where one name says two, the later case wins.
 type NameUse =
     | Call = 0uy
-    | Label = 1uy
-    | TypeName = 2uy
+    | Constructor = 1uy
+    | Label = 2uy
+    | TypeName = 3uy
 
 /// The names of a body that say something other than a value, by where they
 /// start: line and column.
@@ -93,7 +95,7 @@ let addUse (uses: NameUses) line column (said: NameUse) =
 /// structure marked as such. A name after a qualifier, or at one of labels
 /// (a named argument, an initializer's member, a type), is never a local.
 /// uses and fields change nothing but roles: a type or label is neither local
-/// nor field, and a call keeps its role only where it is neither.
+/// nor field, and a call or constructor keeps its role only where it is neither.
 let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (uses: NameUses) (fields: FieldRoles) (tokens: Token seq) : BodyToken array =
     let ts = literals tokens |> Array.ofList
     ts
@@ -112,8 +114,10 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int
                 | (true, NameUse.TypeName), _ -> BodyRole.TypeName
                 | (true, NameUse.Label), _ -> BodyRole.Other
                 | (true, NameUse.Call), (true, BodyRole.Other) -> BodyRole.Call
+                | (true, NameUse.Constructor), (true, BodyRole.Other) -> BodyRole.TypeName
                 | _, (true, role) -> role
                 | _ when local -> BodyRole.Local
+                | (true, NameUse.Constructor), _ -> BodyRole.TypeName
                 | (true, _), _ -> BodyRole.Call
                 | _ -> BodyRole.Other
             { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t; Role = role })

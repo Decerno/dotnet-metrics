@@ -447,8 +447,10 @@ about ten tokens, so a shorter body is about as long as the call replacing
 it: at 0, every one-line forwarder in a type, `_bed.Plant(s)`,
 `_bed.Prune(s)`, `_hose.Spray(s)`, made one group. A body that only forwards
 to one call, its arguments names, member reads or literals, as
-`_bed.Plant(s)` or F#'s `Some x`, stays out at any length: only its
-arguments make it long, and the shared method would take them all again.
+`_bed.Plant(s)` or F#'s `Some x` and `x |> save`, stays out at any length:
+only its arguments make it long, and the shared method would take them all
+again. A branch, loop, block, query or lambda around the call is more than
+that.
 
 JSON schema version 6 adds `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
