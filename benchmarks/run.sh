@@ -124,6 +124,7 @@ counts='{
   repeated_bodies: .summary.repeated_bodies,
   qualifiers_differ_bodies: .summary.qualifiers_differ_bodies,
   field_renamed_bodies: .summary.field_renamed_bodies,
+  parameterized_bodies: .summary.parameterized_bodies,
   abstractions: .summary.abstractions,
   shared_runs: .summary.shared_runs
 }'

@@ -13,6 +13,7 @@
 module DotnetMetrics.VisualBasic
 
 open System
+open System.Collections.Generic
 open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.VisualBasic
 open Microsoft.CodeAnalysis.VisualBasic.Syntax
@@ -178,6 +179,96 @@ let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
             let { Line = line; Column = column } = token t
             roles[struct (line, column)] <- BodyRole.Comparison
     roles
+
+/// What each type the file declares holds that its name reaches: Shared
+/// members, a module's members, constants, enum members and nested types, by
+/// type name, whatever its case.
+let private staticsOf (nodes: SyntaxNode seq) =
+    let statics = Dictionary<string, HashSet<string>> (System.StringComparer.OrdinalIgnoreCase)
+    let add (name: SyntaxToken) (names: string seq) =
+        let key = name.ValueText
+        if not (statics.ContainsKey key) then statics[key] <- HashSet<string> (System.StringComparer.OrdinalIgnoreCase)
+        statics[key].UnionWith names
+    let shared (modifiers: SyntaxTokenList) = modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.SharedKeyword || t.IsKind SyntaxKind.ConstKeyword)
+    let membersOf all (members: SyntaxList<StatementSyntax>) =
+        [ for m in members do
+              match m with
+              | :? MethodBlockBaseSyntax as b ->
+                  match b.BlockStatement with
+                  | :? MethodStatementSyntax as s when all || shared s.Modifiers -> yield s.Identifier.ValueText
+                  | _ -> ()
+              | :? MethodStatementSyntax as s when all || shared s.Modifiers -> yield s.Identifier.ValueText
+              | :? PropertyBlockSyntax as p when all || shared p.PropertyStatement.Modifiers -> yield p.PropertyStatement.Identifier.ValueText
+              | :? PropertyStatementSyntax as p when all || shared p.Modifiers -> yield p.Identifier.ValueText
+              | :? FieldDeclarationSyntax as f when all || shared f.Modifiers ->
+                  for d in f.Declarators do
+                      for v in d.Names -> v.Identifier.ValueText
+              | :? TypeBlockSyntax as t -> yield t.BlockStatement.Identifier.ValueText
+              | :? EnumBlockSyntax as e -> yield e.EnumStatement.Identifier.ValueText
+              | _ -> () ]
+    for n in nodes do
+        match n with
+        | :? EnumBlockSyntax as e -> add e.EnumStatement.Identifier [ for m in e.Members do match m with :? EnumMemberDeclarationSyntax as v -> yield v.Identifier.ValueText | _ -> () ]
+        | :? ModuleBlockSyntax as m -> add m.BlockStatement.Identifier (membersOf true m.Members)
+        | :? TypeBlockSyntax as t -> add t.BlockStatement.Identifier (membersOf false t.Members)
+        | _ -> ()
+    statics
+
+/// The modules the file declares, whatever their case.
+let private modulesOf (nodes: SyntaxNode seq) =
+    HashSet<string> (nodes |> Seq.choose (function :? ModuleBlockSyntax as m -> Some m.BlockStatement.Identifier.ValueText | _ -> None), System.StringComparer.OrdinalIgnoreCase)
+
+/// The fields and properties the file declares, whatever their case, less
+/// the names it declares methods under.
+let private valuesOf (nodes: SyntaxNode seq) =
+    let values = HashSet<string> (System.StringComparer.OrdinalIgnoreCase)
+    let methods = HashSet<string> (System.StringComparer.OrdinalIgnoreCase)
+    for n in nodes do
+        match n with
+        | :? FieldDeclarationSyntax as f ->
+            for d in f.Declarators do
+                for v in d.Names do values.Add v.Identifier.ValueText |> ignore
+        | :? PropertyStatementSyntax as p -> values.Add p.Identifier.ValueText |> ignore
+        | :? MethodStatementSyntax as m -> methods.Add m.Identifier.ValueText |> ignore
+        | _ -> ()
+    values.ExceptWith methods
+    values
+
+/// What a name under n says, other than a value: a label, the method an
+/// invocation names, or a type. A namespace or containing type before a type
+/// is a label, and so is the receiver of a member that a type of the file
+/// declares Shared under that receiver's name. A local can have a type of its
+/// own name, but never a module, which it hides. VB indexes and calls alike:
+/// a local, or a field or property the file declares, is indexed.
+let private says (statics: Dictionary<string, HashSet<string>>) (modules: HashSet<string>) (values: HashSet<string>) (isLocal: string -> bool) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+    match n with
+    | :? SimpleNameSyntax as name when (match name.Parent with :? QualifiedNameSyntax as q -> obj.ReferenceEquals (q.Left, name) | _ -> false) -> mark name.Identifier NameUse.Label
+    | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
+        mark name.Identifier NameUse.TypeName
+    | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
+    | :? InvocationExpressionSyntax as call ->
+        match call.Expression with
+        | :? SimpleNameSyntax as s when not (isLocal s.Identifier.ValueText || values.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? MemberAccessExpressionSyntax as m when not (values.Contains m.Name.Identifier.ValueText) -> mark m.Name.Identifier NameUse.Call
+        | _ -> ()
+    | :? MemberAccessExpressionSyntax as m ->
+        match m.Expression with
+        | :? IdentifierNameSyntax as receiver when not (isLocal receiver.Identifier.ValueText && modules.Contains receiver.Identifier.ValueText) ->
+            match statics.TryGetValue receiver.Identifier.ValueText with
+            | true, members when members.Contains m.Name.Identifier.ValueText -> mark receiver.Identifier NameUse.Label
+            | _ -> ()
+        | _ -> ()
+    | _ -> ()
+
+/// The first spelling of each call, type and field the code names, by the
+/// lower case body tokens spell it in.
+let private spellingsOf (uses: NameUses) (fields: FieldRoles) (code: Token seq) =
+    let reported (t: Token) =
+        let at = struct (t.Line, t.Column)
+        fields.ContainsKey at || (match uses.TryGetValue at with | true, said -> said <> NameUse.Label | _ -> false)
+    code
+    |> Seq.filter (fun t -> t.Kind = Identifier && reported t)
+    |> Seq.fold (fun (m: Map<string, string>) t -> if m.ContainsKey (lower t.Text) then m else m.Add (lower t.Text, t.Text)) Map.empty
 
 // --- decisions and flow ---------------------------------------------------
 
@@ -921,7 +1012,7 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
-let private unitOf fieldsOf model (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf model statics modules (values: HashSet<string>) (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -933,7 +1024,11 @@ let private unitOf fieldsOf model (marks: Set<string>) (calls: Calls) (n: Syntax
             ps @ (m.Statements |> Seq.collect tokensOf |> List.ofSeq)
         | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect (fun a -> a.Statements |> Seq.collect tokensOf) |> List.ofSeq
         | _ -> ts
+    let ls = locals n
+    let lowered = Set.map lower ls
+    let isLocal name = lowered.Contains (lower name)
     let owner, fields = fieldsOf n
+    let uses, fieldRoles = nameUses (says statics modules values isLocal) n, fieldRolesOf model fields name n |> markComparisons n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
@@ -953,13 +1048,14 @@ let private unitOf fieldsOf model (marks: Set<string>) (calls: Calls) (n: Syntax
       Decisions = decisions noHelpers n
       Flow = flow noHelpers n
       Lloc = lloc n
-      Tokens = normalize (locals n) code
-      BodyTokens = bodyTokens structure (Set.map lower (locals n)) (labels namesOther n) (fieldRolesOf model fields name n |> markComparisons n) (bodyCode n |> Seq.map lowerNames)
-      Term = Some (termOf calls (locals n) n)
+      Tokens = normalize ls code
+      BodyTokens = bodyTokens structure lowered (labels namesOther n) uses fieldRoles (bodyCode n |> Seq.map lowerNames)
+      Spellings = spellingsOf uses fieldRoles (bodyCode n)
+      Term = Some (termOf calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
-        references (locals n) (ts |> List.filter (own >> not))
+        references ls (ts |> List.filter (own >> not))
       TestFacts = if kind = "test" then Some (RoslynTests.facts tests marks n attrs name (paramCount n > 0)) else None }
 
 // --- lint -----------------------------------------------------------------
@@ -1190,7 +1286,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) model marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) model (staticsOf nodes) (modulesOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

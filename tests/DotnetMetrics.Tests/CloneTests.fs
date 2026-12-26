@@ -274,6 +274,520 @@ let f x =
                     Check.isEmpty (analyze files).Clones case
             }
         ]
+        testList "parameterized bodies" [
+            let short files = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "parameterized-bodies" "min-tokens" 1.0 }
+            /// The calls and types of the one group two bodies make, if they make one.
+            let slots path source =
+                (short [ path, source ]).ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+            test "an F# function given its argument by a pipe is called" {
+                for pipe in [ (fun f -> $"a + 2 |> {f}"); (fun f -> $"{f} <| a + 2"); (fun f -> $"(a, 2) ||> {f}") ] do
+                    let save, load = pipe "save", pipe "load"
+                    let source = $"module M\nlet one (a: int) =\n    let b = {save}\n    b * 3\nlet two (a: int) =\n    let b = {load}\n    b * 3\n"
+                    Check.equal (slots "M.fs" source) [ [ [ "save" ], []; [ "load" ], [] ] ] source
+            }
+            test "an F# function is called though a local elsewhere has its name" {
+                let source = "module M\nlet other (save: int) (load: int) = save - load\nlet one (a: int) =\n    let b = save (a + 2)\n    b * 3\nlet two (a: int) =\n    let b = load (a + 2)\n    b * 3\n"
+                Check.equal (slots "M.fs" source) [ [ [ "save" ], []; [ "load" ], [] ] ] ""
+            }
+            test "F# operators and builders are not calls" {
+                for a, b in [ "log (-a) * 3", "log (~~~a) * 3"; "async { return log a }", "task { return log a }" ] do
+                    Check.isEmpty (slots "M.fs" $"module M\nlet one (a: int) = {a}\nlet two (a: int) = {b}\n") a
+            }
+            test "F# nullable and anonymous record annotations name types" {
+                for annotated in [ (fun t -> $"{t} | null"); (fun t -> $"{{| P: {t} |}}") ] do
+                    let stone, leaf = annotated "Stone", annotated "Leaf"
+                    let source = $"module M\nlet one (a: int) =\n    let b: {stone} = make a\n    log b * 3\nlet two (a: int) =\n    let b: {leaf} = make a\n    log b * 3\n"
+                    Check.equal (slots "M.fs" source |> List.map (List.map snd)) [ [ [ "Stone" ]; [ "Leaf" ] ] ] source
+            }
+            test "a C# pattern or case naming a type the file declares names a type" {
+                let types = "class Stone {} class Leaf {} "
+                for body in
+                    [ (fun t -> $"if (o is not {t}) return Log(o) * 3; return 1;"); (fun t -> $"switch (o) {{ case {t}: return Log(o) * 3; }} return 1;"); (fun t -> $"return o switch {{ {t} => Log(o) * 3, _ => 1 }};") ] do
+                    let stone, leaf = body "Stone", body "Leaf"
+                    let source = $"class Box {{ int A(object o) {{ {stone} }} int B(object o) {{ {leaf} }} }}"
+                    Check.equal (slots "Box.cs" (types + source) |> List.map (List.map snd)) [ [ [ "Stone" ]; [ "Leaf" ] ] ] source
+                    Check.isEmpty (slots "Box.cs" source) "without the types, a constant"
+            }
+            test "a nested type is reached through its type, not a property of that name" {
+                let cs = "class Color { public class Shade { public static int Mix(int n) => n; } }\nclass Tint { public class Shade { public static int Mix(int n) => n; } }\nclass Box { Color Color; Tint Tint; int A(int n) => Color.Shade.Mix(n + 1) * 2; int B(int n) => Tint.Shade.Mix(n + 1) * 2; }"
+                let renamed files = (short files).RepeatedBodies |> List.filter (fun g -> g.Match = FieldsRenamed)
+                Check.isEmpty (renamed [ "Box.cs", cs ]) "C#"
+                let shade name = $"Class {name}\nPublic Class Shade\nPublic Shared Function Mix(n As Integer) As Integer\nReturn n\nEnd Function\nEnd Class\nEnd Class\n"
+                let mix name color = $"Function {name}(n As Integer) As Integer\nReturn {color}.Shade.Mix(n + 1) * 2\nEnd Function\n"
+                let vb = shade "Color" + shade "Tint" + "Class Box\nProperty Color As Color\nProperty Tint As Tint\n" + mix "A" "Color" + mix "B" "Tint" + "End Class\n"
+                Check.isEmpty (renamed [ "Box.vb", vb ]) "VB"
+            }
+            test "a VB local hides a module of its name" {
+                let body name tool call = $"Function {name}({tool} As Tool, n As Integer) As Integer\nReturn {tool}.{call}(n + 1) * 2\nEnd Function\n"
+                let source = "Module Bed\nSub Plant()\nEnd Sub\nEnd Module\nClass Work\n" + body "A" "bed" "Plant" + body "B" "hoe" "Prune" + body "C" "rake" "Plant" + "End Class\n"
+                Check.equal (slots "Work.vb" source |> List.map (List.map fst)) [ [ [ "Plant" ]; [ "Prune" ]; [ "Plant" ] ] ] ""
+            }
+            test "VB reports a type as it is written, not a local of its name" {
+                let body name local t = $"Function {name}(n As Integer) As Integer\nDim {local} = New {t}(n)\nReturn {local}.Weight * 2\nEnd Function\n"
+                Check.equal (slots "Work.vb" ("Class Work\n" + body "A" "stone" "Stone" + body "B" "leaf" "Leaf" + "End Class\n") |> List.map (List.map snd)) [ [ [ "Stone" ]; [ "Leaf" ] ] ] ""
+            }
+            test "the longest bodies come first, then those with most copies" {
+                let methods prefix calls body = calls |> List.map (fun call -> $"int {prefix}{call}(int n) {{ {body call} }} ") |> String.concat ""
+                let source =
+                    "class Box { "
+                    + methods "Short" [ "Dig"; "Sow"; "Hoe"; "Rake"; "Trim"; "Mow" ] (fun call -> $"return {call}(n + 1) * 2;")
+                    + methods "Pair" [ "Lift"; "Drop" ] (fun call -> $"var a = {call}(n + 1); var b = a * n; return a - b + 3;")
+                    + methods "Trio" [ "Push"; "Pull"; "Turn" ] (fun call -> $"var a = {call}(n - 1); var b = a * n; return a + b - 3;")
+                    + "}"
+                let groups = (short [ "Box.cs", source ]).ParameterizedBodies
+                Check.equal (groups |> List.map _.Instances.Length) [ 3; 2; 6 ] ""
+                Check.equal groups[0].TokenCount groups[1].TokenCount "equally long"
+                let repeated = groups |> List.map (fun g -> (g.Instances.Length - 1) * g.TokenCount)
+                Check.isTrue (repeated[2] > repeated[1]) "the short body repeats more tokens than the pair"
+            }
+            test "arbitrary call and type names vary independently with first-use slots" {
+                let r = analyze [ "A.cs", """class A {
+                    Pipe east, west;
+                    object A1(int n) { var q = east.Blue<Stone>(new Stone(), n); return Wrap(q); }
+                    object A2(int x) { var y = west.Turn<Sand>(new Sand(), x); return Wrap(y); }
+                    object B(int n) { var q = west.Turn<Sand>(new Clay(), n); return Wrap(q); }
+                    object C(int n) { var q = west.Turn<Sand>(new Sand(), n); return Turn(q); }
+                }""" ]
+                Check.isEmpty r.RepeatedBodies "existing comparisons keep invoked members concrete"
+                let g = List.exactlyOne r.ParameterizedBodies
+                Check.equal g.Varies (Varying.Calls ||| Varying.Types ||| Varying.Fields) "east and west vary too"
+                Check.equal (g.Instances |> List.map (fun s -> s.Definition.Name, s.Calls, s.Types))
+                    [ "A.A1", [ "Blue"; "Wrap" ], [ "Stone" ]; "A.A2", [ "Turn"; "Wrap" ], [ "Sand" ] ] ""
+                Check.equal r.Summary.ParameterizedBodies 1 ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "Blue, Turn" ""
+                    Check.stringContains report "Stone, Sand" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let group = doc.RootElement.GetProperty("parameterized_bodies").[0]
+                Check.equal [ for v in group.GetProperty("varies").EnumerateArray () -> v.GetString () ] [ "calls"; "types"; "fields" ] ""
+                Check.equal (group.GetProperty("instances").[1].GetProperty("types").[0].GetString ()) "Sand" ""
+            }
+            test "static receivers, member reads and argument reuse stay concrete" {
+                let r = analyze [ "A.cs", """class A {
+                    Pipe x, y;
+                    void A1(int a) { Console.WriteLine(a); }
+                    void A2(int b) { Debug.Trace(b); }
+                    int A3() => x.Blue.Value;
+                    int A4() => y.Green.Value;
+                    void A5(int a) { x.Call(a, a); }
+                    void A6(int a, int b) { y.Run(a, b); }
+                    void A7() { x.Step(); }
+                    void A8() { y.Step(); }
+                }""" ]
+                Check.isEmpty r.ParameterizedBodies "field-only copies stay with repeated bodies"
+                Check.equal (List.exactlyOne r.RepeatedBodies).Match FieldsRenamed ""
+            }
+            test "generic and cast types can vary without changing a call" {
+                let r = short [ "A.cs", """class A {
+                    object One(object a) { var s = (Stone)a; return Wrap<Stone>(s, s); }
+                    object Two(object b) { var s = (Leaf)b; return Wrap<Leaf>(s, s); }
+                    object Three(object b) { var s = (Sand)b; return Wrap<Leaf>(s, s); }
+                }""" ]
+                let group = List.exactlyOne r.ParameterizedBodies
+                Check.equal (group.Varies, group.Instances.Length) (Varying.Types, 2) ""
+            }
+            test "the varying fields show beside the varying calls" {
+                let r = analyze [ "A.cs", """class A {
+                    Pipe east, west;
+                    int One(int n) { var q = east.Blue(n, n + 1); return east.Count + q * 2; }
+                    int Two(int n) { var q = west.Turn(n, n + 1); return west.Count + q * 2; }
+                }""" ]
+                let g = List.exactlyOne r.ParameterizedBodies
+                Check.equal g.Varies (Varying.Calls ||| Varying.Fields) ""
+                Check.equal (g.Instances |> List.map _.Fields) [ [ "east" ]; [ "west" ] ] ""
+                for report in [ Report.render r 10; Html.render r 10 ] do
+                    Check.stringContains report "@0 = Blue, Turn / #0 = east, west" ""
+                use doc = JsonDocument.Parse (Json.render r)
+                let group = doc.RootElement.GetProperty("parameterized_bodies").[0]
+                Check.equal [ for v in group.GetProperty("varies").EnumerateArray () -> v.GetString () ] [ "calls"; "fields" ] ""
+                Check.equal (group.GetProperty("instances").[1].GetProperty("fields").[0].GetString ()) "west" ""
+            }
+            test "a repeated call stays apart from two calls of different names" {
+                let files = [ "A.cs", """class A {
+                    void One(int a) { Up(a); Up(a); }
+                    void Two(int b) { Down(b); Down(b); }
+                    void Three(int c) { Up(c); Down(c); }
+                }""" ]
+                let g = List.exactlyOne (short files).ParameterizedBodies
+                Check.equal (g.Varies, g.Instances.Length) (Varying.Calls, 2) ""
+                let high = { Core.defaultOptions with Thresholds = limit "parameterized-bodies" "min-tokens" 11.0 }
+                Check.isEmpty (Core.analyzeFiles files high).ParameterizedBodies ""
+            }
+            test "VB casing alone does not vary a call or type slot" {
+                let source = """Class A
+    Sub One(x As A)
+        Spin(Of Plum)(x)
+        Spin(Of Plum)(x)
+    End Sub
+    Sub Two(y As A)
+        SPIN(Of PLUM)(y)
+        SPIN(Of PLUM)(y)
+    End Sub
+End Class"""
+                Check.isEmpty (short [ "A.vb", source ]).ParameterizedBodies ""
+            }
+            test "VB keeps lowercase first spellings and shows only varying slots" {
+                let source = """Class A
+    Sub One(x As A)
+        spin(Of plum)(x)
+        Spin(Of Plum)(x)
+        Finish(x)
+    End Sub
+    Sub Two(y As A)
+        SPIN(Of PLUM)(y)
+        SPIN(Of PLUM)(y)
+        StopNow(y)
+    End Sub
+End Class"""
+                let g = List.exactlyOne (short [ "A.vb", source ]).ParameterizedBodies
+                Check.equal g.Instances.Head.Calls [ "spin"; "Finish" ] ""
+                Check.equal g.Instances.Head.Types [ "plum" ] ""
+                Check.equal g.Varies Varying.Calls ""
+                Check.equal (Report.variations g) "@1 = Finish, StopNow" ""
+            }
+            test "VB calls and types match whatever their case" {
+                let source = """Class A
+    Sub One(x As A)
+        Spin(Of Plum)(x)
+        SPIN(Of PLUM)(x)
+    End Sub
+    Sub Two(y As A)
+        GoUp(Of Lime)(y)
+        GoUp(Of Lime)(y)
+    End Sub
+End Class"""
+                let g = List.exactlyOne (short [ "A.vb", source ]).ParameterizedBodies
+                Check.equal g.Varies (Varying.Calls ||| Varying.Types) ""
+                Check.equal (g.Instances |> List.map (fun i -> i.Calls, i.Types)) [ [ "Spin" ], [ "Plum" ]; [ "GoUp" ], [ "Lime" ] ] "as first spelled"
+                Check.stringContains (Report.render (short [ "A.vb", source ]) 10) "@0 = Spin, GoUp" ""
+            }
+            test "F# applications and explicit type arguments" {
+                let source = """module M
+let first (x: A) = x.Sweep<Wood>() + 1
+let second (y: B) = y.Bring<Stone>() + 1
+"""
+                let g = List.exactlyOne (short [ "A.fs", source ]).ParameterizedBodies
+                Check.equal g.Varies (Varying.Calls ||| Varying.Types) ""
+            }
+            test "every type position is a type slot, in each language" {
+                let cs = """class A {
+                    Seed One(object o) { Acorn a = new Acorn(); var n = typeof(Acorn).Name; if (o is Acorn) a.Depth = n.Length; return a as Seed ?? default(Acorn); }
+                    Seed Two(object o) { Bean a = new Bean(); var n = typeof(Bean).Name; if (o is Bean) a.Depth = n.Length; return a as Seed ?? default(Bean); }
+                }"""
+                let vb = """Class A
+    Function One(o As Object) As Seed
+        Dim a As Acorn = New Acorn()
+        If TypeOf o Is Acorn Then a.Depth = GetType(Acorn).Name.Length
+        Return CType(a, Seed)
+    End Function
+    Function Two(o As Object) As Seed
+        Dim a As Bean = New Bean()
+        If TypeOf o Is Bean Then a.Depth = GetType(Bean).Name.Length
+        Return CType(a, Seed)
+    End Function
+End Class"""
+                let fs = """module M
+type Seed() =
+    member val Depth = 0 with get, set
+type Acorn() = inherit Seed()
+type Bean() = inherit Seed()
+let one (o: obj) =
+    let a: Acorn = Acorn()
+    match o with
+    | :? Acorn -> a.Depth <- typeof<Acorn>.Name.Length
+    | _ -> ()
+    a :> Seed
+let two (o: obj) =
+    let a: Bean = Bean()
+    match o with
+    | :? Bean -> a.Depth <- typeof<Bean>.Name.Length
+    | _ -> ()
+    a :> Seed
+"""
+                for path, source in [ "A.cs", cs; "A.vb", vb; "A.fs", fs ] do
+                    let g = List.exactlyOne (short [ path, source ]).ParameterizedBodies
+                    Check.equal (g.Varies, g.Instances |> List.map _.Types) (Varying.Types, [ [ "Acorn"; "Seed" ]; [ "Bean"; "Seed" ] ]) path
+            }
+            test "var, primitive types and namespaces keep their spelling" {
+                let roles path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Role = BodyRole.TypeName) |> Array.map _.Text |> List.ofArray
+                Check.equal (roles "A.cs" "class A { void F() { var a = new System.Text.StringBuilder(); string s = null; } }" "F") [ "StringBuilder" ] ""
+                Check.equal (roles "A.fs" "module M\nlet f () = let s: string = null in System.Text.StringBuilder(s)" "f") [] "an F# application of a type it does not declare is a call"
+                Check.equal (roles "A.fs" "module M\nlet f () = let s: string = null in new System.Text.StringBuilder(s)" "f") [ "StringBuilder" ] ""
+            }
+            test "the receiver of a static member of a declared type is no field" {
+                let roles path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Text = "Color" || t.Text = "color") |> Array.map _.Role |> List.ofArray
+                let cs = """class Color { public static Color FromName(string n) => null; public Color Darken() => this; }
+class Lamp {
+    Color Color { get; set; }
+    Color Paint(string s) { var c = Color.FromName(s); return c ?? Color; }
+    Color Dim() => Color.Darken();
+}"""
+                Check.equal (roles "A.cs" cs "Paint") [ BodyRole.Other; BodyRole.Field ] "the type, then the property"
+                Check.equal (roles "A.cs" cs "Dim") [ BodyRole.Field ] "an instance member reaches the property"
+                let vb = """Public Class Color
+    Public Shared Function FromName(n As String) As Color
+        Return Nothing
+    End Function
+End Class
+Public Class Lamp
+    Property Color As Color
+    Function Paint(s As String) As Color
+        Dim c = Color.FromName(s)
+        Return If(c, Color)
+    End Function
+End Class"""
+                Check.equal (roles "A.vb" vb "Paint") [ BodyRole.Other; BodyRole.Field ] "the type, then the property"
+            }
+            test "compile-time operators are no calls" {
+                let calls path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Role = BodyRole.Call) |> Array.map _.Text |> List.ofArray
+                Check.equal (calls "A.cs" "class A { void F(int s) { Check(s, nameof(s)); } }" "F") [ "Check" ] ""
+                Check.equal (calls "A.fs" "module M\nlet f s = check s (nameof s)" "f") [ "check" ] ""
+            }
+            test "indexing is no call" {
+                let calls path source name =
+                    (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens
+                    |> Array.filter (fun t -> t.Role = BodyRole.Call) |> Array.map _.Text |> List.ofArray
+                let vb = """Public Module Store
+    Public Names() As String = {"a"}
+End Module
+Public Class Base
+    Protected Tags() As String
+    Public Property Items As String()
+End Class
+Public Class Shelf
+    Inherits Base
+    Function Pick(i As Integer) As String
+        Dim xs() As String = {"b"}
+        Return Names(0) & Tags(1) & Me.Items(2) & xs(i) & Find(i)
+    End Function
+    Function Find(i As Integer) As String
+        Return ""
+    End Function
+End Class"""
+                Check.equal (calls "A.vb" vb "Pick") [ "find" ] "a local, field or property is indexed"
+                let member' = "Class A\n    Sub F(log As Logger)\n        Dim write = 1\n        log.Write(write)\n    End Sub\nEnd Class"
+                Check.equal (calls "A.vb" member' "F") [ "write" ] "a member named like a local is still called"
+                Check.equal (calls "A.fs" "module M\nlet f (xs: int list) = g xs[0] + h [ 0 ]" "f") [ "g"; "h" ] "xs[0] indexes, h [ 0 ] applies"
+                Check.equal (calls "A.cs" "class A { int[] xs; int F() => xs[0] + G(0); }" "F") [ "G" ] "C# indexes with its own syntax"
+            }
+            test "copies inside a parameterized group are listed once" {
+                let r = short [ "A.cs", """class A {
+                    Pipe east, west;
+                    int One(int n) { var q = Blue(n, n + 1); return q * 2; }
+                    int Two(int n) { var q = Blue(n, n + 1); return q * 2; }
+                    int Three(int n) { var q = Turn(n, n + 1); return q * 2; }
+                    int Four(int n) { var q = east.Mix(n); return q * 2; }
+                    int Five(int n) { var q = west.Mix(n); return q * 2; }
+                }""" ]
+                Check.equal (List.exactlyOne r.ParameterizedBodies).Instances.Length 3 ""
+                Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions.Length)) [ FieldsRenamed, 2 ] "One and Two are in the parameterized group"
+                Check.equal r.Summary.RepeatedBodies 0 ""
+            }
+            test "a call through the current instance reads as the bare call" {
+                let cs = """class A {
+                    int One(int a) { var q = this.Run(a); return this.Run(q + 1); }
+                    int Two(int a) { var q = Walk(a); return Walk(q + 1); }
+                }"""
+                let vb = """Class A
+    Function One(a As Integer) As Integer
+        Dim q = Me.Run(a)
+        Return Me.Run(q + 1)
+    End Function
+    Function Two(a As Integer) As Integer
+        Dim q = Walk(a)
+        Return Walk(q + 1)
+    End Function
+End Class"""
+                for path, source in [ "A.cs", cs; "A.vb", vb ] do
+                    let g = List.exactlyOne (short [ path, source ]).ParameterizedBodies
+                    Check.equal (g.Instances |> List.map _.Calls) [ [ "Run" ]; [ "Walk" ] ] path
+            }
+            test "one-call forwarders stay out, however low the floor" {
+                let cs = """class A {
+                        Bed _bed; Hose _hose;
+                        void Plant(Seed s) => _bed.Plant(s);
+                        void Prune(Seed s) => _bed.Prune(s);
+                        void Water(Seed s) { _hose.Spray(s); }
+                        Seed Find(int id) { return _bed.Find(id, "x"); }
+                        Seed Seek(int id) { return _bed.Seek(id, "y"); }
+                    }"""
+                let vb = """Class B
+    Private _rack As Rack
+    Sub Hang(t As Tool)
+        _rack.Hang(t)
+    End Sub
+    Sub Drop(t As Tool)
+        _rack.Drop(t)
+    End Sub
+End Class"""
+                let fs = """module C
+let wrapA (x: int) = Some x
+let wrapB (x: int) = string x
+let wrapC (x: int) = ignore x
+"""
+                let files = [ "A.cs", cs; "B.vb", vb; "C.fs", fs ]
+                Check.isEmpty (analyze files).ParameterizedBodies "under the default floor"
+                Check.isEmpty (short files).ParameterizedBodies "a forwarder needs the default floor"
+            }
+            test "a branch, loop, block or query around one call is no forwarder" {
+                let count path source = (analyze [ path, source ]).ParameterizedBodies.Length
+                let args = String.concat ", " (List.replicate 12 "x")
+                let cs body = "class S { object Save(params int[] v) => null; object Load(params int[] v) => null;\n" + String.concat "\n" [ for call in [ "Save"; "Load" ] -> $"object {call}All(bool allow, int x, int[] xs) {{ {body call} }}" ] + "\n}"
+                let vb body = "Class S\n" + String.concat "" [ for call in [ "Save"; "Load" ] -> $"Function {call}All(allow As Boolean, x As Integer, xs As Integer()) As Object\n{body call}\nEnd Function\n" ] + "End Class\n"
+                let fs body = "module M\n" + String.concat "" [ for call in [ "save"; "load" ] -> $"let {call}All (allow: bool) (x: int) =\n    {body call}\n" ]
+                for what, path, source in
+                    [ "C# if", "A.cs", cs (fun f -> $"if (allow) return {f}({args}); return null;")
+                      "C# while", "A.cs", cs (fun f -> $"while (allow) {f}({args}); return null;")
+                      "C# foreach", "A.cs", cs (fun f -> $"foreach (var y in xs) {f}(y, {args}); return null;")
+                      "C# using", "A.cs", cs (fun f -> $"using ({f}({args})) return null;")
+                      "C# query", "A.cs", cs (fun f -> $"return from y in xs select {f}(y, {args});")
+                      "C# is", "A.cs", cs (fun f -> $"return {f}({args}) is string;")
+                      "VB If", "A.vb", vb (fun f -> $"If allow Then Return {f}({args})\nReturn Nothing")
+                      "VB AndAlso", "A.vb", vb (fun f -> $"Return allow AndAlso {f}({args})")
+                      "F# if", "A.fs", fs (fun f -> $"if allow then {f} ({args}) else x") ] do
+                    Check.equal (count path source) 1 what
+                for what, path, source in
+                    [ "C#", "A.cs", cs (fun f -> $"return {f}({args});")
+                      "C# type keywords, null and default", "A.cs", cs (fun f -> $"return (string){f}(null, default, true, {args});")
+                      "VB", "A.vb", vb (fun f -> $"Return {f}({args})")
+                      "F#", "A.fs", fs (fun f -> $"{f} ({args})") ] do
+                    Check.equal (count path source) 0 what
+            }
+            test "a VB lambda around one call is no forwarder" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count body =
+                    (analyze [ "A.vb", "Class S\n" + String.concat "" [ for call in [ "Save"; "Load" ] -> $"Function {call}All(x As Integer) As Object\n{body call}\nEnd Function\n" ] + "End Class\n" ]).ParameterizedBodies.Length
+                Check.equal (count (fun f -> $"Return Function(y) {f}(y, {args})")) 1 "Function"
+                Check.equal (count (fun f -> $"Return Sub(y) {f}(y, {args})")) 1 "Sub"
+                Check.equal (count (fun f -> $"Return {f}(x, {args})")) 0 "no lambda"
+                Check.equal (count (fun f -> $"{f}(x, {args})\nExit Function")) 0 "Exit Function"
+            }
+            test "a forwarder may read members named like operators" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let cs = "class S { object Save(params object[] v) => null; object Load(params object[] v) => null;\n" + String.concat "\n" [ for f in [ "Save"; "Load" ] -> $"object {f}All(Other s, int x) {{ return {f}(s.mod, s.not, s.like, {args}); }}" ] + "\n}"
+                let vb = "Class S\n" + String.concat "" [ for f in [ "Save"; "Load" ] -> $"Function {f}All(s As Other, x As Integer) As Object\nReturn {f}(s.Is, s.Mod, {args})\nEnd Function\n" ] + "End Class\n"
+                let fs = "module M\n" + String.concat "" [ for f in [ "save"; "load" ] -> $"let {f}All (s: Other) (x: int) =\n    {f} (s.is, s.like, {args})\n" ]
+                for path, source in [ "A.cs", cs; "A.vb", vb; "A.fs", fs ] do Check.isEmpty (analyze [ path, source ]).ParameterizedBodies path
+            }
+            test "an F# member named like a type of the file is called, not constructed" {
+                let fields typeName =
+                    (analyze [ "A.fs", $"module M\ntype {typeName} = int -> int\ntype A (k: int -> int) =\n    member x.cont = k\n    member x.Go (a: int) = x.cont (a * a + 1)\ntype B (k: int -> int) =\n    member x.next = k\n    member x.Go (a: int) = x.next (a * a + 1)\n" ]).RepeatedBodies
+                    |> List.map _.Match
+                Check.equal (fields "other") [ FieldsRenamed ] "another name"
+                Check.equal (fields "cont") [ FieldsRenamed ] "the field's name"
+                let slots receiver =
+                    let f name call = $"let {name} (s: Store) (x: int) (y: int) =\n    let z = {receiver}.{call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\ntype Save (n: int) = class end\ntype Load (n: int) = class end\n" + f "a" "Save" + f "b" "Load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                Check.equal (slots "s") [ [ [ "Save" ], []; [ "Load" ], [] ] ] "a value's member"
+                Check.equal (slots "(find s)") [ [ [ "find"; "Save" ], []; [ "find"; "Load" ], [] ] ] "a result's member"
+                Check.equal (slots "M") [ [ [], [ "Save" ]; [], [ "Load" ] ] ] "a module's type"
+            }
+            test "an F# parameter or field named like a type of the file is no type where it is called" {
+                let matches source = (analyze [ "A.fs", source ]).RepeatedBodies |> List.map _.Match
+                let parameters typeName =
+                    let f name next = $"let {name} (s: S) ({next}: int -> int) (x: int) (y: int) =\n    let z = {next} (x * y + 42)\n    let w = z * z + x - y\n    w * 3 + z - 42\n"
+                    matches ($"module M\ntype {typeName} = int -> int\n" + f "a" "cont" + f "b" "next")
+                let fields typeName =
+                    matches $"module M\ntype {typeName} = int -> int\ntype A (cont: int -> int) =\n    member _.Go (a: int) = cont (a * a + 44) - a\ntype B (next: int -> int) =\n    member _.Go (a: int) = next (a * a + 44) - a\n"
+                for typeName in [ "other"; "cont" ] do
+                    Check.equal (parameters typeName) [ Exact ] $"parameter, {typeName}"
+                    Check.equal (fields typeName) [ FieldsRenamed ] $"field, {typeName}"
+                let types =
+                    (analyze [ "A.fs", "module M\ntype Save (n: int) = class end\ntype Load (n: int) = class end\n" + String.concat "" [ for t in [ "Save"; "Load" ] -> $"let a{t} (x: int) (y: int) =\n    let w = x * x + x - y\n    let v = w * 3 + x - 42\n    {t} (v * w + 2)\nlet b{t} ({t}: int) = {t} + 1\n" ] ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                Check.equal types [ [ [], [ "Save" ]; [], [ "Load" ] ] ] "a type constructed beside a parameter of its name elsewhere"
+            }
+            test "an F# index of a value in parentheses is no call" {
+                let count index =
+                    (analyze [ "A.fs", "module M\n" + String.concat "" [ for f in [ "Rows"; "Columns" ] -> $"let a{f} (h: Grid) (x: int) (y: int) =\n    let z = (h.{f}){index}\n    let w = z * z + x - y\n    w * 3 + z - 1\n" ] ]).ParameterizedBodies.Length
+                Check.equal (count "[x * y + 9]") 0 "computed"
+                Check.equal (count "[9]") 0 "constant"
+                Check.equal (count " [x * y + 9]") 1 "a list passed on"
+            }
+            test "an F# pipe into one call is a forwarder" {
+                let count body =
+                    (analyze [ "A.fs", "module M\n" + String.concat "" [ for call in [ "save"; "load" ] -> $"let {call}All (x: int) (y: int) =\n    {body call}\n" ] ]).ParameterizedBodies.Length
+                let args = String.concat ", " (List.replicate 12 "x")
+                for pipe in [ "|>"; "||>"; "|||>" ] do Check.equal (count (fun f -> $"({args}) {pipe} {f}")) 0 pipe
+                for pipe in [ "<|"; "<||"; "<|||" ] do Check.equal (count (fun f -> $"{f} {pipe} ({args})")) 0 pipe
+                Check.equal (count (fun f -> $"({args}, x + y) |> {f}")) 1 "an operator in its arguments"
+            }
+            test "an F# function called in parentheses, with a type or without, is called" {
+                let calls body =
+                    (analyze [ "A.fs", "module M\n" + String.concat "" [ for call in [ "save"; "load" ] -> $"let {call}All (x: int) (y: int) =\n    let z = {body call}\n    let w = z * z + x - y\n    w * 3 + z - 1\n" ] ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                for what, body in
+                    [ "applied", (fun f -> $"({f}) (x * y + 2)")
+                      "twice", (fun f -> $"(({f})) (x * y + 2)")
+                      "typed", (fun f -> $"({f}: int -> int) (x * y + 2)")
+                      "piped", (fun f -> $"x * y + 2 |> ({f})")
+                      "piped back", (fun f -> $"({f}) <| x * y + 2") ] do
+                    Check.equal (calls body) [ [ [ "save" ]; [ "load" ] ] ] what
+                Check.isEmpty (calls (fun f -> $"max ({f}) (x * y + 2)")) "an argument is not called"
+            }
+            test "a VB variable named [Me] is another object than Me" {
+                let count (extra: string) (parameters: string) first second =
+                    let f name receiver call = $"Function {name}({parameters}k As Integer) As Object\nDim t = {receiver}{call}(k * 2 + 1)\nDim u = t.Name & \"-\" & k\nReturn u & t.Name & (k - 1)\nEnd Function\n"
+                    (analyze [ "A.vb", "Class S\n" + extra + f "A" first "Save" + f "B" second "Load" + "End Class\n" ]).ParameterizedBodies.Length
+                for what, extra, parameters in [ "parameter", "", "[Me] As S, "; "field", "Private [Me] As S\n", "" ] do
+                    Check.equal (count extra parameters "[Me]." "") 0 $"{what}, bare"
+                    Check.equal (count extra parameters "[Me]." "Me.") 0 $"{what}, Me"
+                    Check.equal (count extra parameters "[Me]." "[Me].") 1 $"{what}, both"
+                    Check.equal (count extra parameters "Me." "") 1 $"{what}, neither"
+            }
+            test "a forwarder stays out however many arguments make it long" {
+                let args = "\":\", sku, \":\", sku, \":\", sku, \":\", sku"
+                let cs = $"class Orders {{ string Key(string sku) => string.Concat(\"key\", {args}); string Path(string sku) => string.Join(\"/\", {args}); }}"
+                let vb = $"Class Orders\n    Function Key(sku As String) As String\n        Return Concat(\"key\", {args})\n    End Function\n    Function Path(sku As String) As String\n        Return Join(\"/\", {args})\n    End Function\nEnd Class"
+                let fs = $"module M\nlet key (sku: string) = concat (\"key\", {args})\nlet path (sku: string) = join (\"/\", {args})\n"
+                for path, source in [ "A.cs", cs; "A.vb", vb; "A.fs", fs ] do
+                    Check.isEmpty (analyze [ path, source ]).ParameterizedBodies path
+                let twice = $"class Orders {{ string Key(string sku) => Trim(string.Concat(\"key\", {args})); string Path(string sku) => Trim(string.Join(\"/\", {args})); }}"
+                Check.equal (analyze [ "A.cs", twice ]).ParameterizedBodies.Length 1 "two calls are more than forwarding"
+            }
+            test "bodies of one type that swap its fields stay apart, whatever they call" {
+                let cs name first second round = $"class {name} {{ decimal debit, credit; decimal {round}Total() => {round}({first} - {second}, 2) + Tax({first}) - Tax({second}) + 1; "
+                let other first second round = $"decimal {round}Total() => {round}({first} - {second}, 2) + Tax({first}) - Tax({second}) + 1; }}\n"
+                let groups source = (analyze [ "Ledger.cs", source ]).ParameterizedBodies
+                Check.isEmpty (groups (cs "Ledger" "credit" "debit" "Round" + other "debit" "credit" "Floor")) "swapped"
+                Check.isEmpty (groups (cs "Ledger" "credit" "debit" "Round" + other "fee" "credit" "Floor")) "a field that is none keeps its name"
+                Check.isEmpty (groups (cs "Ledger" "credit" "debit" "Round" + "decimal fee; " + other "debit" "fee" "Floor")) "shifted"
+                Check.equal (groups (cs "Ledger" "credit" "debit" "Round" + other "credit" "debit" "Floor")).Length 1 "the same fields"
+                Check.equal (groups (cs "Ledger" "credit" "debit" "Round" + "decimal cost, fee; " + other "cost" "fee" "Floor")).Length 1 "other fields"
+                let across = groups (cs "Ledger" "credit" "debit" "Round" + "}\n" + cs "Budget" "debit" "credit" "Floor" + "}\n")
+                Check.equal (List.exactlyOne across).Instances.Length 2 "across types"
+                let vb = "Class Ledger\n    Dim debit, credit As Decimal\n    Function A() As Decimal\n        Return Round(credit - debit, 2) + Tax(credit) - Tax(DEBIT) + 1\n    End Function\n    Function B() As Decimal\n        Return Floor(Debit - Credit, 2) + Tax(debit) - Tax(credit) + 1\n    End Function\nEnd Class"
+                Check.isEmpty (analyze [ "Ledger.vb", vb ]).ParameterizedBodies "VB"
+            }
+            test "bodies under the floor are left out" {
+                let files = [ "A.cs", """class A {
+                    string One(Seed s) { Check(s); return Describe(s); }
+                    string Two(Seed s) { Check(s); return Summarize(s); }
+                }""" ]
+                Check.isEmpty (analyze files).ParameterizedBodies "13 tokens"
+                Check.equal (List.exactlyOne (short files).ParameterizedBodies).Instances.Length 2 ""
+            }
+            test "the floor is a whole number above 0" {
+                for bad in [ 0.0; 1.5; -3.0 ] do
+                    Check.isNonEmpty (Thresholds.problems (limit "parameterized-bodies" "min-tokens" bad)) (string bad)
+                Check.isEmpty (Thresholds.problems (limit "parameterized-bodies" "min-tokens" 1.0)) ""
+                Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "parameterized-bodies" "min-tokens") 20.0 ""
+            }
+            test "test and generated files are left out unless asked for" {
+                let code name = $"class {name} {{ void Go() {{ {name}Now(); {name}Now(); }} }}"
+                let files = [ "A.cs", code "A"; "tests/B.cs", code "B"; "C.g.cs", code "C" ]
+                Check.isEmpty (short files).ParameterizedBodies ""
+                let all = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = true; IncludeGenerated = true; Thresholds = limit "parameterized-bodies" "min-tokens" 1.0 }
+                Check.equal (List.exactlyOne all.ParameterizedBodies).Instances.Length 3 ""
+            }
+        ]
         testList "repeated bodies" [
             test "fields have their own slots, and new groups can overlap exact copies" {
                 let files =
@@ -319,10 +833,10 @@ let f x =
                 Check.isNonEmpty (analyze [ "A.fs", source " * 3 + 7" ]).RepeatedBodies "more than a getter"
             }
             test "thousands of bodies reading fields group in near-linear time" {
-                let tokens name i = [| for text, role in [ name, BodyRole.Field; ".", BodyRole.Other; "Save", BodyRole.Other; "(", BodyRole.Other; "x", BodyRole.Local; ")", BodyRole.Other; "+", BodyRole.Other; string (i % 2), BodyRole.Other ] ->
+                let tokens name i = [| for text, role in [ name, BodyRole.Field; ".", BodyRole.Other; "Save", BodyRole.Call; "(", BodyRole.Other; "x", BodyRole.Local; ")", BodyRole.Other; "+", BodyRole.Other; string (i % 2), BodyRole.Other ] ->
                                           { Line = i; Text = text; Local = (role = BodyRole.Local); Structure = false; Role = role } |]
                 let body container name i : RepeatedBodies.Body =
-                    { Place = place "A.cs" i i; Language = "csharp"; Container = container; SelfQualifiers = Set.empty; Tokens = tokens name i }
+                    { Place = place "A.cs" i i; Language = "csharp"; Container = container; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
                 let count = 20000
                 for kind, name in [ "one field", (fun _ -> "port"); "a field each", (fun i -> $"port{i}") ] do
                     let clock = System.Diagnostics.Stopwatch.StartNew ()
@@ -545,6 +1059,16 @@ type Store(first: IStore) as self =
                 let vb name body = $"Namespace N\nPartial Class {name}\n{body}End Class\nEnd Namespace\n"
                 let r = analyze [ "A.vb", vb "Port" "Dim first As Object\n" + vb "[Port]" "Sub A(n As Integer)\nfirst.Send(n + 1)\nEnd Sub\n" + vb "Other" "Dim last As Object\n" + vb "other" "Sub B(n As Integer)\nlast.Send(n + 1)\nEnd Sub\n" ]
                 Check.equal (List.exactlyOne r.RepeatedBodies).Match FieldsRenamed "VB"
+            }
+            test "copies with the same calls do not hide a body with others, whatever the order" {
+                let method (name, body, call) = $"int {name}(int k) {{ Check(k); Log(k); return Math.{call}({body}, k) * 2; }}"
+                let x, y = method ("X", "high - low", "Max"), method ("Y", "low - high", "Max")
+                let a ms = "class A { int high, low; " + String.concat " " ms + " }"
+                let b = "class B { int high, low; " + method ("Z", "high - low", "Max") + " }"
+                let c = "class C { int high, low; " + method ("W", "high - low", "Min") + " }"
+                for types in [ [ a [ x; y ]; b; c ]; [ a [ y; x ]; b; c ]; [ c; b; a [ y; x ] ] ] do
+                    let g = List.exactlyOne (analyze [ "A.cs", String.concat "\n" types ]).ParameterizedBodies
+                    Check.isTrue (g.Instances |> List.exists (fun i -> i.Definition.Name = "C.W")) (String.concat " " types)
             }
             test "a VB parameter written [Me] is not the instance" {
                 let store = "Class Store\nDim First, Second As Object\n"
@@ -790,7 +1314,8 @@ type Store(first: IStore) as self =
             test "thousands of exact groups beside qualified ones report in near-linear time" {
                 let body container line (texts: (string * BodyRole) list) : RepeatedBodies.Body =
                     { Place = place "A.cs" line line; Language = "csharp"; Container = container; SelfQualifiers = set [ "this" ]
-                      Tokens = [| for text, role in texts -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |] }
+                      Tokens = [| for text, role in texts -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
+                      Spellings = Map.empty }
                 let count = 10000
                 let bodies =
                     [ for i in 0 .. count - 1 do
@@ -806,7 +1331,8 @@ type Store(first: IStore) as self =
             test "thousands of copies that swap two fields report in near-linear time" {
                 let body line first second : RepeatedBodies.Body =
                     { Place = place "A.cs" line line; Language = "csharp"; Container = "A"; SelfQualifiers = set [ "this" ]
-                      Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |] }
+                      Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
+                      Spellings = Map.empty }
                 let count = 10000
                 let bodies = [ for i in 0 .. count - 1 do body (2 * i + 1) "low" "high"; body (2 * i + 2) "high" "low" ]
                 let clock = System.Diagnostics.Stopwatch.StartNew ()
