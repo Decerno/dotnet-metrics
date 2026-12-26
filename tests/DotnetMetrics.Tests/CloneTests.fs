@@ -621,6 +621,113 @@ let wrapC (x: int) = ignore x
                 Check.isEmpty (analyze files).ParameterizedBodies "under the default floor"
                 Check.isEmpty (short files).ParameterizedBodies "a forwarder needs the default floor"
             }
+            test "a branch, loop, block or query around one call is no forwarder" {
+                let count path source = (analyze [ path, source ]).ParameterizedBodies.Length
+                let args = String.concat ", " (List.replicate 12 "x")
+                let cs body = "class S { object Save(params int[] v) => null; object Load(params int[] v) => null;\n" + String.concat "\n" [ for call in [ "Save"; "Load" ] -> $"object {call}All(bool allow, int x, int[] xs) {{ {body call} }}" ] + "\n}"
+                let vb body = "Class S\n" + String.concat "" [ for call in [ "Save"; "Load" ] -> $"Function {call}All(allow As Boolean, x As Integer, xs As Integer()) As Object\n{body call}\nEnd Function\n" ] + "End Class\n"
+                let fs body = "module M\n" + String.concat "" [ for call in [ "save"; "load" ] -> $"let {call}All (allow: bool) (x: int) =\n    {body call}\n" ]
+                for what, path, source in
+                    [ "C# if", "A.cs", cs (fun f -> $"if (allow) return {f}({args}); return null;")
+                      "C# while", "A.cs", cs (fun f -> $"while (allow) {f}({args}); return null;")
+                      "C# foreach", "A.cs", cs (fun f -> $"foreach (var y in xs) {f}(y, {args}); return null;")
+                      "C# using", "A.cs", cs (fun f -> $"using ({f}({args})) return null;")
+                      "C# query", "A.cs", cs (fun f -> $"return from y in xs select {f}(y, {args});")
+                      "C# is", "A.cs", cs (fun f -> $"return {f}({args}) is string;")
+                      "VB If", "A.vb", vb (fun f -> $"If allow Then Return {f}({args})\nReturn Nothing")
+                      "VB AndAlso", "A.vb", vb (fun f -> $"Return allow AndAlso {f}({args})")
+                      "F# if", "A.fs", fs (fun f -> $"if allow then {f} ({args}) else x") ] do
+                    Check.equal (count path source) 1 what
+                for what, path, source in
+                    [ "C#", "A.cs", cs (fun f -> $"return {f}({args});")
+                      "C# type keywords, null and default", "A.cs", cs (fun f -> $"return (string){f}(null, default, true, {args});")
+                      "VB", "A.vb", vb (fun f -> $"Return {f}({args})")
+                      "F#", "A.fs", fs (fun f -> $"{f} ({args})") ] do
+                    Check.equal (count path source) 0 what
+            }
+            test "a VB lambda around one call is no forwarder" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count body =
+                    (analyze [ "A.vb", "Class S\n" + String.concat "" [ for call in [ "Save"; "Load" ] -> $"Function {call}All(x As Integer) As Object\n{body call}\nEnd Function\n" ] + "End Class\n" ]).ParameterizedBodies.Length
+                Check.equal (count (fun f -> $"Return Function(y) {f}(y, {args})")) 1 "Function"
+                Check.equal (count (fun f -> $"Return Sub(y) {f}(y, {args})")) 1 "Sub"
+                Check.equal (count (fun f -> $"Return {f}(x, {args})")) 0 "no lambda"
+                Check.equal (count (fun f -> $"{f}(x, {args})\nExit Function")) 0 "Exit Function"
+            }
+            test "a forwarder may read members named like operators" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let cs = "class S { object Save(params object[] v) => null; object Load(params object[] v) => null;\n" + String.concat "\n" [ for f in [ "Save"; "Load" ] -> $"object {f}All(Other s, int x) {{ return {f}(s.mod, s.not, s.like, {args}); }}" ] + "\n}"
+                let vb = "Class S\n" + String.concat "" [ for f in [ "Save"; "Load" ] -> $"Function {f}All(s As Other, x As Integer) As Object\nReturn {f}(s.Is, s.Mod, {args})\nEnd Function\n" ] + "End Class\n"
+                let fs = "module M\n" + String.concat "" [ for f in [ "save"; "load" ] -> $"let {f}All (s: Other) (x: int) =\n    {f} (s.is, s.like, {args})\n" ]
+                for path, source in [ "A.cs", cs; "A.vb", vb; "A.fs", fs ] do Check.isEmpty (analyze [ path, source ]).ParameterizedBodies path
+            }
+            test "an F# member named like a type of the file is called, not constructed" {
+                let fields typeName =
+                    (analyze [ "A.fs", $"module M\ntype {typeName} = int -> int\ntype A (k: int -> int) =\n    member x.cont = k\n    member x.Go (a: int) = x.cont (a * a + 1)\ntype B (k: int -> int) =\n    member x.next = k\n    member x.Go (a: int) = x.next (a * a + 1)\n" ]).RepeatedBodies
+                    |> List.map _.Match
+                Check.equal (fields "other") [ FieldsRenamed ] "another name"
+                Check.equal (fields "cont") [ FieldsRenamed ] "the field's name"
+                let slots receiver =
+                    let f name call = $"let {name} (s: Store) (x: int) (y: int) =\n    let z = {receiver}.{call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\ntype Save (n: int) = class end\ntype Load (n: int) = class end\n" + f "a" "Save" + f "b" "Load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                Check.equal (slots "s") [ [ [ "Save" ], []; [ "Load" ], [] ] ] "a value's member"
+                Check.equal (slots "(find s)") [ [ [ "find"; "Save" ], []; [ "find"; "Load" ], [] ] ] "a result's member"
+                Check.equal (slots "M") [ [ [], [ "Save" ]; [], [ "Load" ] ] ] "a module's type"
+            }
+            test "an F# parameter or field named like a type of the file is no type where it is called" {
+                let matches source = (analyze [ "A.fs", source ]).RepeatedBodies |> List.map _.Match
+                let parameters typeName =
+                    let f name next = $"let {name} (s: S) ({next}: int -> int) (x: int) (y: int) =\n    let z = {next} (x * y + 42)\n    let w = z * z + x - y\n    w * 3 + z - 42\n"
+                    matches ($"module M\ntype {typeName} = int -> int\n" + f "a" "cont" + f "b" "next")
+                let fields typeName =
+                    matches $"module M\ntype {typeName} = int -> int\ntype A (cont: int -> int) =\n    member _.Go (a: int) = cont (a * a + 44) - a\ntype B (next: int -> int) =\n    member _.Go (a: int) = next (a * a + 44) - a\n"
+                for typeName in [ "other"; "cont" ] do
+                    Check.equal (parameters typeName) [ Exact ] $"parameter, {typeName}"
+                    Check.equal (fields typeName) [ FieldsRenamed ] $"field, {typeName}"
+                let types =
+                    (analyze [ "A.fs", "module M\ntype Save (n: int) = class end\ntype Load (n: int) = class end\n" + String.concat "" [ for t in [ "Save"; "Load" ] -> $"let a{t} (x: int) (y: int) =\n    let w = x * x + x - y\n    let v = w * 3 + x - 42\n    {t} (v * w + 2)\nlet b{t} ({t}: int) = {t} + 1\n" ] ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                Check.equal types [ [ [], [ "Save" ]; [], [ "Load" ] ] ] "a type constructed beside a parameter of its name elsewhere"
+            }
+            test "an F# index of a value in parentheses is no call" {
+                let count index =
+                    (analyze [ "A.fs", "module M\n" + String.concat "" [ for f in [ "Rows"; "Columns" ] -> $"let a{f} (h: Grid) (x: int) (y: int) =\n    let z = (h.{f}){index}\n    let w = z * z + x - y\n    w * 3 + z - 1\n" ] ]).ParameterizedBodies.Length
+                Check.equal (count "[x * y + 9]") 0 "computed"
+                Check.equal (count "[9]") 0 "constant"
+                Check.equal (count " [x * y + 9]") 1 "a list passed on"
+            }
+            test "an F# pipe into one call is a forwarder" {
+                let count body =
+                    (analyze [ "A.fs", "module M\n" + String.concat "" [ for call in [ "save"; "load" ] -> $"let {call}All (x: int) (y: int) =\n    {body call}\n" ] ]).ParameterizedBodies.Length
+                let args = String.concat ", " (List.replicate 12 "x")
+                for pipe in [ "|>"; "||>"; "|||>" ] do Check.equal (count (fun f -> $"({args}) {pipe} {f}")) 0 pipe
+                for pipe in [ "<|"; "<||"; "<|||" ] do Check.equal (count (fun f -> $"{f} {pipe} ({args})")) 0 pipe
+                Check.equal (count (fun f -> $"({args}, x + y) |> {f}")) 1 "an operator in its arguments"
+            }
+            test "an F# function called in parentheses, with a type or without, is called" {
+                let calls body =
+                    (analyze [ "A.fs", "module M\n" + String.concat "" [ for call in [ "save"; "load" ] -> $"let {call}All (x: int) (y: int) =\n    let z = {body call}\n    let w = z * z + x - y\n    w * 3 + z - 1\n" ] ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                for what, body in
+                    [ "applied", (fun f -> $"({f}) (x * y + 2)")
+                      "twice", (fun f -> $"(({f})) (x * y + 2)")
+                      "typed", (fun f -> $"({f}: int -> int) (x * y + 2)")
+                      "piped", (fun f -> $"x * y + 2 |> ({f})")
+                      "piped back", (fun f -> $"({f}) <| x * y + 2") ] do
+                    Check.equal (calls body) [ [ [ "save" ]; [ "load" ] ] ] what
+                Check.isEmpty (calls (fun f -> $"max ({f}) (x * y + 2)")) "an argument is not called"
+            }
+            test "a VB variable named [Me] is another object than Me" {
+                let count (extra: string) (parameters: string) first second =
+                    let f name receiver call = $"Function {name}({parameters}k As Integer) As Object\nDim t = {receiver}{call}(k * 2 + 1)\nDim u = t.Name & \"-\" & k\nReturn u & t.Name & (k - 1)\nEnd Function\n"
+                    (analyze [ "A.vb", "Class S\n" + extra + f "A" first "Save" + f "B" second "Load" + "End Class\n" ]).ParameterizedBodies.Length
+                for what, extra, parameters in [ "parameter", "", "[Me] As S, "; "field", "Private [Me] As S\n", "" ] do
+                    Check.equal (count extra parameters "[Me]." "") 0 $"{what}, bare"
+                    Check.equal (count extra parameters "[Me]." "Me.") 0 $"{what}, Me"
+                    Check.equal (count extra parameters "[Me]." "[Me].") 1 $"{what}, both"
+                    Check.equal (count extra parameters "Me." "") 1 $"{what}, neither"
+            }
             test "a forwarder stays out however many arguments make it long" {
                 let args = "\":\", sku, \":\", sku, \":\", sku, \":\", sku"
                 let cs = $"class Orders {{ string Key(string sku) => string.Concat(\"key\", {args}); string Path(string sku) => string.Join(\"/\", {args}); }}"

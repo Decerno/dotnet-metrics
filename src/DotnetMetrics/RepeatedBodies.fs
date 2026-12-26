@@ -265,7 +265,14 @@ let private slotted (t: BodyToken) = t.Role = BodyRole.Call || t.Role = BodyRole
 /// that is about as long as the call replacing it.
 let parameterizedMinTokens = 20
 
-let private forwarding = set [ "."; "?."; "("; ")"; ","; "<"; ">"; ";" ]
+let private forwarding = set [ "."; "?."; "("; ")"; ","; "<"; ">"; ";"; "|>"; "||>"; "|||>"; "<|"; "<||"; "<|||" ]
+
+/// The keywords, in any of the languages, that start a branch, loop, block, query or lambda.
+let private directing =
+    set [ "if"; "switch"; "select"; "match"; "while"; "do"; "for"; "foreach"; "try"; "using"; "lock"; "synclock"; "fixed"; "goto"; "with"; "from"; "aggregate"; "function"; "sub" ]
+
+/// Operators that C# and VB spell as words.
+let private wordOperators = set [ "new"; "is"; "isnot"; "and"; "andalso"; "or"; "orelse"; "xor"; "not"; "like"; "mod" ]
 
 let private isLiteral (text: string) = text <> "" && (System.Char.IsDigit text[0] || text[0] = '"' || text[0] = '\'')
 
@@ -274,8 +281,11 @@ let private isLiteral (text: string) = text <> "" && (System.Char.IsDigit text[0
 /// F#'s `Some x`.
 let private forwards (ts: BodyToken array) =
     (ts |> Array.filter (fun t -> t.Role = BodyRole.Call)).Length = 1
-    && ts |> Array.forall (fun t ->
-        t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || (isName t.Text && t.Text <> "new"))
+    && ts |> Array.indexed |> Array.forall (fun (i, t) ->
+        // s.Is is a member, and Exit Function no lambda
+        let isPart = i > 0 && (ts[i - 1].Text = "." || ts[i - 1].Text = "exit")
+        let computes = not isPart && (t.Structure && directing.Contains t.Text || wordOperators.Contains t.Text)
+        t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || isName t.Text && not computes)
 
 /// The tokens the parameterized comparison reads: self qualifiers dropped,
 /// before fields as for fieldKey and before calls too, so that this.Run(a)
@@ -283,12 +293,13 @@ let private forwards (ts: BodyToken array) =
 /// F# has no self qualifier: a bare call there is a function's, not the same
 /// call.
 let private parameterTokens (body: Body) =
-    let selves = body.SelfQualifiers
+    // VB's [Me] is a variable, though its text is Me's
+    let isSelf (t: BodyToken) = not t.Local && t.Role = BodyRole.Other && body.SelfQualifiers.Contains t.Text
     let ts = withoutSelves body.Tokens
     let kept = ResizeArray<BodyToken> (ts.Length)
     let mutable i = 0
     while i < ts.Length do
-        if i + 2 < ts.Length && ts[i + 2].Role = BodyRole.Call && ts[i + 1].Text = "." && selves.Contains ts[i].Text then i <- i + 2
+        if i + 2 < ts.Length && ts[i + 2].Role = BodyRole.Call && ts[i + 1].Text = "." && isSelf ts[i] then i <- i + 2
         else
             kept.Add ts[i]
             i <- i + 1
