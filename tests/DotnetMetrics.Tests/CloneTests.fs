@@ -326,6 +326,20 @@ let f x =
                 let body name local t = $"Function {name}(n As Integer) As Integer\nDim {local} = New {t}(n)\nReturn {local}.Weight * 2\nEnd Function\n"
                 Check.equal (slots "Work.vb" ("Class Work\n" + body "A" "stone" "Stone" + body "B" "leaf" "Leaf" + "End Class\n") |> List.map (List.map snd)) [ [ [ "Stone" ]; [ "Leaf" ] ] ] ""
             }
+            test "the longest bodies come first, then those with most copies" {
+                let methods prefix calls body = calls |> List.map (fun call -> $"int {prefix}{call}(int n) {{ {body call} }} ") |> String.concat ""
+                let source =
+                    "class Box { "
+                    + methods "Short" [ "Dig"; "Sow"; "Hoe"; "Rake"; "Trim"; "Mow" ] (fun call -> $"return {call}(n + 1) * 2;")
+                    + methods "Pair" [ "Lift"; "Drop" ] (fun call -> $"var a = {call}(n + 1); var b = a * n; return a - b + 3;")
+                    + methods "Trio" [ "Push"; "Pull"; "Turn" ] (fun call -> $"var a = {call}(n - 1); var b = a * n; return a + b - 3;")
+                    + "}"
+                let groups = (short [ "Box.cs", source ]).ParameterizedBodies
+                Check.equal (groups |> List.map _.Instances.Length) [ 3; 2; 6 ] ""
+                Check.equal groups[0].TokenCount groups[1].TokenCount "equally long"
+                let repeated = groups |> List.map (fun g -> (g.Instances.Length - 1) * g.TokenCount)
+                Check.isTrue (repeated[2] > repeated[1]) "the short body repeats more tokens than the pair"
+            }
             test "arbitrary call and type names vary independently with first-use slots" {
                 let r = analyze [ "A.cs", """class A {
                     Pipe east, west;

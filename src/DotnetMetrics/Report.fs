@@ -307,7 +307,7 @@ let renderRepeatedBodies (r: AnalysisResult) top =
 let parameterizedIntro (limits: Limits) inTests =
     let minTokens = Thresholds.get limits "parameterized-bodies" "min-tokens"
     "Whole bodies alike once calls (@) and type names (^) are numbered too, as fields (#) are, each name keeping its slot wherever it recurs. "
-    + "Alike structure can hide different operations: read the calls before sharing code. Most tokens repeated first. "
+    + "Alike structure can hide different operations: read the calls before sharing code. Longest bodies first, then most copies. "
     + copiesScope inTests $"{fmt minTokens} body tokens"
 
 /// The slots whose names differ between instances, with the names each takes.

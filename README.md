@@ -452,6 +452,11 @@ only its arguments make it long, and the shared method would take them all
 again. A branch, loop, block, query or lambda around the call is more than
 that.
 
+The longest bodies come first, and among equals the one with most copies.
+Ranked by tokens repeated, as repeated bodies are, eighty copies of a
+one-line method would come before two copies of a long one, though sharing
+the long one saves more at each place.
+
 JSON schema version 6 adds `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
 `varies`, the kinds of slot that vary (`calls`, `types`, `fields`), and

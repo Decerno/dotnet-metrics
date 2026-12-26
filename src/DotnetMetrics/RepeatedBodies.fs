@@ -328,7 +328,9 @@ let private hashOf (prefixes: string array) (ids: Dictionary<string, int> array)
 /// the call as well would need them all again. As in fieldGroups, bodies of
 /// one type that swap or shift its fields are different code. Bodies are
 /// grouped by hash, and those that share one by their keys, so a collision
-/// parts them again.
+/// parts them again. The longest bodies come first, however many copies a
+/// shorter one has: the call that replaces a copy is about as long whatever
+/// it replaces, so each copy of a long body saves more.
 let parameterizedGroups minTokens (bodies: Body seq) =
     let minimum = max 1 minTokens
     let shares (ts: BodyToken array) = ts.Length >= minimum && not (forwards ts)
@@ -363,7 +365,7 @@ let parameterizedGroups minTokens (bodies: Body seq) =
                     TokenCount = count
                     Varies = varies Varying.Calls _.Calls ||| varies Varying.Types _.Types ||| varies Varying.Fields _.Fields
                     Instances = instances } ]
-    |> List.sortBy (fun g -> -(int64 (g.Instances.Length - 1) * int64 g.TokenCount), Clones.byPlace g.Instances.Head.Definition)
+    |> List.sortBy (fun g -> -g.TokenCount, -g.Instances.Length, Clones.byPlace g.Instances.Head.Definition)
 
 /// The repeated-body groups that are not all copies within one
 /// parameterized group, which lists them already.
