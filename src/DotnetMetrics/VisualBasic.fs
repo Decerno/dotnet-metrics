@@ -154,11 +154,37 @@ let private declares (t: SyntaxToken) =
     let declaresRead (n: SyntaxNode) = n :? ForOrForEachStatementSyntax || n :? CatchStatementSyntax
     if t.IsKind SyntaxKind.IdentifierToken && (not (t.Parent :? IdentifierNameSyntax) || declaresRead t.Parent.Parent) then Some (lower t.ValueText) else None
 
+/// Lambdas, queries and blocks: what they declare ends with them.
+let private isScope (n: SyntaxNode) =
+    match n with
+    | :? LambdaExpressionSyntax
+    | :? QueryExpressionSyntax
+    | :? MultiLineIfBlockSyntax
+    | :? ElseIfBlockSyntax
+    | :? ElseBlockSyntax
+    | :? SingleLineIfStatementSyntax
+    | :? ForOrForEachBlockSyntax
+    | :? WhileBlockSyntax
+    | :? DoLoopBlockSyntax
+    | :? CaseBlockSyntax
+    | :? TryBlockSyntax
+    | :? CatchBlockSyntax
+    | :? FinallyBlockSyntax
+    | :? UsingBlockSyntax
+    | :? SyncLockBlockSyntax
+    | :? WithBlockSyntax -> true
+    | _ -> false
+
+/// Whether a name in n, in lower case, stands outside every scope within n
+/// that declares it, where nothing else in n does.
+let private outsideOwnScopes (n: SyntaxNode) =
+    if n.DescendantNodes () |> Seq.exists isScope then outsideScopes isScope declares n else fun _ _ -> false
+
 /// Where n names fields of the type around it. Only a name that n also
 /// declares needs the model: its own name, which a getter may assign its
 /// result to, and a setter's value are such names too, and a query declares
 /// names in more ways than locals reads.
-let private fieldRolesOf (model: Lazy<SemanticModel>) fields name (n: SyntaxNode) =
+let private fieldRolesOf (model: Lazy<SemanticModel>) isOutside fields name (n: SyntaxNode) =
     let declared = lazy (locals n |> Set.map lower |> Set.add "value" |> Set.add (lower name))
     let queries = lazy (n.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
     let isHidden name (id: SyntaxNode) =
@@ -166,16 +192,15 @@ let private fieldRolesOf (model: Lazy<SemanticModel>) fields name (n: SyntaxNode
         // the model sees no local of the body from inside a With's own line
         let atWith () = id.Ancestors () |> Seq.tryPick (function :? WithStatementSyntax as w -> Some (at w.SpanStart) | _ -> None) |> Option.defaultValue false
         (declared.Value.Contains name || queries.Value) && (at id.SpanStart || atWith ())
-    let isFunction (d: SyntaxNode) = d :? LambdaExpressionSyntax
-    let isOutside = if n.DescendantNodes () |> Seq.exists isFunction then outsideFunctions isFunction declares n else fun _ _ -> false
     n.DescendantNodes ()
     |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (lower id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
     |> fieldRoles isHidden isOutside fields
 
-/// Marks each = in n that compares, as in Return Low = 0 or Case = 0.
+/// Marks each =, < and > in n that compares, as in Return Low = 0 or Case = 0.
 let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
     for t in n.DescendantTokens () do
-        if t.IsKind SyntaxKind.EqualsToken && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalCaseClauseSyntax) then
+        if (t.IsKind SyntaxKind.EqualsToken || t.IsKind SyntaxKind.LessThanToken || t.IsKind SyntaxKind.GreaterThanToken)
+           && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalCaseClauseSyntax) then
             let { Line = line; Column = column } = token t
             roles[struct (line, column)] <- BodyRole.Comparison
     roles
@@ -240,7 +265,7 @@ let private valuesOf (nodes: SyntaxNode seq) =
 /// declares Shared under that receiver's name. A local can have a type of its
 /// own name, but never a module, which it hides. VB indexes and calls alike:
 /// a local, or a field or property the file declares, is indexed.
-let private says (statics: Dictionary<string, HashSet<string>>) (modules: HashSet<string>) (values: HashSet<string>) (isLocal: string -> bool) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
+let private says (statics: Dictionary<string, HashSet<string>>) (modules: HashSet<string>) (values: HashSet<string>) (isLocal: SyntaxToken -> bool) (mark: SyntaxToken -> NameUse -> unit) (n: SyntaxNode) =
     match n with
     | :? SimpleNameSyntax as name when (match name.Parent with :? QualifiedNameSyntax as q -> obj.ReferenceEquals (q.Left, name) | _ -> false) -> mark name.Identifier NameUse.Label
     | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
@@ -248,12 +273,12 @@ let private says (statics: Dictionary<string, HashSet<string>>) (modules: HashSe
     | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
     | :? InvocationExpressionSyntax as call ->
         match call.Expression with
-        | :? SimpleNameSyntax as s when not (isLocal s.Identifier.ValueText || values.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? SimpleNameSyntax as s when not (isLocal s.Identifier || values.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
         | :? MemberAccessExpressionSyntax as m when not (values.Contains m.Name.Identifier.ValueText) -> mark m.Name.Identifier NameUse.Call
         | _ -> ()
     | :? MemberAccessExpressionSyntax as m ->
         match m.Expression with
-        | :? IdentifierNameSyntax as receiver when not (isLocal receiver.Identifier.ValueText && modules.Contains receiver.Identifier.ValueText) ->
+        | :? IdentifierNameSyntax as receiver when not (isLocal receiver.Identifier && modules.Contains receiver.Identifier.ValueText) ->
             match statics.TryGetValue receiver.Identifier.ValueText with
             | true, members when members.Contains m.Name.Identifier.ValueText -> mark receiver.Identifier NameUse.Label
             | _ -> ()
@@ -1026,9 +1051,12 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
         | _ -> ts
     let ls = locals n
     let lowered = Set.map lower ls
-    let isLocal name = lowered.Contains (lower name)
+    let isOutside = outsideOwnScopes n
+    let isLocal (id: SyntaxToken) =
+        let name = lower id.ValueText
+        lowered.Contains name && not (isOutside name id.SpanStart)
     let owner, fields = fieldsOf n
-    let uses, fieldRoles = nameUses (says statics modules values isLocal) n, fieldRolesOf model fields name n |> markComparisons n
+    let uses, fieldRoles = nameUses (says statics modules values isLocal) n, fieldRolesOf model isOutside fields name n |> markComparisons n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind

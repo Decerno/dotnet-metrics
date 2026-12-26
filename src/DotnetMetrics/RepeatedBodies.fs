@@ -278,14 +278,15 @@ let private isLiteral (text: string) = text <> "" && (System.Char.IsDigit text[0
 
 /// One call that passes on what it is given: names, member reads and
 /// literals, around a single call and nothing else, as `_bed.Plant(s)` or
-/// F#'s `Some x`.
+/// F#'s `Some x`. A < or > that compares is more; one around type arguments isn't.
 let private forwards (ts: BodyToken array) =
     (ts |> Array.filter (fun t -> t.Role = BodyRole.Call)).Length = 1
     && ts |> Array.indexed |> Array.forall (fun (i, t) ->
         // s.Is is a member, and Exit Function no lambda
         let isPart = i > 0 && (ts[i - 1].Text = "." || ts[i - 1].Text = "exit")
         let computes = not isPart && (t.Structure && directing.Contains t.Text || wordOperators.Contains t.Text)
-        t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || isName t.Text && not computes)
+        t.Role <> BodyRole.Comparison
+        && (t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || isName t.Text && not computes))
 
 /// The tokens the parameterized comparison reads: self qualifiers dropped,
 /// before fields as for fieldKey and before calls too, so that this.Run(a)

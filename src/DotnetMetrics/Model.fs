@@ -157,7 +157,8 @@ type Term =
 
 /// What a body token names, as the field and parameterized comparisons read it. A self
 /// qualifier is the this, Me or self before a field, followed by the dot. A
-/// comparison is a VB = that assigns nothing, and Self an F# self identifier
+/// comparison is a VB = that assigns nothing, or a < or > that holds no type
+/// arguments, and Self an F# self identifier
 /// anywhere else. A local's name outside that local's scope is Other.
 type BodyRole =
     | Other = 0uy
