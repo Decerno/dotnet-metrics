@@ -742,6 +742,112 @@ let wrapC (x: int) = ignore x
                     Check.equal (count extra parameters "[Me]." "[Me].") 1 $"{what}, both"
                     Check.equal (count extra parameters "Me." "") 1 $"{what}, neither"
             }
+            test "a call whose result is compared is no forwarder, whatever compares it" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count path source = (analyze [ path, source ]).ParameterizedBodies.Length
+                let cs body = "class S {\n" + String.concat "\n" [ for f in [ "Save"; "Load" ] -> $"object {f}All(int x) => {body f};" ] + "\n}"
+                let vb body = "Class S\n" + String.concat "" [ for f in [ "Save"; "Load" ] -> $"Function {f}All(x As Integer) As Object\nReturn {body f}\nEnd Function\n" ] + "End Class\n"
+                let fs body = "module M\n" + String.concat "" [ for f in [ "save"; "load" ] -> $"let {f}All (x: int) =\n    {body f}\n" ]
+                for op in [ "<"; ">"; "<="; ">=" ] do
+                    Check.equal (count "A.cs" (cs (fun f -> $"{f}({args}) {op} 0"))) 1 $"C# {op}"
+                    Check.equal (count "A.cs" (cs (fun f -> $"{f}({args}) is {op} 0"))) 1 $"C# is {op}"
+                    Check.equal (count "A.vb" (vb (fun f -> $"{f}({args}) {op} 0"))) 1 $"VB {op}"
+                    Check.equal (count "A.fs" (fs (fun f -> $"{f} ({args}) {op} 0"))) 1 $"F# {op}"
+                Check.equal (count "A.vb" (vb (fun f -> $"{f}({args}) = 0"))) 1 "VB ="
+                Check.equal (count "A.cs" (cs (fun f -> $"{f}<int>({args})"))) 0 "C# type arguments"
+                Check.equal (count "A.cs" (cs (fun f -> $"{f}<List<List<int>>>({args})"))) 0 "C# nested type arguments"
+                Check.equal (count "A.fs" (fs (fun f -> $"{f}<int> ({args})"))) 0 "F# type arguments"
+            }
+            test "a C# pattern or case of one name is a type where the file declares a delegate of that name" {
+                let types declarations =
+                    let f name t = $"int {name}(object o, int n) {{ if (o is not {t}) return n * 2 + n * 3 + n * 4 + n * 5; return n * 6 + 1; }}"
+                    (analyze [ "A.cs", declarations + "class Box { " + f "A" "Stone" + f "B" "Leaf" + " }" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Types)
+                Check.equal (types "delegate void Stone(); delegate int Leaf(int n); ") [ [ [ "Stone" ]; [ "Leaf" ] ] ] "delegates"
+                Check.isEmpty (types "") "constants, for all the file says"
+            }
+            test "a C# name written with @ is no keyword" {
+                let slots first second =
+                    let f name start = $"int {name}(object o, int n) {{ var v = {start}; return n * 2 + n * 3 + n * 4 + n * 5 + 1; }}"
+                    (analyze [ "A.cs", "class Box { " + f "A" first + f "B" second + " }" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                Check.equal (slots "(@dynamic)o" "(Leaf)o") [ [ [], [ "dynamic" ]; [], [ "Leaf" ] ] ] "a type"
+                Check.isEmpty (slots "(dynamic)o" "(Leaf)o") "dynamic"
+                Check.equal (slots "@nameof(o)" "Load(o)") [ [ [ "nameof" ], []; [ "Load" ], [] ] ] "a method"
+                Check.isEmpty (slots "nameof(o)" "Load(o)") "nameof"
+            }
+            test "an F# type is constructed where its path names it, whatever the case of its module or of a value" {
+                let slots declarations parameter receiver =
+                    let f name call = $"let {name} ({parameter}: Store) (x: int) (y: int) =\n    let z = {receiver}{call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\n" + declarations + f "a" "Save" + f "b" "Load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                let types = "type Save (n: int) = class end\ntype Load (n: int) = class end\n"
+                let within name = $"module {name} =\n    type Save (n: int) = class end\n    type Load (n: int) = class end\n"
+                let called, constructed = [ [ [ "Save" ], []; [ "Load" ], [] ] ], [ [ [], [ "Save" ]; [], [ "Load" ] ] ]
+                Check.equal (slots (within "garden") "s" "garden.") constructed "a lowercase module"
+                Check.equal (slots (within "Garden") "s" "Garden.") constructed "a capitalized module"
+                Check.equal (slots (within "Garden") "s" "M.Garden.") constructed "a longer path"
+                Check.equal (slots (within "Garden") "s" "global.M.Garden.") constructed "a path from the top"
+                Check.equal (slots types "S" "S.") called "a capitalized parameter"
+                Check.equal (slots (within "S") "S" "S.") called "a parameter that hides a module"
+                Check.equal (slots types "s" "Sea.") called "a module that is not the type's"
+            }
+            test "an F# type is constructed through an AutoOpen module, a module abbreviation or an augmentation" {
+                let slots declarations receiver first second =
+                    let f name call = $"    let {name} (x: int) (y: int) =\n        let z = {receiver}.{call} (x * y + 2)\n        let w = z * z + x - y\n        w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "namespace Shop\n" + declarations + "module Use =\n" + f "a" first + f "b" second ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                let types = "    type Save (n: int) = class end\n    type Load (n: int) = class end\n"
+                let constructed = [ [ [], [ "Save" ]; [], [ "Load" ] ] ]
+                Check.equal (slots ("[<AutoOpen>]\nmodule Types =\n" + types) "Shop" "Save" "Load") constructed "AutoOpen"
+                Check.equal (slots ("[<AutoOpen>]\nmodule Types =\n    [<AutoOpen>]\n    module Inner =\n" + types.Replace ("    ", "        ")) "Shop.Types" "Save" "Load") constructed "AutoOpen in AutoOpen"
+                Check.equal (slots ("module Types =\n" + types) "Shop" "Save" "Load") [ [ [ "Save" ], []; [ "Load" ], [] ] ] "not opened"
+                Check.equal (slots ("module Garden =\n" + types + "module G = Garden\n") "G" "Save" "Load") constructed "abbreviation"
+                let augmented = "module Ext =\n    type System.Random with\n        member _.One = 1\n    type System.Version with\n        member _.One = 1\n"
+                Check.equal (slots augmented "System" "Random" "Version") [ [ [], [ "Random" ]; [], [ "Version" ] ] ] "augmentation"
+            }
+            test "an F# function named like a record, or reached by the path of a class, is called" {
+                let slots definition receiver =
+                    let declared name = $"    type {name} {definition}\n    let {name} (n: int) = n\n"
+                    let f name call = $"    let {name} (x: int) (y: int) =\n        let z = {receiver}{call} (x * y + 2)\n        let w = z * z + x - y\n        w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\nmodule Garden =\n" + declared "Save" + declared "Load" + f "a" "Save" + f "b" "Load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                for what, definition, receiver in [ "record", "= { N: int }", ""; "qualified record", "= { N: int }", "Garden."; "qualified class", "(n: int) = class end", "Garden." ] do
+                    Check.equal (slots definition receiver) [ [ [ "Save" ], []; [ "Load" ], [] ] ] what
+            }
+            test "an F# comparison operator applied as a function is more than forwarding" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count body = (analyze [ "A.fs", "module M\n" + String.concat "" [ for f in [ "save"; "load" ] -> $"let {f}All (x: int) =\n    {body f}\n" ] ]).ParameterizedBodies.Length
+                for op in [ "<"; ">"; "<=" ] do
+                    Check.equal (count (fun f -> $"{f} ({args}) |> ({op}) 0")) 1 $"piped into {op}"
+                    Check.equal (count (fun f -> $"({op}) ({f} ({args})) 0")) 1 $"{op} applied"
+            }
+            test "a VB name declared in a block or query is a local there only" {
+                let calls before =
+                    let f call = $"Function {call}All(n As Integer, jag As Integer()()) As Integer\n{before call}\nReturn {call}(n) + n * 2 + n * 3 + n * 4\nEnd Function\n"
+                    let r = analyze [ "A.vb", "Class Box\n" + f "Save" + f "Load" + "End Class\n" ]
+                    r.ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map _.Calls), r.RepeatedBodies.Length
+                for what, before in
+                    [ "If", (fun c -> $"If n > 0 Then\nDim {c} = jag(0)\nn = {c}(0)\nEnd If")
+                      "Else", (fun c -> $"If n > 0 Then\nn = 1\nElse\nDim {c} = jag(0)\nn = {c}(0)\nEnd If")
+                      "For Each", (fun c -> $"For Each {c} In jag\nn += {c}(0)\nNext")
+                      "While", (fun c -> $"While n > 0\nDim {c} = jag(0)\nn = {c}(0)\nEnd While")
+                      "Using", (fun c -> $"Using {c} = jag(0)\nn = {c}(0)\nEnd Using")
+                      "Try", (fun c -> $"Try\nDim {c} = jag(0)\nn = {c}(0)\nCatch\nEnd Try")
+                      "query", (fun c -> $"Dim q = From {c} In jag Select {c}(0)") ] do
+                    Check.equal (calls before) ([ [ [ "Save" ]; [ "Load" ] ] ], 0) what
+                Check.equal (calls (fun c -> $"Dim {c} = jag(0)")) ([], 1) "a local of the whole body"
+            }
+            test "a VB lambda's parameter is indexed inside the lambda only" {
+                let calls name inside =
+                    let f call = $"Function {call}All(n As Integer) As Integer\nDim f = Function({name call} As Integer()) {inside call}\nReturn {call}(n) + n * 2 + n * 3 + n * 4\nEnd Function\n"
+                    (analyze [ "A.vb", "Class Box\n" + f "Save" + f "Load" + "End Class\n" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                let called = [ [ [ "Save" ]; [ "Load" ] ] ]
+                Check.equal (calls (fun _ -> "q") (fun _ -> "q(0)")) called "another name"
+                Check.equal (calls id (fun c -> $"{c}(0)")) called "the method's name"
+                Check.equal (calls (fun c -> c.ToUpperInvariant ()) (fun c -> $"{c}(0)")) called "the method's name in another case"
+            }
             test "a forwarder stays out however many arguments make it long" {
                 let args = "\":\", sku, \":\", sku, \":\", sku, \":\", sku"
                 let cs = $"class Orders {{ string Key(string sku) => string.Concat(\"key\", {args}); string Path(string sku) => string.Join(\"/\", {args}); }}"

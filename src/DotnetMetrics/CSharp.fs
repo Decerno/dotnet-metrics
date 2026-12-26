@@ -184,33 +184,46 @@ let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
     let isOutside =
         if n.DescendantNodes () |> Seq.exists isFunction then
             // top-level statements share their locals
-            outsideFunctions isFunction declares (if around :? GlobalStatementSyntax then around.Parent else around)
+            outsideScopes isFunction declares (if around :? GlobalStatementSyntax then around.Parent else around)
         else fun _ _ -> false
     n.DescendantNodes ()
     |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
     |> fieldRoles isHidden isOutside fields
 
-/// Names that read as calls but are worked out by the compiler.
+/// Marks each < and > in n that compares, as in n > 0 or is < 0, rather than
+/// holding type arguments.
+let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
+    for t in n.DescendantTokens () do
+        if (t.IsKind SyntaxKind.LessThanToken || t.IsKind SyntaxKind.GreaterThanToken)
+           && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalPatternSyntax) then
+            let { Line = line; Column = column } = token t
+            roles[struct (line, column)] <- BodyRole.Comparison
+    roles
+
+/// Names that read as calls but are worked out by the compiler. An @ makes
+/// any name an ordinary one, so these are compared as written.
 let private compileTime = set [ "nameof" ]
 
-/// Names in a type position that name no type of their own.
+/// Names in a type position that name no type of their own, as written.
 let private contextualTypes = set [ "var"; "dynamic"; "nint"; "nuint"; "unmanaged"; "notnull" ]
 
 /// What each type the file declares holds that only its name reaches: static
-/// members, enum members and nested types, by type name.
+/// members, enum members and nested types, by type name. A delegate holds none.
 let private staticsOf (nodes: SyntaxNode seq) =
     let statics = Dictionary<string, HashSet<string>> ()
-    let add (t: BaseTypeDeclarationSyntax) (names: string seq) =
-        let key = t.Identifier.ValueText
+    let add (name: SyntaxToken) (names: string seq) =
+        let key = name.ValueText
         if not (statics.ContainsKey key) then statics[key] <- HashSet<string> ()
         statics[key].UnionWith names
     let isStatic (m: MemberDeclarationSyntax) =
         m.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.StaticKeyword || t.IsKind SyntaxKind.ConstKeyword)
     for n in nodes do
         match n with
-        | :? EnumDeclarationSyntax as e -> add e (e.Members |> Seq.map _.Identifier.ValueText)
+        | :? DelegateDeclarationSyntax as d -> add d.Identifier []
+        | :? EnumDeclarationSyntax as e -> add e.Identifier (e.Members |> Seq.map _.Identifier.ValueText)
         | :? TypeDeclarationSyntax as t ->
-            add t [ for m in t.Members do
+            add t.Identifier
+                [ for m in t.Members do
                         match m with
                         | :? BaseTypeDeclarationSyntax as t -> yield t.Identifier.ValueText
                         | :? DelegateDeclarationSyntax as d -> yield d.Identifier.ValueText
@@ -234,13 +247,13 @@ let private says (statics: Dictionary<string, HashSet<string>>) (mark: SyntaxTok
     match n with
     | :? SimpleNameSyntax as name when (match name.Parent with :? QualifiedNameSyntax as q -> obj.ReferenceEquals (q.Left, name) | _ -> false) -> mark name.Identifier NameUse.Label
     | :? SimpleNameSyntax as name when SyntaxFacts.IsInTypeOnlyContext name ->
-        mark name.Identifier (if contextualTypes.Contains name.Identifier.ValueText then NameUse.Label else NameUse.TypeName)
+        mark name.Identifier (if contextualTypes.Contains name.Identifier.Text then NameUse.Label else NameUse.TypeName)
     | :? IdentifierNameSyntax as id when namesOther id -> mark id.Identifier NameUse.Label
     | :? IdentifierNameSyntax as id when (id.Parent :? ConstantPatternSyntax || id.Parent :? CaseSwitchLabelSyntax) && statics.ContainsKey id.Identifier.ValueText ->
         mark id.Identifier NameUse.TypeName
     | :? InvocationExpressionSyntax as call ->
         match call.Expression with
-        | :? SimpleNameSyntax as s when not (compileTime.Contains s.Identifier.ValueText) -> mark s.Identifier NameUse.Call
+        | :? SimpleNameSyntax as s when not (compileTime.Contains s.Identifier.Text) -> mark s.Identifier NameUse.Call
         | :? MemberAccessExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
         | :? MemberBindingExpressionSyntax as m -> mark m.Name.Identifier NameUse.Call
         | _ -> ()
@@ -887,7 +900,7 @@ let private unitOf fieldsOf model statics (marks: Set<string>) (n: SyntaxNode) :
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf model fields n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf model fields n |> markComparisons n) (bodyCode helperSpans n)
       Spellings = Map.empty
       Term = Some (termOf ls (bodyNodes n))
       References =

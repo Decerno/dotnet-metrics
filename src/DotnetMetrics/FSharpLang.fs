@@ -418,6 +418,8 @@ type private Declaration =
     | DeclaredCase of fields: Set<string>
     /// Its names are in Declared.Classes under this name, augmentations included.
     | DeclaredClass of name: string
+    /// A class declared elsewhere, which the file augments by a longer name.
+    | AugmentedClass
 
 /// What the file's names are, from its declarations.
 type private Declared =
@@ -467,10 +469,27 @@ let private caseFields (SynUnionCase (caseType = kind)) =
 
 let private reversedNames (ids: Ident list) = ids |> List.rev |> List.map _.idText
 
+let private opensItself (attributes: SynAttributes) =
+    attributes
+    |> List.collect _.Attributes
+    |> List.exists (fun a ->
+        let (SynLongIdent (id = ids)) = a.TypeName
+        let name = (List.last ids).idText
+        name = "AutoOpen" || name = "AutoOpenAttribute")
+
+/// The paths a module of these attributes and reversed name goes by within
+/// enclosing: its own and, if it is AutoOpen, those around it. AutoOpen modules
+/// within each other double them, so only the first few count.
+let private pathsOf (enclosing: string list list) attributes (reversed: string list) =
+    let own = enclosing |> List.map (fun e -> reversed @ e)
+    if opensItself attributes then own @ enclosing |> List.distinct |> List.truncate 8 else own
+
 /// The functions, union and exception cases and types declared at module level
-/// under ds, each under its path from the file's top, innermost first. A union
+/// under ds, each under its paths from the file's top, innermost first. A union
 /// case is under its type and, as it is in scope without it, under its module.
-let rec private qualifiedIn (enclosing: string list) (ds: SynModuleDecl list) : (string list * Declaration) seq =
+/// A type augmented by a longer name is under that name too.
+let rec private qualifiedIn (enclosing: string list list) (ds: SynModuleDecl list) : (string list * Declaration) seq =
+    let under names declaration = enclosing |> Seq.map (fun e -> names @ e, declaration)
     seq {
         LargeStack.guard ()
         for d in ds do
@@ -479,29 +498,39 @@ let rec private qualifiedIn (enclosing: string list) (ds: SynModuleDecl list) : 
                 for SynBinding (headPat = head) in bs do
                     match head with
                     | SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]))
-                    | SynPat.Named (ident = SynIdent (name, _)) -> yield name.idText :: enclosing, DeclaredFunction
+                    | SynPat.Named (ident = SynIdent (name, _)) -> yield! under [ name.idText ] DeclaredFunction
                     | _ -> ()
             | SynModuleDecl.Types (typeDefns = ts) ->
                 for SynTypeDefn (typeInfo = SynComponentInfo (longId = ids); typeRepr = repr) in ts do
                     let name = (List.last ids).idText
-                    yield name :: enclosing, DeclaredClass name
+                    yield! under [ name ] (DeclaredClass name)
+                    if ids.Length > 1 then yield reversedNames ids, AugmentedClass
                     match repr with
                     | SynTypeDefnRepr.Simple (simpleRepr = SynTypeDefnSimpleRepr.Union (unionCases = cases)) ->
                         for c in cases do
-                            yield caseName c :: name :: enclosing, DeclaredCase (caseFields c)
-                            yield caseName c :: enclosing, DeclaredCase (caseFields c)
+                            yield! under [ caseName c; name ] (DeclaredCase (caseFields c))
+                            yield! under [ caseName c ] (DeclaredCase (caseFields c))
                     | _ -> ()
             | SynModuleDecl.Exception (exnDefn = SynExceptionDefn (exnRepr = SynExceptionDefnRepr (caseName = c))) ->
-                yield caseName c :: enclosing, DeclaredCase (caseFields c)
-            | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (longId = ids); decls = inner) -> yield! qualifiedIn (reversedNames ids @ enclosing) inner
-            | SynModuleDecl.NamespaceFragment (SynModuleOrNamespace (longId = ids; decls = inner)) -> yield! qualifiedIn (reversedNames ids) inner
+                yield! under [ caseName c ] (DeclaredCase (caseFields c))
+            | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (attributes = attributes; longId = ids); decls = inner) ->
+                yield! qualifiedIn (pathsOf enclosing attributes (reversedNames ids)) inner
+            | SynModuleDecl.NamespaceFragment part -> yield! qualifiedUnder part
             | _ -> ()
     }
 
+/// A file's top module or namespace. An AutoOpen module's last name is its own.
+and private qualifiedUnder (SynModuleOrNamespace (longId = ids; decls = ds; attribs = attributes)) =
+    match reversedNames ids with
+    | name :: around -> qualifiedIn (pathsOf [ around ] attributes [ name ]) ds
+    | [] -> qualifiedIn [ [] ] ds
+
 let private qualifiedDeclarations (tree: ParsedInput) =
     match tree with
-    | ParsedInput.ImplFile file -> file.Contents |> Seq.collect (fun (SynModuleOrNamespace (longId = ids; decls = ds)) -> qualifiedIn (reversedNames ids) ds) |> List.ofSeq
+    | ParsedInput.ImplFile file -> file.Contents |> Seq.collect qualifiedUnder |> List.ofSeq
     | ParsedInput.SigFile _ -> []
+
+let private byName (declarations: (string list * Declaration) list) = declarations |> List.groupBy (fst >> List.head) |> readOnlyDict
 
 /// Adds what o declares to d: a value (any name bound anywhere, scopes aside),
 /// a union or exception case, or a class.
@@ -551,12 +580,14 @@ let private calleeNamed (d: Declared) name =
 /// function, and a PascalCase one for a method, which takes any name.
 let private undeclaredCallee (name: string) = if Char.IsLower name[0] then Function else Unknown
 
-/// The file's module-level declarations whose path ends with a qualified
-/// name, given innermost first.
-let private declaredAt (d: Declared) (reversed: string list) =
-    match d.Qualified.TryGetValue (List.head reversed) with
-    | true, named -> named |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed) |> List.map snd
+/// The module-level declarations whose path ends with a qualified name, given
+/// innermost first.
+let private declaredUnder (qualified: Collections.Generic.IReadOnlyDictionary<string, (string list * Declaration) list>) (reversed: string list) =
+    match qualified.TryGetValue (List.head reversed) with
+    | true, named -> named |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)
     | _ -> []
+
+let private declaredAt (d: Declared) reversed = declaredUnder d.Qualified reversed |> List.map snd
 
 let private declaredClass (d: Declared) found =
     found |> List.tryPick (function DeclaredClass name -> Some (classCallee d name) | _ -> None)
@@ -605,7 +636,7 @@ let private namesIn (tree: ParsedInput) =
         { Values = Collections.Generic.HashSet [ "base" ]
           Cases = Collections.Generic.Dictionary ()
           Classes = Collections.Generic.Dictionary ()
-          Qualified = qualifiedDeclarations tree |> List.groupBy (fst >> List.head) |> readOnlyDict }
+          Qualified = byName (qualifiedDeclarations tree) }
     let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
     let fields = Collections.Generic.HashSet<int * int> ()
     let calls = ResizeArray<(Declared -> Callee) * SynExpr> ()
@@ -662,10 +693,13 @@ let private primitiveTypes =
 /// What the names that say something other than a value say: labelsIn's
 /// label; an application's function is a call; a type is a type name, and
 /// the namespaces and containing types before it labels. An application of a
-/// type the file declares, as Fish(...) or Sea.Fish(...), constructs it, but
-/// x.Fish(...) calls a member of a value; xs[0] indexes, and operators and
-/// builders, as async { }, are written as they are.
-let private nameUsesIn (labels: Set<int * int>) (tree: ParsedInput) =
+/// type the file declares, as Fish(...) or, where Sea declares it,
+/// Sea.Fish(...), constructs it, but x.Fish(...) calls a member of a value,
+/// whatever the case of either; xs[0] indexes, and operators and builders, as
+/// async { }, are written as they are. isValue tells whether a name is bound
+/// to a value there, class and module-level ones aside. Beside them, where
+/// each < and > that compares starts.
+let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: ParsedInput) =
     let uses = NameUses ()
     for line, column in labels do addUse uses line column NameUse.Label
     let mark said (i: Ident) = addUse uses i.idRange.StartLine (i.idRange.StartColumn + 1) said
@@ -700,25 +734,56 @@ let private nameUsesIn (labels: Set<int * int>) (tree: ParsedInput) =
         | _ -> ()
     typesIn tree |> List.iter markType
     let declared = Collections.Generic.HashSet<string> ()
-    let applied = ResizeArray<struct (Ident * bool)> ()
-    // modules, namespaces and types are capitalized, values seldom are
-    let isValue (i: Ident) = i.idText <> "" && (Char.IsLower i.idText[0] || i.idText[0] = '_')
+    let comparisons = Collections.Generic.HashSet<struct (int * int)> ()
+    // each name applied, with the path it is reached by, itself included
+    let applied = ResizeArray<struct (Ident * Ident list)> ()
+    let qualified = lazy (byName (qualifiedDeclarations tree))
+    let abbreviated = Collections.Generic.Dictionary<string, string list> ()
+    // a function hides a type of its whole path, but only from a qualified name:
+    // which one a bare name reaches depends on their order, and is taken for the type
+    let namesType path =
+        let found = declaredUnder qualified.Value (List.rev path)
+        let functions = found |> List.choose (function path, DeclaredFunction -> Some path | _ -> None)
+        found |> List.exists (function path, (DeclaredClass _ | AugmentedClass) -> not (List.contains path functions) | _ -> false)
+    let constructs (i: Ident) (path: Ident list) =
+        declared.Contains i.idText
+        && match path with
+           | [] -> false
+           | first :: _ when isValue first -> false
+           | [ _ ] -> true
+           | first :: rest ->
+               let rest = List.map (fun (i: Ident) -> i.idText) rest
+               if first.idText = "global" || first.idText = "`global`" then namesType rest
+               else
+                   namesType (first.idText :: rest)
+                   || match abbreviated.TryGetValue first.idText with
+                      | true, full -> namesType (full @ rest)
+                      | _ -> false
     let rec call f =
         match f with
-        | SynExpr.Ident i -> applied.Add (struct (i, true))
-        | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: rest)) ->
-            applied.Add (struct (List.last (first :: rest), rest.IsEmpty || not (isValue first)))
-        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (struct (List.last ids, false))
+        | SynExpr.Ident i -> applied.Add (struct (i, [ i ]))
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (struct (List.last ids, ids))
+        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> applied.Add (struct (List.last ids, []))
         | SynExpr.TypeApp (expr = inner)
         | SynExpr.Paren (expr = inner)
         | SynExpr.Typed (expr = inner) -> call inner
         | _ -> ()
     for o in everything (fun _ -> true) tree do
         match o with
+        | :? SynModuleDecl as d ->
+            match d with
+            | SynModuleDecl.ModuleAbbrev (ident = name; longId = ids) -> abbreviated[name.idText] <- List.map (fun (i: Ident) -> i.idText) ids
+            | _ -> ()
         | :? SynTypeDefn as t ->
-            let (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids))) = t
-            if not ids.IsEmpty then declared.Add (List.last ids).idText |> ignore
+            match t with
+            // a record has no constructor: its name applied is a function's
+            | SynTypeDefn (typeRepr = SynTypeDefnRepr.Simple (simpleRepr = SynTypeDefnSimpleRepr.Record _)) -> ()
+            | SynTypeDefn (typeInfo = SynComponentInfo (longId = ids)) -> if not ids.IsEmpty then declared.Add (List.last ids).idText |> ignore
         | :? SynExpr as e ->
+            match e with
+            | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ op ])) when op.idText = "op_LessThan" || op.idText = "op_GreaterThan" ->
+                comparisons.Add (struct (op.idRange.StartLine, op.idRange.StartColumn + 1)) |> ignore
+            | _ -> ()
             match e with
             | SynExpr.App (flag = ExprAtomicFlag.Atomic; isInfix = false; argExpr = SynExpr.ArrayOrListComputed _) -> ()
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.Paren _ as f; argExpr = (SynExpr.ArrayOrListComputed _ | SynExpr.ArrayOrList _) as index)
@@ -729,10 +794,10 @@ let private nameUsesIn (labels: Set<int * int>) (tree: ParsedInput) =
             | SynExpr.App (isInfix = false; funcExpr = f) -> call f
             | _ -> ()
         | _ -> ()
-    for struct (i, canConstruct) in applied do
-        if canConstruct && declared.Contains i.idText then mark NameUse.Constructor i
+    for struct (i, path) in applied do
+        if constructs i path then mark NameUse.Constructor i
         elif not (compileTime.Contains i.idText || i.idText.StartsWith "op_") then mark NameUse.Call i
-    uses
+    uses, comparisons
 
 // --- tokens ---------------------------------------------------------------
 
@@ -912,8 +977,9 @@ type private Spans<'t> (items: (range * 't) seq) =
             let mutable k = i - 1
             while k >= 0 && (let struct (_, stop, _) = sorted[k] in stop <= start) do k <- before[k]
             before[i] <- k
-    member _.At (t: Token) =
-        let place = at t.Line (t.Column - 1)
+    /// Line and column are a token's, both from 1.
+    member _.At (line: int, column: int) =
+        let place = at line (column - 1)
         let mutable low, high = 0, sorted.Length
         while low < high do
             let mid = (low + high) / 2
@@ -1053,9 +1119,9 @@ let private bindersIn (tree: ParsedInput) : Binders =
 
 /// What name stands for at a place; None where only a field or something
 /// outside the file declares it.
-let private boundAt (binders: Binders) name (t: Token) =
+let private boundAt (binders: Binders) name line column =
     match binders.TryGetValue name with
-    | true, spans -> spans.At t
+    | true, spans -> spans.At (line, column)
     | _ -> None
 
 type private Context =
@@ -1076,6 +1142,8 @@ type private Context =
       Labels: Set<int * int>
       /// What the file's names that are not values say.
       NameUses: NameUses
+      /// Where each < or > that compares starts.
+      Comparisons: Collections.Generic.HashSet<struct (int * int)>
       /// What hides a name, and where.
       Binders: Binders
       /// Where types are written.
@@ -1088,8 +1156,8 @@ type private Context =
       /// The framework [<Tests>] values hold tests of, if the file opens one.
       ValueTests: ValueTests option }
 
-/// Where the tokens of a body name fields of the type around it, its instance,
-/// or something outside the scope of a local of that name.
+/// Where the tokens of a body compare, or name fields of the type around it,
+/// its instance, or something outside the scope of a local of that name.
 let private fieldRoles (ctx: Context) (tokens: Token list) : FieldRoles =
     let roles = FieldRoles ()
     let ts = Array.ofList tokens
@@ -1102,16 +1170,17 @@ let private fieldRoles (ctx: Context) (tokens: Token list) : FieldRoles =
         if t.Kind = Identifier && not (ctx.Labels.Contains (t.Line, t.Column)) then
             let name = nameOf t
             if not (qualified i) then
-                match boundAt ctx.Binders name t with
+                match boundAt ctx.Binders name t.Line t.Column with
                 | Some Another -> ()
                 | Some Instance -> mark i BodyRole.Self
                 | None ->
-                    if ctx.Fields.Bare.Contains name && (ctx.TypeSpans.At t).IsNone then mark i BodyRole.Field
+                    if ctx.Fields.Bare.Contains name && (ctx.TypeSpans.At (t.Line, t.Column)).IsNone then mark i BodyRole.Field
                     elif ctx.Binders.ContainsKey name then mark i BodyRole.Other
             elif i >= 2 && follows i "." && ctx.Fields.Qualified.Contains name && ts[i - 2].Kind = Identifier && not (qualified (i - 2))
-                 && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2] = Some Instance then
+                 && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2].Line ts[i - 2].Column = Some Instance then
                 mark i BodyRole.Field
                 mark (i - 2) BodyRole.SelfQualifier
+        elif ctx.Comparisons.Contains (struct (t.Line, t.Column)) then mark i BodyRole.Comparison
     roles
 
 // --- tests ----------------------------------------------------------------
@@ -2229,7 +2298,9 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let code = lexemes |> List.filter isCode |> List.map _.Token
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
     let labels = labelsIn resolved tree
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUsesIn labels tree; Binders = bindersIn tree; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let binders = bindersIn tree
+    let nameUses, comparisons = nameUsesIn (fun i -> (boundAt binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)).IsSome) labels tree
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUses; Comparisons = comparisons; Binders = binders; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty
