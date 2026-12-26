@@ -612,7 +612,7 @@ type AnalysisResult =
       CloneFamilies: CloneFamily list
       /// The most tokens repeated first.
       RepeatedBodies: RepeatedBody list
-      /// The most tokens repeated first.
+      /// Longest bodies first, then most copies.
       ParameterizedBodies: ParameterizedBody list
       /// Whether Duplicates and Clones take in test code.
       IncludeTests: bool
