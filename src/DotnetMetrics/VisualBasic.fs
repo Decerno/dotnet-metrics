@@ -190,11 +190,10 @@ let private fieldRolesOf (isHidden: string -> SyntaxNode -> bool) (own: Set<stri
         | _ -> None)
     |> fieldRoles isHidden own.Contains fields
 
-/// Marks each =, < and > in n that compares, as in Return Low = 0 or Case = 0.
+/// Marks each = in n that compares, as in Return Low = 0 or Case = 0.
 let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
     for t in n.DescendantTokens () do
-        if (t.IsKind SyntaxKind.EqualsToken || t.IsKind SyntaxKind.LessThanToken || t.IsKind SyntaxKind.GreaterThanToken)
-           && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalCaseClauseSyntax) then
+        if t.IsKind SyntaxKind.EqualsToken && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalCaseClauseSyntax) then
             let { Line = line; Column = column } = token t
             roles[struct (line, column)] <- BodyRole.Comparison
     roles
@@ -524,6 +523,74 @@ let private bodyCode (n: SyntaxNode) =
     | :? PropertyBlockSyntax as p -> p.Accessors |> Seq.collect statements
     | :? EventBlockSyntax as e -> e.Accessors |> Seq.collect statements
     | _ -> Seq.empty
+
+/// A name, cast or not, or a path of names from one, from Me and the like or from
+/// a type's keyword.
+let rec private isPath (e: ExpressionSyntax) =
+    match e with
+    | :? NameSyntax
+    | :? PredefinedTypeSyntax
+    | :? InstanceExpressionSyntax -> true
+    | :? MemberAccessExpressionSyntax as m -> m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) && isPath m.Expression
+    | :? ParenthesizedExpressionSyntax as p -> isPath p.Expression
+    | :? CastExpressionSyntax as c -> isPath c.Expression
+    | :? PredefinedCastExpressionSyntax as c -> isPath c.Expression
+    | _ -> false
+
+/// An argument that computes nothing: ParsedUnit.Forwards lists them.
+let rec private isPlain (e: ExpressionSyntax) =
+    match e with
+    | :? LiteralExpressionSyntax
+    | :? GetTypeExpressionSyntax
+    | :? NameOfExpressionSyntax -> true
+    | :? ParenthesizedExpressionSyntax as p -> isPlain p.Expression
+    | :? UnaryExpressionSyntax as u ->
+        u.IsKind SyntaxKind.UnaryMinusExpression && u.Operand :? LiteralExpressionSyntax
+        || u.IsKind SyntaxKind.AddressOfExpression && isPath u.Operand
+    | :? TupleExpressionSyntax as t -> t.Arguments |> Seq.forall isPlainArgument
+    | _ -> isPath e
+
+and private isPlainArgument (a: ArgumentSyntax) =
+    match a with
+    | :? SimpleArgumentSyntax as s -> isPlain s.Expression
+    | :? OmittedArgumentSyntax -> true
+    | _ -> false
+
+/// Is n's body one call that passes on what it is given? A local, field or
+/// property is indexed, not called.
+let private forwards (isLocal: SimpleNameSyntax -> bool) (values: HashSet<string>) (n: SyntaxNode) =
+    let isMethod (e: ExpressionSyntax) =
+        match e with
+        | :? SimpleNameSyntax as s -> not (isLocal s || values.Contains s.Identifier.ValueText)
+        | :? MemberAccessExpressionSyntax as m -> not (values.Contains m.Name.Identifier.ValueText)
+        | _ -> false
+    let rec isCall (e: ExpressionSyntax) =
+        match e with
+        | :? ParenthesizedExpressionSyntax as p -> isCall p.Expression
+        | :? CastExpressionSyntax as c -> isCall c.Expression
+        | :? PredefinedCastExpressionSyntax as c -> isCall c.Expression
+        | :? AwaitExpressionSyntax as a -> isCall a.Expression
+        | :? InvocationExpressionSyntax as call ->
+            isMethod call.Expression && isPath call.Expression && (isNull call.ArgumentList || call.ArgumentList.Arguments |> Seq.forall isPlainArgument)
+        | _ -> false
+    let leaves (s: StatementSyntax) =
+        match s with
+        | :? ExitStatementSyntax -> true
+        | :? ReturnStatementSyntax as r -> isNull r.Expression
+        | _ -> false
+    let isForwarding (statements: SyntaxList<StatementSyntax>) =
+        match List.ofSeq statements with
+        | first :: rest when rest.Length <= 1 && List.forall leaves rest ->
+            match first with
+            | :? ReturnStatementSyntax as r -> not (isNull r.Expression) && isCall r.Expression
+            | :? ExpressionStatementSyntax as e -> isCall e.Expression
+            | :? CallStatementSyntax as c -> isCall c.Invocation
+            | _ -> false
+        | _ -> false
+    match n with
+    | :? MethodBlockBaseSyntax as m -> isForwarding m.Statements
+    | :? PropertyBlockSyntax as p when p.Accessors.Count = 1 -> isForwarding p.Accessors[0].Statements
+    | _ -> false
 
 // --- terms ----------------------------------------------------------------
 
@@ -1072,6 +1139,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       Lloc = lloc n
       Tokens = normalize ls code
       BodyTokens = bodyTokens structure lowered (labels namesOther n) uses fieldRoles (bodyCode n |> Seq.map lowerNames)
+      Forwards = forwards isLocal values n
       Spellings = spellingsOf uses fieldRoles (bodyCode n)
       Term = Some (termOf calls ls n)
       References =

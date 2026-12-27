@@ -51,6 +51,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Reach = None
       Tokens = u.Tokens
       BodyTokens = u.BodyTokens
+      Forwards = u.Forwards
       Spellings = u.Spellings
       Term = u.Term
       References = u.References
@@ -308,16 +309,23 @@ let private clones limits candidates =
 
 let private repeatedBodies limits candidates =
     let minimum = int (Thresholds.get limits "repeated-bodies" "min-tokens")
-    let bodies: RepeatedBodies.Body list =
+    let bodies: (FunctionMetrics * RepeatedBodies.Body) list =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
+              fn,
               { RepeatedBodies.Place = place
                 RepeatedBodies.Container = fn.FieldOwner
                 RepeatedBodies.Language = f.Language
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
                 RepeatedBodies.Tokens = fn.BodyTokens
                 RepeatedBodies.Spellings = fn.Spellings } ]
-    let repeated, seeds = RepeatedBodies.find minimum bodies
-    let parameterized = RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens")) bodies
+    let repeated, seeds = RepeatedBodies.find minimum (List.map snd bodies)
+    // a forwarder's arguments make it long, and a method taking the call as
+    // well would need them all again
+    let parameterized =
+        bodies
+        |> List.filter (fun (fn, _) -> not fn.Forwards)
+        |> List.map snd
+        |> RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens"))
     RepeatedBodies.outside parameterized repeated, seeds, parameterized
 
 let private nearDuplicates limits candidates =

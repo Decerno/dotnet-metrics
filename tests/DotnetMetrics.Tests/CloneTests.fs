@@ -908,6 +908,99 @@ let wrapC (x: int) = ignore x
                 Check.isEmpty (calls "" "" "nameof" "load") "the operator"
                 Check.isEmpty (calls "" "Operators." "nameof" "load") "the operator by its module"
             }
+            test "C#: one call on names, member reads and literals forwards, anything more doesn't" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count body =
+                    let f call = $"async Task<object> {call}All(int x, int y, Other s, int[] xs) {{ {body call} }}\n"
+                    (analyze [ "A.cs", "class S {\n" + f "Save" + f "Load" + "}" ]).ParameterizedBodies.Length
+                for what, body in
+                    [ "a statement", (fun f -> $"{f}({args});")
+                      "a statement and a bare return", (fun f -> $"{f}({args}); return;")
+                      "awaited and cast", (fun f -> $"return (string)(await {f}({args}));")
+                      "through a path", (fun f -> $"return this._bed.Rows.{f}({args});")
+                      "a cast receiver and argument", (fun f -> $"return ((Bed)s.A).{f}((string)x, {args});")
+                      "literals", (fun f -> $"return {f}(1, -1, \"a\", 'c', null, default, true, default(int), typeof(int), nameof(x), {args});")
+                      "member reads", (fun f -> $"return {f}(s.A.B, this.C, int.MaxValue, (s!.D), {args});")
+                      "tuples, named, ref and out", (fun f -> $"return {f}((x, s.A), {args}, b: x, c: ref x, d: out x, e: out var z);")
+                      "an array type argument", (fun f -> $"return {f}<int[]>({args});")
+                      "nullable, tuple and nested type arguments", (fun f -> $"return {f}<int?, int[,], (int, string), List<List<int?>>>({args});") ] do
+                    Check.equal (count body) 0 what
+                for what, body in
+                    [ "a second call", (fun f -> $"return {f}(s.Get(), {args});")
+                      "a call on a call", (fun f -> $"return s.Get().{f}({args});")
+                      "two statements", (fun f -> $"x = y; return {f}({args});")
+                      "an operator", (fun f -> $"return {f}(x + y, {args});")
+                      "a negation", (fun f -> $"return !{f}({args});")
+                      "a comparison", (fun f -> $"return {f}({args}) > 0;")
+                      "an index", (fun f -> $"return {f}(xs[0], {args});")
+                      "an indexed result", (fun f -> $"return {f}({args})[0];")
+                      "a conditional", (fun f -> $"return {f}(x > 0 ? x : y, {args});")
+                      "a lambda", (fun f -> $"return {f}(q => q, {args});")
+                      "new", (fun f -> $"return {f}(new Box(), {args});")
+                      "throw", (fun f -> $"throw {f}({args});")
+                      "yield", (fun f -> $"yield return {f}({args});")
+                      "an assignment", (fun f -> $"x = {f}({args});") ] do
+                    Check.equal (count body) 1 what
+            }
+            test "VB: one call on names, member reads and literals forwards, anything more doesn't" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count body =
+                    let f call = $"Function {call}All(x As Integer, y As Integer, s As Other, xs As Integer()) As Object\n{body call}\nEnd Function\n"
+                    (analyze [ "A.vb", "Class S\nPrivate _rows As Integer()\n" + f "Save" + f "Load" + "End Class\n" ]).ParameterizedBodies.Length
+                for what, body in
+                    [ "a statement", (fun f -> $"{f}({args})")
+                      "Call", (fun f -> $"Call {f}({args})")
+                      "a statement and an exit", (fun f -> $"{f}({args})\nExit Function")
+                      "awaited and cast", (fun f -> $"Return DirectCast(Await {f}({args}), String)")
+                      "a cast receiver and argument", (fun f -> $"Return DirectCast(s.A, Bed).{f}(CInt(x), {args})")
+                      "CStr", (fun f -> $"Return CStr({f}({args}))")
+                      "literals", (fun f -> $"Return {f}(1, -1, \"a\", Nothing, True, GetType(Integer), NameOf(x), {args})")
+                      "member reads and named", (fun f -> $"Return Me.Bed.{f}(s.A.B, Me.C, Integer.MaxValue, {args}, b:=x)")
+                      "tuples, omitted and AddressOf", (fun f -> $"Return {f}((x, y), , AddressOf s.Go, {args})")
+                      "type arguments", (fun f -> $"Return {f}(Of Integer(), Integer?, List(Of Integer?))({args})") ] do
+                    Check.equal (count body) 0 what
+                for what, body in
+                    [ "a second call", (fun f -> $"Return {f}(s.Pick(1), {args})")
+                      "two statements", (fun f -> $"x = y\nReturn {f}({args})")
+                      "On Error Resume Next", (fun f -> $"On Error Resume Next\n{f}({args})")
+                      "an operator", (fun f -> $"Return {f}(x + y, {args})")
+                      "a comparison", (fun f -> $"Return {f}({args}) = 0")
+                      "a local's index", (fun f -> $"Return {f}(xs(0), {args})")
+                      "a conditional", (fun f -> $"Return {f}(If(x > 0, x, y), {args})")
+                      "a lambda", (fun f -> $"Return {f}(Function(q) q, {args})")
+                      "New", (fun f -> $"Return {f}(New Box(), {args})")
+                      "Throw", (fun f -> $"Throw {f}({args})")
+                      "Yield", (fun f -> $"Yield {f}({args})") ] do
+                    Check.equal (count body) 1 what
+            }
+            test "F#: one call on names, member reads and literals forwards, anything more doesn't" {
+                let args = String.concat ", " (List.replicate 12 "x")
+                let count body =
+                    let f call = $"let {call}All (x: int) (y: int) (s: Other) (xs: int list) =\n    {body call}\n"
+                    (analyze [ "A.fs", "module M\n" + f "save" + f "load" ]).ParameterizedBodies.Length
+                for what, body in
+                    [ "curried", (fun f -> $"{f} x y ({args})")
+                      "through a path", (fun f -> $"s.Bed.{f} ({args})")
+                      "literals", (fun f -> $"{f} (1, -1, \"a\", null, true, (), nameof x, typeof<int>, {args})")
+                      "member reads, tuples and named", (fun f -> $"s.{f} (s.A.B, (x, y), {args}, b = x, c = s.A)")
+                      "piped into, partly applied", (fun f -> $"({args}) |> {f} x y")
+                      "cast", (fun f -> $"{f} ({args}) :> obj")
+                      "a cast receiver and argument", (fun f -> $"(s :> Bed).{f} ((y :> obj), {args})")
+                      "type arguments", (fun f -> $"{f}<int[], List<List<int>>, int * int> ({args})") ] do
+                    Check.equal (count body) 0 what
+                for what, body in
+                    [ "a second call", (fun f -> $"{f} (abs x, {args})")
+                      "a second pipe", (fun f -> $"({args}) |> {f} |> ignore")
+                      "an operator", (fun f -> $"{f} (x + y, {args})")
+                      "a comparison", (fun f -> $"{f} ({args}) > 0")
+                      "a comparison as an argument", (fun f -> $"{f} (1 = y, {args})")
+                      "an index", (fun f -> $"{f} (xs.[0], {args})")
+                      "a list", (fun f -> $"{f} ([ x ], {args})")
+                      "a lambda", (fun f -> $"{f} ((fun q -> q), {args})")
+                      "new", (fun f -> $"{f} (new Box (), {args})")
+                      "a match", (fun f -> $"match x with _ -> {f} ({args})") ] do
+                    Check.equal (count body) 1 what
+            }
             test "a forwarder stays out however many arguments make it long" {
                 let args = "\":\", sku, \":\", sku, \":\", sku, \":\", sku"
                 let cs = $"class Orders {{ string Key(string sku) => string.Concat(\"key\", {args}); string Path(string sku) => string.Join(\"/\", {args}); }}"

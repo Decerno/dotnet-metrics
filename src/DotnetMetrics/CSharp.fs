@@ -240,16 +240,6 @@ let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
         | _ -> None)
     |> fieldRoles isHidden own.Contains fields
 
-/// Marks each < and > in n that compares, as in n > 0 or is < 0, rather than
-/// holding type arguments.
-let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
-    for t in n.DescendantTokens () do
-        if (t.IsKind SyntaxKind.LessThanToken || t.IsKind SyntaxKind.GreaterThanToken)
-           && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalPatternSyntax) then
-            let { Line = line; Column = column } = token t
-            roles[struct (line, column)] <- BodyRole.Comparison
-    roles
-
 /// Names that read as calls but are worked out by the compiler. An @ makes
 /// any name an ordinary one, so these are compared as written.
 let private compileTime = set [ "nameof" ]
@@ -597,6 +587,60 @@ let private bodyCode (helperSpans: Text.TextSpan list) (n: SyntaxNode) =
     |> Seq.filter (fun t -> not t.IsMissing && body |> List.exists (fun s -> s.Contains t.Span))
     |> Seq.filter (fun t -> helperSpans |> List.forall (fun s -> not (s.Contains t.Span)))
     |> Seq.map token
+
+/// A name, cast or not, or a path of names from one, from this or base or from a
+/// type's keyword.
+let rec private isPath (e: ExpressionSyntax) =
+    match e with
+    | :? NameSyntax
+    | :? PredefinedTypeSyntax
+    | :? ThisExpressionSyntax
+    | :? BaseExpressionSyntax -> true
+    | :? MemberAccessExpressionSyntax as m -> m.IsKind SyntaxKind.SimpleMemberAccessExpression && isPath m.Expression
+    | :? ParenthesizedExpressionSyntax as p -> isPath p.Expression
+    | :? CastExpressionSyntax as c -> isPath c.Expression
+    | :? PostfixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.SuppressNullableWarningExpression && isPath p.Operand
+    | _ -> false
+
+let private callsNameof (call: InvocationExpressionSyntax) =
+    match call.Expression with
+    | :? IdentifierNameSyntax as i -> compileTime.Contains i.Identifier.Text
+    | _ -> false
+
+/// An argument that computes nothing: ParsedUnit.Forwards lists them.
+let rec private isPlain (e: ExpressionSyntax) =
+    match e with
+    | :? LiteralExpressionSyntax
+    | :? DefaultExpressionSyntax
+    | :? TypeOfExpressionSyntax
+    | :? DeclarationExpressionSyntax -> true
+    | :? ParenthesizedExpressionSyntax as p -> isPlain p.Expression
+    | :? PostfixUnaryExpressionSyntax as p when p.IsKind SyntaxKind.SuppressNullableWarningExpression -> isPlain p.Operand
+    | :? PrefixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.UnaryMinusExpression && p.Operand :? LiteralExpressionSyntax
+    | :? TupleExpressionSyntax as t -> t.Arguments |> Seq.forall (fun a -> isPlain a.Expression)
+    | :? InvocationExpressionSyntax as call -> callsNameof call
+    | _ -> isPath e
+
+let rec private isForwardedCall (e: ExpressionSyntax) =
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> isForwardedCall p.Expression
+    | :? CastExpressionSyntax as c -> isForwardedCall c.Expression
+    | :? AwaitExpressionSyntax as a -> isForwardedCall a.Expression
+    | :? RefExpressionSyntax as r -> isForwardedCall r.Expression
+    | :? PostfixUnaryExpressionSyntax as p when p.IsKind SyntaxKind.SuppressNullableWarningExpression -> isForwardedCall p.Operand
+    | :? InvocationExpressionSyntax as call -> not (callsNameof call) && isPath call.Expression && call.ArgumentList.Arguments |> Seq.forall (fun a -> isPlain a.Expression)
+    | _ -> false
+
+let private forwards (n: SyntaxNode) =
+    match bodyNodes n with
+    | [ :? BlockSyntax as block ] ->
+        match block.Statements |> Seq.filter (fun s -> not (s :? LocalFunctionStatementSyntax)) |> List.ofSeq with
+        | [ :? ReturnStatementSyntax as r ] -> not (isNull r.Expression) && isForwardedCall r.Expression
+        | [ :? ExpressionStatementSyntax as e ] -> isForwardedCall e.Expression
+        | [ :? ExpressionStatementSyntax as e; :? ReturnStatementSyntax as r ] -> isNull r.Expression && isForwardedCall e.Expression
+        | _ -> false
+    | [ :? ExpressionSyntax as e ] -> isForwardedCall e
+    | _ -> false
 
 // --- terms ----------------------------------------------------------------
 
@@ -950,7 +994,8 @@ let private unitOf fieldsOf model statics (marks: Set<string>) (n: SyntaxNode) :
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf model fields n |> markComparisons n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf model fields n) (bodyCode helperSpans n)
+      Forwards = forwards n
       Spellings = Map.empty
       Term = Some (termOf ls (bodyNodes n))
       References =
