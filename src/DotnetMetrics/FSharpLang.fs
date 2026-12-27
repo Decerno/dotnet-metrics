@@ -685,6 +685,9 @@ let private labelsIn (resolved: Resolved) (tree: ParsedInput) =
 /// Names that read as applications but are worked out by the compiler.
 let private compileTime = set [ "nameof"; "typeof"; "typedefof"; "sizeof"; "defaultof" ]
 
+/// The FSharp.Core modules that hold them.
+let private compileTimeModules = set [ "Operators"; "Unchecked" ]
+
 /// The types C# and VB name by keyword, which stay as written there.
 let private primitiveTypes =
     set [ "bool"; "byte"; "sbyte"; "char"; "decimal"; "double"; "float"; "float32"; "single"; "int"; "int8"; "uint8"; "int16"; "uint16"
@@ -759,6 +762,14 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
                    || match abbreviated.TryGetValue first.idText with
                       | true, full -> namesType (full @ rest)
                       | _ -> false
+    // s.nameof x calls a member, though nameof x and Operators.nameof x don't
+    let isCompileTime (i: Ident) (path: Ident list) =
+        compileTime.Contains i.idText
+        && match List.rev path with
+           | [] -> false
+           | _ when isValue path.Head -> false
+           | [ _ ] -> true
+           | _ :: around :: _ -> compileTimeModules.Contains around.idText
     let rec call f =
         match f with
         | SynExpr.Ident i -> applied.Add (struct (i, [ i ]))
@@ -796,7 +807,7 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
         | _ -> ()
     for struct (i, path) in applied do
         if constructs i path then mark NameUse.Constructor i
-        elif not (compileTime.Contains i.idText || i.idText.StartsWith "op_") then mark NameUse.Call i
+        elif not (isCompileTime i path || i.idText.StartsWith "op_") then mark NameUse.Call i
     uses, comparisons
 
 // --- tokens ---------------------------------------------------------------
