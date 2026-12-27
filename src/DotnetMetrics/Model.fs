@@ -208,9 +208,11 @@ type ParsedUnit =
       /// The body's tokens, signature aside.
       BodyTokens: BodyToken array
       /// Its body is one call and nothing else: returned, awaited or a
-      /// statement, whose arguments are names, member reads, literals, tuples
-      /// of them, named, ref or out. Casts and type arguments don't matter; a
-      /// second call, new, an operator, index, branch or lambda does.
+      /// statement, through a path of names joined by . or ?. The arguments are
+      /// names, member reads, literals, strings without holes, null, default,
+      /// typeof, sizeof, nameof, AddressOf, tuples of these, named, ref or
+      /// out. Casts, checked and type arguments don't matter; a second call,
+      /// new, an operator, index, branch, lambda or an awaited argument does.
       Forwards: bool
       /// How the code first spells the names body tokens spell otherwise:
       /// VB's, which body tokens spell in lower case.

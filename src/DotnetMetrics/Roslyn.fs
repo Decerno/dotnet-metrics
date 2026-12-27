@@ -89,32 +89,80 @@ let hidden (model: SemanticModel) (isField: IParameterSymbol -> bool) name posit
         | :? IMethodSymbol as m -> m.MethodKind = MethodKind.LocalFunction
         | _ -> false)
 
-/// Whether a node under n declares a name.
-let declaresWithin (names: SyntaxNode -> string seq) (n: SyntaxNode) =
-    let declarations =
-        n.DescendantNodesAndSelf ()
-        |> Seq.collect (fun d -> names d |> Seq.map (fun name -> name, d.SpanStart))
-        |> Seq.groupBy fst
-        |> Seq.map (fun (name, places) -> name, places |> Seq.map snd |> Seq.sort |> Array.ofSeq)
-        |> readOnlyDict
-    fun name (scope: SyntaxNode) ->
-        match declarations.TryGetValue name with
-        | true, places ->
-            let at = System.Array.BinarySearch (places, scope.SpanStart)
-            let first = if at < 0 then ~~~at else at
-            first < places.Length && places[first] < scope.Span.End
-        | _ -> false
+/// How a language's syntax declares locals.
+type Locals =
+    { /// The names a node declares.
+      Names: SyntaxNode -> string seq
+      /// The member, function or lambda that sees what a node declares all
+      /// through: a parameter's, or a local's of its outermost block. None
+      /// where the scope is another.
+      Owner: SyntaxNode -> SyntaxNode option
+      /// Is it a lambda or a query?
+      IsNested: SyntaxNode -> bool
+      /// Is it one that may declare names that Names doesn't read?
+      DeclaresMore: SyntaxNode -> bool
+      /// The statement or the like that a node starts, if it does, and where
+      /// the model reads that line's names.
+      LineStart: SyntaxNode -> int option }
 
-/// ask's answers, each worked out once.
-let remembered (ask: string -> int -> bool) =
+/// How deep lambdas and queries may nest in code the model is asked about: it
+/// binds all of the outermost one, in time that doubles with each inside another.
+let private deepest = 12
+
+let private nestsTooDeep isNested (n: SyntaxNode) =
+    let depth (d: SyntaxNode) = d.Ancestors () |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, n))) |> Seq.filter isNested |> Seq.truncate deepest |> Seq.length
+    n.DescendantNodes () |> Seq.filter isNested |> Seq.exists (fun d -> depth d >= deepest)
+
+/// Whether the name that the node id under member reads is a local there.
+/// Syntax tells for names declared only as parameters or in outermost blocks;
+/// ask, the model, for any other, and for one that maybeLocal tells it may
+/// know though syntax shows no declaration. It is asked before the lambdas,
+/// queries and statement around the name that don't declare it, as each answer
+/// takes time in proportion to the depth of the code. In lambdas nested too
+/// deep to ask, a name counts as no local: it is compared as written, which
+/// can part copies but never takes two methods for one.
+let isLocalIn (locals: Locals) (ask: string -> int -> bool) (maybeLocal: string -> SyntaxNode -> bool) (memberNode: SyntaxNode) =
+    let declarations =
+        lazy (
+            memberNode.DescendantNodesAndSelf ()
+            |> Seq.collect (fun d -> locals.Names d |> Seq.map (fun name -> name, d))
+            |> Seq.groupBy fst
+            |> Seq.map (fun (name, found) ->
+                let nodes = found |> Seq.map snd |> Array.ofSeq
+                let owners = HashSet<SyntaxNode> (nodes |> Seq.choose locals.Owner, HashIdentity.Reference)
+                name, struct (nodes |> Array.map _.SpanStart |> Array.sort, owners, nodes |> Array.forall (locals.Owner >> Option.isSome)))
+            |> readOnlyDict)
+    let isTooDeep = lazy (nestsTooDeep locals.IsNested memberNode)
     let answers = Dictionary<struct (string * int), bool> ()
-    fun name position ->
+    let askOnce name position =
         match answers.TryGetValue (struct (name, position)) with
         | true, answer -> answer
         | _ ->
             let answer = ask name position
             answers[struct (name, position)] <- answer
             answer
+    let askAbout name (places: int array) (id: SyntaxNode) =
+        let declares (scope: SyntaxNode) =
+            let at = System.Array.BinarySearch (places, scope.SpanStart)
+            let first = if at < 0 then ~~~at else at
+            first < places.Length && places[first] < scope.Span.End
+        let nested = id.Ancestors () |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, memberNode))) |> Seq.filter locals.IsNested |> List.ofSeq
+        let passed = nested |> List.takeWhile (fun scope -> not (declares scope || locals.DeclaresMore scope))
+        let isPast (line: SyntaxNode) = nested |> List.skip passed.Length |> List.tryHead |> Option.exists (fun scope -> line.Span.Contains scope.Span)
+        let start = passed |> List.tryLast |> Option.defaultValue id
+        if passed.Length < nested.Length && isTooDeep.Value then false
+        else
+            start.Ancestors ()
+            |> Seq.tryPick (fun a -> locals.LineStart a |> Option.map (fun position -> if declares a || isPast a then start.SpanStart else position))
+            |> Option.defaultValue start.SpanStart
+            |> askOnce name
+    fun name (id: SyntaxNode) ->
+        match declarations.Value.TryGetValue name with
+        | true, struct (places, owners, isKnown) ->
+            owners.Contains memberNode
+            || owners.Count > 0 && id.Ancestors () |> Seq.exists owners.Contains
+            || (not isKnown || maybeLocal name id) && askAbout name places id
+        | _ -> maybeLocal name id && askAbout name [||] id
 
 /// Where ids name fields, each with how it reaches them, and where one reads
 /// like a local, as one of that name is declared elsewhere in the body, but

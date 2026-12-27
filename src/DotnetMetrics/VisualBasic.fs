@@ -81,8 +81,14 @@ let private declaredNames (n: SyntaxNode) : string seq =
     match n with
     | :? ParameterSyntax as p -> [ p.Identifier.Identifier.ValueText ]
     | :? VariableDeclaratorSyntax as v -> v.Names |> Seq.map _.Identifier.ValueText
-    | :? ForStatementSyntax as f -> [ f.ControlVariable.ToString () ]
-    | :? ForEachStatementSyntax as f -> [ f.ControlVariable.ToString () ]
+    | :? ForOrForEachStatementSyntax as f ->
+        match f with
+        | :? ForStatementSyntax as f -> f.ControlVariable
+        | f -> (f :?> ForEachStatementSyntax).ControlVariable
+        |> function
+            // another is a declarator, a node of its own
+            | :? IdentifierNameSyntax as i -> [ i.Identifier.ValueText ]
+            | _ -> []
     | :? CatchStatementSyntax as c when not (isNull c.IdentifierName) -> [ c.IdentifierName.Identifier.ValueText ]
     | :? CollectionRangeVariableSyntax as r -> [ r.Identifier.Identifier.ValueText ]
     | :? ExpressionRangeVariableSyntax as r when not (isNull r.NameEquals) -> [ r.NameEquals.Identifier.Identifier.ValueText ]
@@ -148,32 +154,43 @@ let private reach (id: IdentifierNameSyntax) =
         | :? NamedFieldInitializerSyntax as f when obj.ReferenceEquals (f.Name, id) -> Elsewhere
         | _ -> Bare
 
-/// Whether a local hides a name, in lower case, at the node that reads it. Only
-/// a name that n also declares needs the model: its own name, which a getter may
-/// assign its result to, and a setter's value are such names too, and a query
-/// declares names in more ways than locals reads.
-let private hiddenIn (model: Lazy<SemanticModel>) name (n: SyntaxNode) =
-    let declared = lazy (locals n |> Set.map lower |> Set.add "value" |> Set.add (lower name))
-    let queries = lazy (n.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
-    let names = declaredNames >> Seq.map lower
-    let declares = lazy (declaresWithin names n)
-    let ask = lazy (remembered (hidden model.Value (fun _ -> false)))
-    fun name (id: SyntaxNode) ->
-        // before the statement around it, unless that declares the name: the
-        // model takes time in proportion to the depth of an expression. It
-        // reads an ElseIf's and Loop's line as part of the block before it.
-        let position () =
-            match id.Ancestors () |> Seq.tryFind (fun a -> a :? StatementSyntax) with
-            | Some (:? ElseIfStatementSyntax as e) -> e.Parent.Parent.SpanStart
-            | Some (:? LoopStatementSyntax as l) -> l.Parent.SpanStart
-            | Some (:? WithStatementSyntax as w) -> w.SpanStart
-            | Some statement when not (queries.Value || declares.Value name statement) -> statement.SpanStart
-            | _ -> id.SpanStart
-        (declared.Value.Contains name || queries.Value) && ask.Value name (position ())
+let private localsOf: Locals =
+    { Names = declaredNames >> Seq.map lower
+      Owner =
+        function
+        | :? ParameterSyntax as p -> Some p.Parent.Parent.Parent
+        | :? VariableDeclaratorSyntax as v when (v.Parent :? LocalDeclarationStatementSyntax) ->
+            match v.Parent.Parent with
+            | :? MethodBlockBaseSyntax
+            | :? MultiLineLambdaExpressionSyntax as owner -> Some owner
+            | _ -> None
+        | _ -> None
+      IsNested = fun n -> n :? LambdaExpressionSyntax || n :? QueryExpressionSyntax
+      DeclaresMore = fun n -> n :? QueryExpressionSyntax
+      // the model reads an ElseIf's and Loop's line as part of the block before it
+      LineStart =
+        function
+        | :? ElseIfStatementSyntax as e -> Some e.Parent.Parent.SpanStart
+        | :? LoopStatementSyntax as l -> Some l.Parent.SpanStart
+        | :? StatementSyntax as s -> Some s.SpanStart
+        | _ -> None }
 
-/// A For's or Catch's variable, which may be declared there though it is
+/// Whether a local hides a name, in lower case, at the node that reads it. A
+/// getter may assign its result to its own name, a setter's value needs no
+/// declaration, and a query declares names in more ways than declaredNames reads.
+let private hiddenIn (model: Lazy<SemanticModel>) name (n: SyntaxNode) =
+    let own = lower name
+    let maybeLocal name (id: SyntaxNode) = name = own || name = "value" || id.Ancestors () |> Seq.exists (fun a -> a :? QueryExpressionSyntax)
+    isLocalIn localsOf (fun name position -> hidden model.Value (fun _ -> false) name position) maybeLocal n
+
+/// The variable of a For or Catch, which may be declared there though it is
 /// written as a read is.
-let private declaresHere (id: IdentifierNameSyntax) = id.Parent :? ForOrForEachStatementSyntax || id.Parent :? CatchStatementSyntax
+let private declaresHere (id: IdentifierNameSyntax) =
+    match id.Parent with
+    | :? ForStatementSyntax as f -> obj.ReferenceEquals (f.ControlVariable, id)
+    | :? ForEachStatementSyntax as f -> obj.ReferenceEquals (f.ControlVariable, id)
+    | :? CatchStatementSyntax as c -> obj.ReferenceEquals (c.IdentifierName, id)
+    | _ -> false
 
 /// Where n names fields of the type around it, and where a name is no local
 /// though n declares one of that name, as own tells. No local is generic.
@@ -525,13 +542,14 @@ let private bodyCode (n: SyntaxNode) =
     | _ -> Seq.empty
 
 /// A name, cast or not, or a path of names from one, from Me and the like or from
-/// a type's keyword.
+/// a type's keyword, by . or ?.
 let rec private isPath (e: ExpressionSyntax) =
     match e with
     | :? NameSyntax
     | :? PredefinedTypeSyntax
     | :? InstanceExpressionSyntax -> true
-    | :? MemberAccessExpressionSyntax as m -> m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) && isPath m.Expression
+    | :? MemberAccessExpressionSyntax as m -> m.IsKind SyntaxKind.SimpleMemberAccessExpression && (isNull m.Expression || isPath m.Expression)
+    | :? ConditionalAccessExpressionSyntax as c -> isPath c.Expression && isPath c.WhenNotNull
     | :? ParenthesizedExpressionSyntax as p -> isPath p.Expression
     | :? CastExpressionSyntax as c -> isPath c.Expression
     | :? PredefinedCastExpressionSyntax as c -> isPath c.Expression
@@ -543,6 +561,9 @@ let rec private isPlain (e: ExpressionSyntax) =
     | :? LiteralExpressionSyntax
     | :? GetTypeExpressionSyntax
     | :? NameOfExpressionSyntax -> true
+    | :? InterpolatedStringExpressionSyntax as i -> i.Contents |> Seq.forall (fun c -> c :? InterpolatedStringTextSyntax)
+    | :? CastExpressionSyntax as c -> isPlain c.Expression
+    | :? PredefinedCastExpressionSyntax as c -> isPlain c.Expression
     | :? ParenthesizedExpressionSyntax as p -> isPlain p.Expression
     | :? UnaryExpressionSyntax as u ->
         u.IsKind SyntaxKind.UnaryMinusExpression && u.Operand :? LiteralExpressionSyntax
@@ -570,6 +591,7 @@ let private forwards (isLocal: SimpleNameSyntax -> bool) (values: HashSet<string
         | :? CastExpressionSyntax as c -> isCall c.Expression
         | :? PredefinedCastExpressionSyntax as c -> isCall c.Expression
         | :? AwaitExpressionSyntax as a -> isCall a.Expression
+        | :? ConditionalAccessExpressionSyntax as c -> isPath c.Expression && isCall c.WhenNotNull
         | :? InvocationExpressionSyntax as call ->
             isMethod call.Expression && isPath call.Expression && (isNull call.ArgumentList || call.ArgumentList.Arguments |> Seq.forall isPlainArgument)
         | _ -> false

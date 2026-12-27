@@ -447,13 +447,15 @@ about ten tokens, so a shorter body is about as long as the call replacing
 it: at 0, every one-line forwarder in a type, `_bed.Plant(s)`,
 `_bed.Prune(s)`, `_hose.Spray(s)`, made one group. A body that is one
 call and nothing else, returned, awaited or a statement, as
-`_bed.Plant(s)` or F#'s `Some x` and `x |> save`, stays out at any length
-when its arguments are names, member reads, literals, tuples of those, named,
-`ref` or `out`: only they make it long, and the shared method would take them
-all again. Casts and type arguments don't matter. A second
-call, `new`, an operator, comparison or index, a branch, loop, query or
-lambda, `throw` or `yield` is more than that. The code's syntax decides, the
-same in every language.
+`_bed.Plant(s)`, `_log?.Write(s)` or F#'s `Some x` and `x |> save`, stays out
+at any length when its arguments are simple: only they make it long, and the
+shared method would take them all again. Simple are names, member reads by `.`
+or `?.`, literals and strings without holes, `null` and `default`, `typeof`,
+`sizeof` and `nameof`, VB's `AddressOf`, tuples of these, and any of them
+named, `ref` or `out`. Casts, `checked` and type arguments don't matter. A
+second call, `new`, an operator, comparison or index, a branch, loop, query or
+lambda, an awaited argument, `throw` or `yield` is more than that. The code's
+syntax decides, the same in every language.
 
 The longest bodies come first, and among equals the one with most copies.
 Ranked by tokens repeated, as repeated bodies are, eighty copies of a

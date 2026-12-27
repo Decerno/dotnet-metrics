@@ -1709,6 +1709,12 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     // definition its term, not the file its metrics
     with _ -> None
 
+/// The last name of a qualified one.
+let private (|Qualified|_|) =
+    function
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some (List.last ids)
+    | _ -> None
+
 /// Is body one call that passes on what it is given, applied or piped into?
 /// Applying a type of the file constructs it, which is no call.
 let private forwards (ctx: Context) (body: SynExpr) =
@@ -1735,17 +1741,22 @@ let private forwards (ctx: Context) (body: SynExpr) =
         | SynExpr.Null _ -> true
         | SynExpr.Paren (expr = inner)
         | SynExpr.Typed (expr = inner)
-        | SynExpr.AddressOf (expr = inner) -> isPlain inner
+        | SynExpr.AddressOf (expr = inner)
+        | SynExpr.Upcast (expr = inner)
+        | SynExpr.Downcast (expr = inner)
+        | SynExpr.InferredUpcast (expr = inner)
+        | SynExpr.InferredDowncast (expr = inner) -> isPlain inner
+        | SynExpr.InterpolatedString (contents = parts) -> parts |> List.forall (function SynInterpolatedStringPart.String _ -> true | _ -> false)
         | SynExpr.Tuple (exprs = es) -> List.forall isPlain es
         | Infix ("op_Equality", SynExpr.Ident name, value) -> isLabel name && isPlain value
         | Infix ("op_Equality", SynExpr.LongIdent (isOptional = true), value) -> isPlain value
         | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident op; argExpr = SynExpr.Const _) when op.idText = "op_UnaryNegation" -> true
-        | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident i; argExpr = named) when i.idText = "nameof" && useAt i = None -> isPath (stripTyped named)
+        | SynExpr.App (isInfix = false; funcExpr = (SynExpr.Ident i | Qualified i); argExpr = named) when i.idText = "nameof" && useAt i = None -> isPath (stripTyped named)
         | _ -> isPath e
     let rec isCallee e =
         match e with
         | SynExpr.Ident i -> useAt i = Some NameUse.Call
-        | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> useAt (List.last ids) = Some NameUse.Call
+        | Qualified i -> useAt i = Some NameUse.Call
         | SynExpr.DotGet (expr = receiver; longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> isPath receiver && useAt (List.last ids) = Some NameUse.Call
         | SynExpr.TypeApp (expr = inner)
         | SynExpr.Typed (expr = inner)
