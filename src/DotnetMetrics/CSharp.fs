@@ -84,8 +84,12 @@ let private declaredName (n: SyntaxNode) =
     | :? FromClauseSyntax as q -> Some q.Identifier.Text
     | :? LetClauseSyntax as q -> Some q.Identifier.Text
     | :? JoinClauseSyntax as q -> Some q.Identifier.Text
+    | :? JoinIntoClauseSyntax as q -> Some q.Identifier.Text
     | :? QueryContinuationSyntax as q -> Some q.Identifier.Text
     | _ -> None
+
+/// The name a node declares, without an @.
+let private namesIn (n: SyntaxNode) : string seq = declaredName n |> Option.map _.TrimStart('@') |> Option.toList |> Seq.ofList
 
 let private locals (n: SyntaxNode) =
     n.DescendantNodesAndSelf () |> Seq.choose declaredName |> Seq.filter ((<>) "") |> Set.ofSeq
@@ -168,27 +172,73 @@ let private reach (id: IdentifierNameSyntax) =
 let private isPrimary (p: IParameterSymbol) =
     p.DeclaringSyntaxReferences |> Seq.exists (fun r -> match r.GetSyntax().Parent.Parent with :? TypeDeclarationSyntax as t -> isType t | _ -> false)
 
-let private isFunction (n: SyntaxNode) = n :? AnonymousFunctionExpressionSyntax || n :? LocalFunctionStatementSyntax
+/// What decides whether a name is a local.
+type private NameScope =
+    /// It is a parameter of the innermost lambda around it that declares it, or
+    /// declared in one where lambdas nest too deep to ask.
+    | Local
+    /// What the model finds where this node starts.
+    | Before of SyntaxNode
 
-let private declares (t: SyntaxToken) =
-    if t.IsKind SyntaxKind.IdentifierToken && not (t.Parent :? IdentifierNameSyntax) then Some t.ValueText else None
+/// How deep lambdas and queries may nest in code the model is asked about.
+let private deepest = 12
 
-/// Where n names fields of the type around it. Only a name that the member
-/// around n also declares, a setter's value, or any in a query or an extension
-/// block needs the model.
+let private isLambdaOrQuery (n: SyntaxNode) = n :? AnonymousFunctionExpressionSyntax || n :? QueryExpressionSyntax
+
+let private nestsTooDeep (n: SyntaxNode) =
+    let depth (d: SyntaxNode) = d.Ancestors () |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, n))) |> Seq.filter isLambdaOrQuery |> Seq.truncate deepest |> Seq.length
+    n.DescendantNodes () |> Seq.filter isLambdaOrQuery |> Seq.exists (fun d -> depth d >= deepest)
+
+/// Where to ask the model about the name id reads: before the lambdas and
+/// queries around it, up to the first that declares the name, and before the
+/// statement that holds them, unless it does. The model binds all code around
+/// a place in a lambda, which doubles with each lambda inside another, and
+/// takes time in proportion to the depth of an expression.
+let private scopeOf (declares: string -> SyntaxNode -> bool) isTooDeep (around: SyntaxNode) name (id: SyntaxNode) =
+    let isParameter (scope: SyntaxNode) =
+        match scope with
+        | :? SimpleLambdaExpressionSyntax as l -> l.Parameter.Identifier.ValueText = name
+        | :? ParenthesizedLambdaExpressionSyntax as l -> l.ParameterList.Parameters |> Seq.exists (fun p -> p.Identifier.ValueText = name)
+        | :? AnonymousMethodExpressionSyntax as m -> not (isNull m.ParameterList) && m.ParameterList.Parameters |> Seq.exists (fun p -> p.Identifier.ValueText = name)
+        | _ -> false
+    let rec outward (asked: SyntaxNode) scopes =
+        let before () =
+            match asked.Ancestors () |> Seq.tryFind (fun a -> a :? StatementSyntax || a :? ArrowExpressionClauseSyntax) with
+            | Some statement when not (declares name statement) -> Before statement
+            | _ -> Before asked
+        match scopes with
+        | [] -> before ()
+        | scope :: outer when not (declares name scope) -> outward scope outer
+        | scope :: _ -> if isParameter scope || isTooDeep () then Local else before ()
+    id.Ancestors ()
+    |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, around)))
+    |> Seq.filter isLambdaOrQuery
+    |> List.ofSeq
+    |> outward id
+
+/// Where n names fields of the type around it, and where a name is no local
+/// though n declares one of that name. Only a name that the member around n
+/// also declares, a setter's value, or any in a query or an extension block
+/// needs the model.
 let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
     let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
     let declared = lazy (locals around |> Set.map _.TrimStart('@') |> Set.add "value")
     let declaresMore = lazy (around.Parent :? ExtensionDeclarationSyntax || around.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
-    let isHidden name (id: SyntaxNode) = (declared.Value.Contains name || declaresMore.Value) && hidden model.Value isPrimary name id.SpanStart
-    let isOutside =
-        if n.DescendantNodes () |> Seq.exists isFunction then
-            // top-level statements share their locals
-            outsideScopes isFunction declares (if around :? GlobalStatementSyntax then around.Parent else around)
-        else fun _ _ -> false
+    let declares = lazy (declaresWithin namesIn around)
+    let ask = lazy (remembered (hidden model.Value isPrimary))
+    let isTooDeep = lazy (nestsTooDeep around)
+    let isHidden name (id: SyntaxNode) =
+        (declared.Value.Contains name || declaresMore.Value)
+        && match scopeOf declares.Value isTooDeep.Force around name id with
+           | Local -> true
+           | Before node -> ask.Value name node.SpanStart
+    let own = locals n |> Set.map _.TrimStart('@')
     n.DescendantNodes ()
-    |> Seq.choose (function :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id) | _ -> None)
-    |> fieldRoles isHidden isOutside fields
+    |> Seq.choose (function
+        | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id)
+        | :? GenericNameSyntax as g when (g.Parent :? InvocationExpressionSyntax) -> Some (g.Identifier.ValueText, g, Bare)
+        | _ -> None)
+    |> fieldRoles isHidden own.Contains fields
 
 /// Marks each < and > in n that compares, as in n > 0 or is < 0, rather than
 /// holding type arguments.

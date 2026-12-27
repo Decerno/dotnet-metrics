@@ -89,37 +89,37 @@ let hidden (model: SemanticModel) (isField: IParameterSymbol -> bool) name posit
         | :? IMethodSymbol as m -> m.MethodKind = MethodKind.LocalFunction
         | _ -> false)
 
-/// Is a name that only scopes in root, such as lambdas and local functions,
-/// declare outside them all at position? Syntax alone, as the model takes time in proportion
-/// to the depth of the code for each name. declares gives the name of a token
-/// that may be more than a read of it: a scope taken for wider than it is
-/// tells less, and never takes a local for something else.
-let outsideScopes (isScope: SyntaxNode -> bool) (declares: SyntaxToken -> string option) (root: SyntaxNode) =
-    let scopeOf (t: SyntaxToken) =
-        t.Parent.Ancestors () |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, root))) |> Seq.tryFind isScope
-    // outermost first, so a scope inside the last one kept adds nothing
-    let outermost (spans: Text.TextSpan seq) =
-        let kept = List<Text.TextSpan> ()
-        for s in spans |> Seq.sortBy (fun s -> s.Start, -s.Length) do
-            if kept.Count = 0 || s.Start >= kept[kept.Count - 1].End then kept.Add s
-        kept
-    let scopes = Dictionary<string, List<Text.TextSpan>> ()
-    for name, tokens in root.DescendantTokens () |> Seq.choose (fun t -> declares t |> Option.map (fun name -> name, t)) |> Seq.groupBy fst do
-        let around = tokens |> Seq.map (snd >> scopeOf) |> Seq.toArray
-        if around |> Array.forall Option.isSome then scopes[name] <- around |> Seq.map (fun f -> f.Value.Span) |> outermost
-    fun name (position: int) ->
-        match scopes.TryGetValue name with
-        | true, spans ->
-            let mutable low, high = 0, spans.Count
-            while low < high do
-                let mid = (low + high) / 2
-                if spans[mid].Start <= position then low <- mid + 1 else high <- mid
-            low = 0 || position >= spans[low - 1].End
+/// Whether a node under n declares a name.
+let declaresWithin (names: SyntaxNode -> string seq) (n: SyntaxNode) =
+    let declarations =
+        n.DescendantNodesAndSelf ()
+        |> Seq.collect (fun d -> names d |> Seq.map (fun name -> name, d.SpanStart))
+        |> Seq.groupBy fst
+        |> Seq.map (fun (name, places) -> name, places |> Seq.map snd |> Seq.sort |> Array.ofSeq)
+        |> readOnlyDict
+    fun name (scope: SyntaxNode) ->
+        match declarations.TryGetValue name with
+        | true, places ->
+            let at = System.Array.BinarySearch (places, scope.SpanStart)
+            let first = if at < 0 then ~~~at else at
+            first < places.Length && places[first] < scope.Span.End
         | _ -> false
 
-/// Where ids name fields, each with how it reaches them, and where one stands
-/// outside every scope that declares its name.
-let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isOutside: string -> int -> bool) (fields: HashSet<string>) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
+/// ask's answers, each worked out once.
+let remembered (ask: string -> int -> bool) =
+    let answers = Dictionary<struct (string * int), bool> ()
+    fun name position ->
+        match answers.TryGetValue (struct (name, position)) with
+        | true, answer -> answer
+        | _ ->
+            let answer = ask name position
+            answers[struct (name, position)] <- answer
+            answer
+
+/// Where ids name fields, each with how it reaches them, and where one reads
+/// like a local, as one of that name is declared elsewhere in the body, but
+/// is none. isHidden tells whether a local hides the name there.
+let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isDeclared: string -> bool) (fields: HashSet<string>) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
     let roles = Syntax.FieldRoles ()
     let mark (n: SyntaxNode) role =
         let p = (lineSpan n).StartLinePosition
@@ -131,6 +131,6 @@ let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isOutside: string -> in
             mark self BodyRole.SelfQualifier
             mark id BodyRole.Field
         | Bare when isField -> if not (isHidden name id) then mark id BodyRole.Field
-        | Bare when isOutside name id.SpanStart -> mark id BodyRole.Other
+        | Bare when isDeclared name && not (isHidden name id) -> mark id BodyRole.Other
         | _ -> ()
     roles

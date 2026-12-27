@@ -848,6 +848,66 @@ let wrapC (x: int) = ignore x
                 Check.equal (calls id (fun c -> $"{c}(0)")) called "the method's name"
                 Check.equal (calls (fun c -> c.ToUpperInvariant ()) (fun c -> $"{c}(0)")) called "the method's name in another case"
             }
+            test "a name is a local only where the compiler sees one: C#" {
+                let groups body =
+                    let f name call = $"int {name}(int n, int[] xs) {{ {body call} }}\n"
+                    let r = analyze [ "A.cs", "class Box {\n" + f "A" "Save" + f "B" "Load" + "}" ]
+                    r.ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map _.Calls), r.RepeatedBodies |> List.map _.Match
+                let sum call = $"return {call}(n) + n * 2 + n * 3 + n * 4 + n * 5;"
+                for what, before in
+                    [ "block", (fun c -> $"if (n > 0) {{ int {c} = 0; n = {c}; }}")
+                      "else", (fun c -> $"if (n > 0) {{ int {c} = 0; }} else {{ n = {c}(n); }}")
+                      "for", (fun c -> $"for (int {c} = 0; {c} < n; {c}++) {{ n += {c}; }}")
+                      "foreach", (fun c -> $"foreach (var {c} in xs) {{ n += {c}; }}")
+                      "catch", (fun c -> $"try {{ n++; }} catch (E {c}) {{ n = {c}.Code; }}")
+                      "lambda", (fun c -> $"System.Func<int, int> g = {c} => {c} + 1;")
+                      "query", (fun c -> $"var q = from {c} in xs select {c} + 1;")
+                      "join into", (fun c -> $"var q = from a in xs join b in xs on a equals b into {c} select {c};") ] do
+                    Check.equal (groups (fun c -> before c + " " + sum c)) ([ [ [ "Save" ]; [ "Load" ] ] ], []) what
+                Check.equal (groups (fun c -> $"System.Func<int, int> {c} = q => q; " + sum c)) ([], [ Exact ]) "a delegate of the body"
+                Check.equal (groups (fun c -> $"F({c} => {{ if ({c} > 1) {{ G({c}); }} return {c}(n) + n * 2 + n * 3; }}); return n;")) ([], [ Exact ]) "a lambda's own parameter"
+                Check.equal (groups (fun c -> $"System.Func<int, int> g = {c} => {c} + 1; return {c}<int>(n) + n * 2 + n * 3 + n * 4;")) ([ [ [ "Save" ]; [ "Load" ] ] ], []) "a generic call after a lambda"
+            }
+            test "a name is a local only where the compiler sees one: VB" {
+                let groups body =
+                    let f name call = $"Function {name}(n As Integer, jag As Integer()()) As Integer\n{body call}\nReturn n * 2 + n * 3 + n * 4 + n * 5\nEnd Function\n"
+                    let r = analyze [ "A.vb", "Class Box\n" + f "A" "Save" + f "B" "Load" + "End Class\n" ]
+                    r.ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map _.Calls), r.RepeatedBodies |> List.map _.Match
+                for what, body in
+                    [ "Else", (fun c -> $"If n > 0 Then\nDim {c} = jag(0)\nn = {c}(0)\nElse\nn = {c}(n)\nEnd If")
+                      "ElseIf", (fun c -> $"If n > 0 Then\nDim {c} = jag(0)\nn = {c}(0)\nElseIf {c}(n) > 0 Then\nn = 1\nEnd If")
+                      "Catch", (fun c -> $"Try\nDim {c} = jag(0)\nn = {c}(0)\nCatch\nn = {c}(n)\nEnd Try")
+                      "Finally", (fun c -> $"Try\nDim {c} = jag(0)\nn = {c}(0)\nFinally\nn = {c}(n)\nEnd Try")
+                      "another Case", (fun c -> $"Select Case n\nCase 1\nDim {c} = jag(0)\nn = {c}(0)\nCase {c}(n)\nn = {c}(n)\nEnd Select")
+                      "Loop While", (fun c -> $"Do\nDim {c} = jag(0)\nn = {c}(0)\nLoop While {c}(n) > 0")
+                      "a generic call after a lambda", (fun c -> $"Dim f = Function({c} As Integer()) {c}(0)\nn = {c}(Of Integer)(n)") ] do
+                    Check.equal (groups body) ([ [ [ "Save" ]; [ "Load" ] ] ], []) what
+                for what, body in
+                    [ "the If's line", (fun c -> $"Dim {c} = jag(0)\nIf {c}(0) > 1 Then\nn = 1\nElseIf {c}(1) > 2 Then\nn = {c}(2)\nEnd If")
+                      "loops' lines", (fun c -> $"Dim {c} = jag(0)\nDo\nn = {c}(0)\nLoop While {c}(1) > 0\nWhile {c}(2) > 0\nn = 1\nEnd While")
+                      "For's variable", (fun c -> $"For {c} = 1 To 3\nn += {c}\nNext {c}")
+                      "Catch's When", (fun c -> $"Try\nn = 1\nCatch {c} As E When {c}.Code > 1\nn = {c}.Code\nEnd Try") ] do
+                    Check.equal (groups body) ([], [ Exact ]) what
+            }
+            test "names in deeply nested C# lambdas are told apart in seconds" {
+                let nested =
+                    String.concat "" [ for i in 0 .. 24 -> $"G(() => {{ int x{i} = n; H(x{i});\n" ] + String.replicate 25 "});"
+                let watch = System.Diagnostics.Stopwatch.StartNew ()
+                analyze [ "A.cs", $"class C {{ int F(int n) {{\n{nested}\nreturn n; }} }}" ] |> ignore
+                Check.isTrue (watch.Elapsed.TotalSeconds < 30.0) $"{watch.Elapsed}"
+            }
+            test "an F# member named like a compile-time operator is called" {
+                let calls declarations receiver first second =
+                    let f name call = $"let {name} (s: Store) (x: int) (y: int) =\n    let z = {receiver}{call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\n" + declarations + f "a" first + f "b" second ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                for intrinsic in [ "nameof"; "typeof"; "sizeof"; "defaultof" ] do
+                    Check.equal (calls "" "s." intrinsic "load") [ [ [ intrinsic ]; [ "load" ] ] ] $"a parameter's {intrinsic}"
+                Check.equal (calls "" "(find s)." "nameof" "load") [ [ [ "find"; "nameof" ]; [ "find"; "load" ] ] ] "a result's"
+                Check.equal (calls "module Store =\n    let nameof (x: int) = x\n    let load (x: int) = x\n" "Store." "nameof" "load") [ [ [ "nameof" ]; [ "load" ] ] ] "a module's"
+                Check.isEmpty (calls "" "" "nameof" "load") "the operator"
+                Check.isEmpty (calls "" "Operators." "nameof" "load") "the operator by its module"
+            }
             test "a forwarder stays out however many arguments make it long" {
                 let args = "\":\", sku, \":\", sku, \":\", sku, \":\", sku"
                 let cs = $"class Orders {{ string Key(string sku) => string.Concat(\"key\", {args}); string Path(string sku) => string.Join(\"/\", {args}); }}"
