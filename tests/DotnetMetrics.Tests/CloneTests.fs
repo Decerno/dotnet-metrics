@@ -868,6 +868,18 @@ let wrapC (x: int) = ignore x
                 Check.equal (groups (fun c -> $"F({c} => {{ if ({c} > 1) {{ G({c}); }} return {c}(n) + n * 2 + n * 3; }}); return n;")) ([], [ Exact ]) "a lambda's own parameter"
                 Check.equal (groups (fun c -> $"System.Func<int, int> g = {c} => {c} + 1; return {c}<int>(n) + n * 2 + n * 3 + n * 4;")) ([ [ [ "Save" ]; [ "Load" ] ] ], []) "a generic call after a lambda"
             }
+            test "a C# indexer's parameter is a local in its accessors and arrow body" {
+                let result members body =
+                    let c name p call = $"class {name} {{ int[] _rows; {members} int this[int {p}] {body p call} }}\n"
+                    let r = analyze [ "A.cs", c "TA" "row" "Save" + c "TB" "col" "Load" ], analyze [ "A.cs", c "TA" "row" "Save" + c "TB" "col" "Save" ]
+                    (fst r).ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map _.Calls), (snd r).RepeatedBodies |> List.map _.Match
+                let sum p call = $"{call}(_rows[{p}], {p}) + {p} * 2 + {p} * 3 + {p} * 4"
+                for what, body in
+                    [ "accessor", (fun p call -> $"{{ get {{ if ({p} > 3) return {p}; return {sum p call}; }} }}")
+                      "arrow", (fun p call -> $"=> {sum p call};") ] do
+                    for members in [ ""; "int row, col;" ] do
+                        Check.equal (result members body) ([ [ [ "Save" ]; [ "Load" ] ] ], [ Exact ]) $"{what}, {members}"
+            }
             test "a name is a local only where the compiler sees one: VB" {
                 let groups body =
                     let f name call = $"Function {name}(n As Integer, jag As Integer()()) As Integer\n{body call}\nReturn n * 2 + n * 3 + n * 4 + n * 5\nEnd Function\n"
@@ -889,12 +901,51 @@ let wrapC (x: int) = ignore x
                       "Catch's When", (fun c -> $"Try\nn = 1\nCatch {c} As E When {c}.Code > 1\nn = {c}.Code\nEnd Try") ] do
                     Check.equal (groups body) ([], [ Exact ]) what
             }
-            test "names in deeply nested C# lambdas are told apart in seconds" {
-                let nested =
-                    String.concat "" [ for i in 0 .. 24 -> $"G(() => {{ int x{i} = n; H(x{i});\n" ] + String.replicate 25 "});"
+            test "names in deeply nested lambdas are told apart, and in seconds" {
+                let depth = 24
+                let cs core = String.concat "" [ for i in 0 .. depth -> $"G(() => {{ int x{i} = n; H(x{i});\n" ] + core + String.replicate (depth + 1) "});"
+                let vb core = String.concat "" [ for i in 0 .. depth -> $"G(Sub()\nDim x{i} = n\nH(x{i})\n" ] + core + String.replicate (depth + 1) "\nEnd Sub)"
+                let groups path body first second =
+                    let f name call =
+                        if path = "A.cs" then $"int {name}(int n) {{\n{cs (body call)}\nreturn n; }}\n"
+                        else $"Function {name}(n As Integer) As Integer\n{vb (body call)}\nReturn n\nEnd Function\n"
+                    let code = f "A" first + f "B" second
+                    let r = analyze [ path, (if path = "A.cs" then "class Box {\n" + code + "}" else "Class Box\n" + code + "End Class\n") ]
+                    r.ParameterizedBodies.Length, r.RepeatedBodies |> List.map _.Match
                 let watch = System.Diagnostics.Stopwatch.StartNew ()
-                analyze [ "A.cs", $"class C {{ int F(int n) {{\n{nested}\nreturn n; }} }}" ] |> ignore
-                Check.isTrue (watch.Elapsed.TotalSeconds < 30.0) $"{watch.Elapsed}"
+                Check.equal (groups "A.cs" (fun c -> $"int {c} = n; H({c});") "p" "q") (0, [ Exact ]) "C#: a renamed local"
+                Check.equal (snd (groups "A.cs" (fun c -> $"if (n > 0) {{ int {c} = n; H({c}); }} H({c}(n));") "Save" "Load")) [] "C#: another method"
+                Check.equal (groups "A.vb" (fun c -> $"Dim {c} = n\nH({c})") "p" "q") (0, [ Exact ]) "VB: a renamed local"
+                Check.equal (snd (groups "A.vb" (fun c -> $"If n > 0 Then\nDim {c} = n\nH({c})\nEnd If\nH({c}(n))") "Save" "Load")) [] "VB: another method"
+                Check.isLessThan watch.Elapsed.TotalSeconds 30.0 "asking the model at each depth doubles with it"
+            }
+            test "thousands of locals and chained lambdas are read in linear time" {
+                let count = 6000
+                let locals = String.concat "\n" [ for i in 1 .. count -> $"int v{i} = n; H(v{i}, v{max 1 (i - 1)}, n);" ]
+                let chain = String.replicate 1600 ".M(Function(q) q.A + 1)"
+                let watch = System.Diagnostics.Stopwatch.StartNew ()
+                for path, source in
+                    [ "A.cs", $"class C {{ int F(int n) {{\n{locals}\nreturn n; }} }}"
+                      "A.vb", $"Class C\nFunction F(s As S) As Object\nReturn s{chain}\nEnd Function\nEnd Class\n" ] do
+                    Check.isEmpty (analyze [ path, source ]).Errors path
+                Check.isLessThan watch.Elapsed.TotalSeconds 30.0 "asking the model for each took a minute"
+            }
+            test "a VB name declared on a line of its block is a local on that line" {
+                let groups pre body first second =
+                    let f name c = $"Function {name}(n As Integer, xs As Integer()()) As Integer\n{body c}\nReturn n * 2 + n * 3 + n * 4 + n * 5\nEnd Function\n"
+                    let r = analyze [ "A.vb", "Class Box\n" + pre + f "A" first + f "B" second + "End Class\n" ]
+                    r.ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map _.Calls), r.RepeatedBodies |> List.map _.Match
+                for what, body in
+                    [ "ElseIf's lambda", (fun c -> $"If n > 0 Then\nn = 1\nElseIf xs.Any(Function({c}) {c}(0) > 2) Then\nn = 2\nEnd If")
+                      "Loop's lambda", (fun c -> $"Do\nn = 1\nLoop While xs.Any(Function({c}) {c}(0) > 2)")
+                      "With's lambda", (fun c -> $"With xs.First(Function({c}) {c}(0) > 2)\nn = .Length\nEnd With")
+                      "ElseIf's query", (fun c -> $"If n > 0 Then\nn = 1\nElseIf (From {c} In xs Where {c}.Length > 2).Any() Then\nn = 2\nEnd If")
+                      "With's query", (fun c -> $"With (From {c} In xs Where {c}.Length > 2).First()\nn = .Length\nEnd With") ] do
+                    Check.equal (groups "" body "p" "q") ([], [ Exact ]) what
+                    Check.equal (groups "Private Price, Cost As Integer\n" body "price" "cost") ([], [ Exact ]) $"{what}, named like fields"
+                for what, line in [ "To", (fun c -> $"For i = 1 To {c}"); "Step", (fun c -> $"For i = 1 To 9 Step {c}"); "In", (fun c -> $"For Each i In {c}") ] do
+                    let body c = $"If n > 0 Then\nDim {c} = 2\nn = {c}\nEnd If\n{line c}\nn += 1\nNext"
+                    Check.equal (groups "" body "Save" "Load") ([], []) $"a For's {what} reads another name than its variable"
             }
             test "an F# member named like a compile-time operator is called" {
                 let calls declarations receiver first second =
@@ -919,6 +970,10 @@ let wrapC (x: int) = ignore x
                       "awaited and cast", (fun f -> $"return (string)(await {f}({args}));")
                       "through a path", (fun f -> $"return this._bed.Rows.{f}({args});")
                       "a cast receiver and argument", (fun f -> $"return ((Bed)s.A).{f}((string)x, {args});")
+                      "cast literals", (fun f -> $"return {f}((string)null, (byte)1, (string)default, (long)-1, n as object, {args});")
+                      "as and checked", (fun f -> $"return checked({f}(checked((int)y), {args})) as string;")
+                      "through ?.", (fun f -> $"_log?.Rows.{f}(s?.A?.B, {args});")
+                      "sizeof, a string without holes and a stray semicolon", (fun f -> $"{f}(sizeof(int), $\"abc\", {args});;")
                       "literals", (fun f -> $"return {f}(1, -1, \"a\", 'c', null, default, true, default(int), typeof(int), nameof(x), {args});")
                       "member reads", (fun f -> $"return {f}(s.A.B, this.C, int.MaxValue, (s!.D), {args});")
                       "tuples, named, ref and out", (fun f -> $"return {f}((x, s.A), {args}, b: x, c: ref x, d: out x, e: out var z);")
@@ -927,6 +982,9 @@ let wrapC (x: int) = ignore x
                     Check.equal (count body) 0 what
                 for what, body in
                     [ "a second call", (fun f -> $"return {f}(s.Get(), {args});")
+                      "a second call through ?.", (fun f -> $"return s?.Get().{f}({args});")
+                      "an awaited argument", (fun f -> $"return {f}(await s, {args});")
+                      "a string with a hole", (fun f -> $"return {f}($\"a{{x}}\", {args});")
                       "a call on a call", (fun f -> $"return s.Get().{f}({args});")
                       "two statements", (fun f -> $"x = y; return {f}({args});")
                       "an operator", (fun f -> $"return {f}(x + y, {args});")
@@ -945,7 +1003,7 @@ let wrapC (x: int) = ignore x
             test "VB: one call on names, member reads and literals forwards, anything more doesn't" {
                 let args = String.concat ", " (List.replicate 12 "x")
                 let count body =
-                    let f call = $"Function {call}All(x As Integer, y As Integer, s As Other, xs As Integer()) As Object\n{body call}\nEnd Function\n"
+                    let f call = $"Async Function {call}All(x As Integer, y As Integer, s As Other, xs As Integer()) As Object\n{body call}\nEnd Function\n"
                     (analyze [ "A.vb", "Class S\nPrivate _rows As Integer()\n" + f "Save" + f "Load" + "End Class\n" ]).ParameterizedBodies.Length
                 for what, body in
                     [ "a statement", (fun f -> $"{f}({args})")
@@ -957,10 +1015,13 @@ let wrapC (x: int) = ignore x
                       "literals", (fun f -> $"Return {f}(1, -1, \"a\", Nothing, True, GetType(Integer), NameOf(x), {args})")
                       "member reads and named", (fun f -> $"Return Me.Bed.{f}(s.A.B, Me.C, Integer.MaxValue, {args}, b:=x)")
                       "tuples, omitted and AddressOf", (fun f -> $"Return {f}((x, y), , AddressOf s.Go, {args})")
+                      "cast literals", (fun f -> $"Return {f}(CType(Nothing, String), CLng(1), CLng(-1), {args})")
+                      "through ?.", (fun f -> $"s?.Rows.{f}(s?.A, $\"abc\", {args})")
                       "type arguments", (fun f -> $"Return {f}(Of Integer(), Integer?, List(Of Integer?))({args})") ] do
                     Check.equal (count body) 0 what
                 for what, body in
                     [ "a second call", (fun f -> $"Return {f}(s.Pick(1), {args})")
+                      "an awaited argument", (fun f -> $"Return {f}(Await s, {args})")
                       "two statements", (fun f -> $"x = y\nReturn {f}({args})")
                       "On Error Resume Next", (fun f -> $"On Error Resume Next\n{f}({args})")
                       "an operator", (fun f -> $"Return {f}(x + y, {args})")
@@ -982,6 +1043,8 @@ let wrapC (x: int) = ignore x
                     [ "curried", (fun f -> $"{f} x y ({args})")
                       "through a path", (fun f -> $"s.Bed.{f} ({args})")
                       "literals", (fun f -> $"{f} (1, -1, \"a\", null, true, (), nameof x, typeof<int>, {args})")
+                      "cast literals", (fun f -> $"{f} ((upcast x), (1 :> obj), (null : string), {args})")
+                      "a qualified nameof and a string without holes", (fun f -> $"{f} (Operators.nameof x, $\"abc\", {args})")
                       "member reads, tuples and named", (fun f -> $"s.{f} (s.A.B, (x, y), {args}, b = x, c = s.A)")
                       "piped into, partly applied", (fun f -> $"({args}) |> {f} x y")
                       "cast", (fun f -> $"{f} ({args}) :> obj")
@@ -996,6 +1059,8 @@ let wrapC (x: int) = ignore x
                       "a comparison as an argument", (fun f -> $"{f} (1 = y, {args})")
                       "an index", (fun f -> $"{f} (xs.[0], {args})")
                       "a list", (fun f -> $"{f} ([ x ], {args})")
+                      "a shorthand lambda", (fun f -> $"{f} (_.Name, {args})")
+                      "lazy", (fun f -> $"lazy ({f} ({args}))")
                       "a lambda", (fun f -> $"{f} ((fun q -> q), {args})")
                       "new", (fun f -> $"{f} (new Box (), {args})")
                       "a match", (fun f -> $"match x with _ -> {f} ({args})") ] do

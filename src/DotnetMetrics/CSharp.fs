@@ -172,66 +172,32 @@ let private reach (id: IdentifierNameSyntax) =
 let private isPrimary (p: IParameterSymbol) =
     p.DeclaringSyntaxReferences |> Seq.exists (fun r -> match r.GetSyntax().Parent.Parent with :? TypeDeclarationSyntax as t -> isType t | _ -> false)
 
-/// What decides whether a name is a local.
-type private NameScope =
-    /// It is a parameter of the innermost lambda around it that declares it, or
-    /// declared in one where lambdas nest too deep to ask.
-    | Local
-    /// What the model finds where this node starts.
-    | Before of SyntaxNode
-
-/// How deep lambdas and queries may nest in code the model is asked about.
-let private deepest = 12
-
-let private isLambdaOrQuery (n: SyntaxNode) = n :? AnonymousFunctionExpressionSyntax || n :? QueryExpressionSyntax
-
-let private nestsTooDeep (n: SyntaxNode) =
-    let depth (d: SyntaxNode) = d.Ancestors () |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, n))) |> Seq.filter isLambdaOrQuery |> Seq.truncate deepest |> Seq.length
-    n.DescendantNodes () |> Seq.filter isLambdaOrQuery |> Seq.exists (fun d -> depth d >= deepest)
-
-/// Where to ask the model about the name id reads: before the lambdas and
-/// queries around it, up to the first that declares the name, and before the
-/// statement that holds them, unless it does. The model binds all code around
-/// a place in a lambda, which doubles with each lambda inside another, and
-/// takes time in proportion to the depth of an expression.
-let private scopeOf (declares: string -> SyntaxNode -> bool) isTooDeep (around: SyntaxNode) name (id: SyntaxNode) =
-    let isParameter (scope: SyntaxNode) =
-        match scope with
-        | :? SimpleLambdaExpressionSyntax as l -> l.Parameter.Identifier.ValueText = name
-        | :? ParenthesizedLambdaExpressionSyntax as l -> l.ParameterList.Parameters |> Seq.exists (fun p -> p.Identifier.ValueText = name)
-        | :? AnonymousMethodExpressionSyntax as m -> not (isNull m.ParameterList) && m.ParameterList.Parameters |> Seq.exists (fun p -> p.Identifier.ValueText = name)
-        | _ -> false
-    let rec outward (asked: SyntaxNode) scopes =
-        let before () =
-            match asked.Ancestors () |> Seq.tryFind (fun a -> a :? StatementSyntax || a :? ArrowExpressionClauseSyntax) with
-            | Some statement when not (declares name statement) -> Before statement
-            | _ -> Before asked
-        match scopes with
-        | [] -> before ()
-        | scope :: outer when not (declares name scope) -> outward scope outer
-        | scope :: _ -> if isParameter scope || isTooDeep () then Local else before ()
-    id.Ancestors ()
-    |> Seq.takeWhile (fun a -> not (obj.ReferenceEquals (a, around)))
-    |> Seq.filter isLambdaOrQuery
-    |> List.ofSeq
-    |> outward id
+let private localsOf: Locals =
+    let ownerOfBlock (block: SyntaxNode) =
+        match block.Parent with
+        | :? BaseMethodDeclarationSyntax
+        | :? AccessorDeclarationSyntax
+        | :? LocalFunctionStatementSyntax
+        | :? AnonymousFunctionExpressionSyntax as owner when (block :? BlockSyntax) -> Some owner
+        | _ -> None
+    { Names = namesIn
+      Owner =
+        function
+        | :? ParameterSyntax as p -> Some (if p.Parent :? BaseParameterListSyntax then p.Parent.Parent else p.Parent)
+        | :? VariableDeclaratorSyntax as v when (v.Parent.Parent :? LocalDeclarationStatementSyntax) -> ownerOfBlock v.Parent.Parent.Parent
+        | :? LocalFunctionStatementSyntax as f -> ownerOfBlock f.Parent
+        | _ -> None
+      IsNested = fun n -> n :? AnonymousFunctionExpressionSyntax || n :? QueryExpressionSyntax
+      DeclaresMore = fun _ -> false
+      LineStart = fun n -> if n :? StatementSyntax || n :? ArrowExpressionClauseSyntax then Some n.SpanStart else None }
 
 /// Where n names fields of the type around it, and where a name is no local
-/// though n declares one of that name. Only a name that the member around n
-/// also declares, a setter's value, or any in a query or an extension block
-/// needs the model.
+/// though n declares one of that name. A setter's value and an extension
+/// block's receiver are declared out of the member's sight.
 let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
     let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
-    let declared = lazy (locals around |> Set.map _.TrimStart('@') |> Set.add "value")
-    let declaresMore = lazy (around.Parent :? ExtensionDeclarationSyntax || around.DescendantNodes () |> Seq.exists (fun d -> d :? QueryExpressionSyntax))
-    let declares = lazy (declaresWithin namesIn around)
-    let ask = lazy (remembered (hidden model.Value isPrimary))
-    let isTooDeep = lazy (nestsTooDeep around)
-    let isHidden name (id: SyntaxNode) =
-        (declared.Value.Contains name || declaresMore.Value)
-        && match scopeOf declares.Value isTooDeep.Force around name id with
-           | Local -> true
-           | Before node -> ask.Value name node.SpanStart
+    let maybeLocal name _ = name = "value" || around.Parent :? ExtensionDeclarationSyntax
+    let isHidden = isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
     let own = locals n |> Set.map _.TrimStart('@')
     n.DescendantNodes ()
     |> Seq.choose (function
@@ -589,7 +555,7 @@ let private bodyCode (helperSpans: Text.TextSpan list) (n: SyntaxNode) =
     |> Seq.map token
 
 /// A name, cast or not, or a path of names from one, from this or base or from a
-/// type's keyword.
+/// type's keyword, by . or ?.
 let rec private isPath (e: ExpressionSyntax) =
     match e with
     | :? NameSyntax
@@ -599,6 +565,9 @@ let rec private isPath (e: ExpressionSyntax) =
     | :? MemberAccessExpressionSyntax as m -> m.IsKind SyntaxKind.SimpleMemberAccessExpression && isPath m.Expression
     | :? ParenthesizedExpressionSyntax as p -> isPath p.Expression
     | :? CastExpressionSyntax as c -> isPath c.Expression
+    | :? BinaryExpressionSyntax as b -> b.IsKind SyntaxKind.AsExpression && isPath b.Left
+    | :? ConditionalAccessExpressionSyntax as c -> isPath c.Expression && isPath c.WhenNotNull
+    | :? MemberBindingExpressionSyntax -> true
     | :? PostfixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.SuppressNullableWarningExpression && isPath p.Operand
     | _ -> false
 
@@ -613,8 +582,13 @@ let rec private isPlain (e: ExpressionSyntax) =
     | :? LiteralExpressionSyntax
     | :? DefaultExpressionSyntax
     | :? TypeOfExpressionSyntax
+    | :? SizeOfExpressionSyntax
     | :? DeclarationExpressionSyntax -> true
+    | :? InterpolatedStringExpressionSyntax as i -> i.Contents |> Seq.forall (fun c -> c :? InterpolatedStringTextSyntax)
+    | :? CastExpressionSyntax as c -> isPlain c.Expression
+    | :? BinaryExpressionSyntax as b -> b.IsKind SyntaxKind.AsExpression && isPlain b.Left
     | :? ParenthesizedExpressionSyntax as p -> isPlain p.Expression
+    | :? CheckedExpressionSyntax as c -> isPlain c.Expression
     | :? PostfixUnaryExpressionSyntax as p when p.IsKind SyntaxKind.SuppressNullableWarningExpression -> isPlain p.Operand
     | :? PrefixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.UnaryMinusExpression && p.Operand :? LiteralExpressionSyntax
     | :? TupleExpressionSyntax as t -> t.Arguments |> Seq.forall (fun a -> isPlain a.Expression)
@@ -625,6 +599,9 @@ let rec private isForwardedCall (e: ExpressionSyntax) =
     match e with
     | :? ParenthesizedExpressionSyntax as p -> isForwardedCall p.Expression
     | :? CastExpressionSyntax as c -> isForwardedCall c.Expression
+    | :? BinaryExpressionSyntax as b -> b.IsKind SyntaxKind.AsExpression && isForwardedCall b.Left
+    | :? CheckedExpressionSyntax as c -> isForwardedCall c.Expression
+    | :? ConditionalAccessExpressionSyntax as c -> isPath c.Expression && isForwardedCall c.WhenNotNull
     | :? AwaitExpressionSyntax as a -> isForwardedCall a.Expression
     | :? RefExpressionSyntax as r -> isForwardedCall r.Expression
     | :? PostfixUnaryExpressionSyntax as p when p.IsKind SyntaxKind.SuppressNullableWarningExpression -> isForwardedCall p.Operand
@@ -634,7 +611,7 @@ let rec private isForwardedCall (e: ExpressionSyntax) =
 let private forwards (n: SyntaxNode) =
     match bodyNodes n with
     | [ :? BlockSyntax as block ] ->
-        match block.Statements |> Seq.filter (fun s -> not (s :? LocalFunctionStatementSyntax)) |> List.ofSeq with
+        match block.Statements |> Seq.filter (fun s -> not (s :? LocalFunctionStatementSyntax || s :? EmptyStatementSyntax)) |> List.ofSeq with
         | [ :? ReturnStatementSyntax as r ] -> not (isNull r.Expression) && isForwardedCall r.Expression
         | [ :? ExpressionStatementSyntax as e ] -> isForwardedCall e.Expression
         | [ :? ExpressionStatementSyntax as e; :? ReturnStatementSyntax as r ] -> isNull r.Expression && isForwardedCall e.Expression
