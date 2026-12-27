@@ -157,8 +157,7 @@ type Term =
 
 /// What a body token names, as the field and parameterized comparisons read it. A self
 /// qualifier is the this, Me or self before a field, followed by the dot. A
-/// comparison is a VB = that assigns nothing, or a < or > that holds no type
-/// arguments, and Self an F# self identifier
+/// comparison is a VB = that assigns nothing, and Self an F# self identifier
 /// anywhere else. A local's name outside that local's scope is Other.
 type BodyRole =
     | Other = 0uy
@@ -208,6 +207,11 @@ type ParsedUnit =
       Tokens: string list
       /// The body's tokens, signature aside.
       BodyTokens: BodyToken array
+      /// Its body is one call and nothing else: returned, awaited or a
+      /// statement, whose arguments are names, member reads, literals, tuples
+      /// of them, named, ref or out. Casts and type arguments don't matter; a
+      /// second call, new, an operator, index, branch or lambda does.
+      Forwards: bool
       /// How the code first spells the names body tokens spell otherwise:
       /// VB's, which body tokens spell in lower case.
       Spellings: Map<string, string>
@@ -281,6 +285,8 @@ type FunctionMetrics =
       Reach: int option
       Tokens: string list
       BodyTokens: BodyToken array
+      /// As ParsedUnit's.
+      Forwards: bool
       Spellings: Map<string, string>
       /// The body as abstraction search reads it, where the language has one.
       Term: Term option

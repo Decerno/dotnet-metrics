@@ -445,12 +445,15 @@ copy has. The method that would replace the copies takes the varying call or
 type as an argument, `Shared(s, x => x.Plant(s))` or `Shared<Acorn>()`,
 about ten tokens, so a shorter body is about as long as the call replacing
 it: at 0, every one-line forwarder in a type, `_bed.Plant(s)`,
-`_bed.Prune(s)`, `_hose.Spray(s)`, made one group. A body that only forwards
-to one call, its arguments names, member reads or literals, as
-`_bed.Plant(s)` or F#'s `Some x` and `x |> save`, stays out at any length:
-only its arguments make it long, and the shared method would take them all
-again. A branch, loop, block, query or lambda around the call is more than
-that.
+`_bed.Prune(s)`, `_hose.Spray(s)`, made one group. A body that is one
+call and nothing else, returned, awaited or a statement, as
+`_bed.Plant(s)` or F#'s `Some x` and `x |> save`, stays out at any length
+when its arguments are names, member reads, literals, tuples of those, named,
+`ref` or `out`: only they make it long, and the shared method would take them
+all again. Casts and type arguments don't matter. A second
+call, `new`, an operator, comparison or index, a branch, loop, query or
+lambda, `throw` or `yield` is more than that. The code's syntax decides, the
+same in every language.
 
 The longest bodies come first, and among equals the one with most copies.
 Ranked by tokens repeated, as repeated bodies are, eighty copies of a

@@ -265,29 +265,6 @@ let private slotted (t: BodyToken) = t.Role = BodyRole.Call || t.Role = BodyRole
 /// that is about as long as the call replacing it.
 let parameterizedMinTokens = 20
 
-let private forwarding = set [ "."; "?."; "("; ")"; ","; "<"; ">"; ";"; "|>"; "||>"; "|||>"; "<|"; "<||"; "<|||" ]
-
-/// The keywords, in any of the languages, that start a branch, loop, block, query or lambda.
-let private directing =
-    set [ "if"; "switch"; "select"; "match"; "while"; "do"; "for"; "foreach"; "try"; "using"; "lock"; "synclock"; "fixed"; "goto"; "with"; "from"; "aggregate"; "function"; "sub" ]
-
-/// Operators that C# and VB spell as words.
-let private wordOperators = set [ "new"; "is"; "isnot"; "and"; "andalso"; "or"; "orelse"; "xor"; "not"; "like"; "mod" ]
-
-let private isLiteral (text: string) = text <> "" && (System.Char.IsDigit text[0] || text[0] = '"' || text[0] = '\'')
-
-/// One call that passes on what it is given: names, member reads and
-/// literals, around a single call and nothing else, as `_bed.Plant(s)` or
-/// F#'s `Some x`. A < or > that compares is more; one around type arguments isn't.
-let private forwards (ts: BodyToken array) =
-    (ts |> Array.filter (fun t -> t.Role = BodyRole.Call)).Length = 1
-    && ts |> Array.indexed |> Array.forall (fun (i, t) ->
-        // s.Is is a member, and Exit Function no lambda
-        let isPart = i > 0 && (ts[i - 1].Text = "." || ts[i - 1].Text = "exit")
-        let computes = not isPart && (t.Structure && directing.Contains t.Text || wordOperators.Contains t.Text)
-        t.Role <> BodyRole.Comparison
-        && (t.Role <> BodyRole.Other || forwarding.Contains t.Text || isLiteral t.Text || isName t.Text && not computes))
-
 /// The tokens the parameterized comparison reads: self qualifiers dropped,
 /// before fields as for fieldKey and before calls too, so that this.Run(a)
 /// and Run(a) read alike. An F# member always names its self identifier, so
@@ -324,23 +301,21 @@ let private hashOf (prefixes: string array) (ids: Dictionary<string, int> array)
 
 /// Bodies alike once calls and type names are numbered too, each in slots of
 /// its own. A group needs a call or type slot that varies, so that field-only
-/// matches stay with repeated bodies. A body that only forwards to one call
-/// stays out at any length: its arguments make it long, and a method taking
-/// the call as well would need them all again. As in fieldGroups, bodies of
+/// matches stay with repeated bodies. As in fieldGroups, bodies of
 /// one type that swap or shift its fields are different code. Bodies are
 /// grouped by hash, and those that share one by their keys, so a collision
 /// parts them again. The longest bodies come first, however many copies a
 /// shorter one has: the call that replaces a copy is about as long whatever
 /// it replaces, so each copy of a long body saves more.
+/// Leaving out bodies that only forward to one call is up to the caller.
 let parameterizedGroups minTokens (bodies: Body seq) =
     let minimum = max 1 minTokens
-    let shares (ts: BodyToken array) = ts.Length >= minimum && not (forwards ts)
     let ids = parameterPrefixes |> Array.map (fun _ -> Dictionary<string, int> ())
     let byHash = Dictionary<struct (string * int64 * int), ResizeArray<Body>> ()
     for b in bodies do
         if b.Tokens.Length >= minimum && Array.exists slotted b.Tokens then
             let ts = parameterTokens b
-            if shares ts then
+            if ts.Length >= minimum then
                 let key = struct (b.Language, hashOf parameterPrefixes ids ts, ts.Length)
                 match byHash.TryGetValue key with
                 | true, same -> same.Add b
