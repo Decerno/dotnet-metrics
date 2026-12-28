@@ -197,7 +197,7 @@ compression distance still has to be under `max-distance`, unless
 `min-ordered-overlap` is above 0 too: then a pair the index proposes is also
 listed when that share of the longer one's tokens match in the same order,
 gaps allowed (their longest common subsequence). The Ordered column, and
-`ordered_overlap` in JSON, added in schema version 4, gives that share for the
+`ordered_overlap` in JSON, added in schema version 3, gives that share for the
 pairs it let in, and is empty or null for the rest; `min-ordered-overlap`
 needs `min-token-overlap`.
 On nopCommerce, 70% and 80% add 541 pairs to 10,210, nearly all boilerplate:
@@ -325,7 +325,7 @@ and `entropy`, and the `definitions` and `others` with their `lines`. Each of
 `definitions` is a partner of each of `others`, or of each other when `others`
 is empty, unless one contains the other by its lines and columns. A partner
 that is too short or below `min-density` has no entry in `clones`. So a body copied 1,500 times is one
-match, not a million pairs. JSON schema version 7 put `matches` and
+match, not a million pairs. JSON schema version 3 put `matches` and
 `clone_matches` in place of each clone's `partners`.
 The report also has `clone_families`, each with its `language`, `copied_lines`, `pairs`
 and `definitions`, each with its `lines`; `summary.clone_families` counts them.
@@ -399,7 +399,7 @@ seeds the shared statement search. Field renaming has no effect on clone windows
 near-duplicate detection.
 
 JSON schema version 3 added `repeated_bodies`, each with its `language`,
-`tokens` and `definitions`; version 5 adds `match` to each entry: `exact`,
+`tokens` and `definitions`, and `match`: `exact`,
 `qualifiers_differ` or `fields_renamed`. `summary.repeated_bodies` counts
 exact groups, `summary.qualifiers_differ_bodies` and
 `summary.field_renamed_bodies` the others.
@@ -472,7 +472,7 @@ Ranked by tokens repeated, as repeated bodies are, eighty copies of a
 one-line method would come before two copies of a long one, though sharing
 the long one saves more at each place.
 
-JSON schema version 6 adds `parameterized_bodies`, counted in
+JSON schema version 3 added `parameterized_bodies`, counted in
 `summary.parameterized_bodies`. Each group has `language`, `tokens`,
 `varies`, the kinds of slot that vary (`calls`, `types`, `fields`), and
 `instances`, each with its `definition` and the `calls`, `types` and
