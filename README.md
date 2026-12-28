@@ -318,11 +318,13 @@ families of 28, 22, 18 and 14. On dotnet/fsharp, 2,187 cloned definitions make
 1,352 families, the largest of 24 definitions.
 In the JSON report, `clones` has one entry per definition, with its
 `partner_count` and, in `matches`, references to its entries in
-`clone_matches`, such as `{ "$ref": "#/clone_matches/12" }`. A match is what all copies of one body share with all copies
-of another: its `shared_windows` and `entropy`, and the `definitions` and
-`others` with their `lines`. Each of `definitions` is a partner of each of
-`others`, or of each other when `others` is empty, unless one contains the
-other. So a body copied 1,500 times is one match, not a million pairs.
+`clone_matches`, such as `{ "$ref": "#/clone_matches/12" }`. A match is what
+all copies of one body share with all copies of another: its `shared_windows`
+and `entropy`, and the `definitions` and `others` with their `lines`. Each of
+`definitions` is a partner of each of `others`, or of each other when `others`
+is empty, unless one contains the other. So a body copied 1,500 times is one
+match, not a million pairs. JSON schema version 7 put `matches` and
+`clone_matches` in place of each clone's `partners`.
 The report also has `clone_families`, each with its `language`, `copied_lines`, `pairs`
 and `definitions`, each with its `lines`; `summary.clone_families` counts them.
 SARIF doesn't report clones.
