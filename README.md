@@ -280,6 +280,7 @@ more copies in short methods and more stray matches; see
 be lines, `clones.window`; a config that still sets it is refused.
 A partner is also left out when the tokens its shared windows cover have a
 Shannon entropy under `min-entropy` bits, each local counted as one symbol.
+The two can use a different number of locals there; the higher entropy counts.
 When windows were lines, pairs under 2.5 bits on real projects were table-like
 code: type-mapping switches of `case` and `return`, runs of
 `sb.AppendLine("")` with the strings blanked, runs of closing brackets in
@@ -322,7 +323,8 @@ In the JSON report, `clones` has one entry per definition, with its
 all copies of one body share with all copies of another: its `shared_windows`
 and `entropy`, and the `definitions` and `others` with their `lines`. Each of
 `definitions` is a partner of each of `others`, or of each other when `others`
-is empty, unless one contains the other. So a body copied 1,500 times is one
+is empty, unless one contains the other by its lines and columns. A partner
+that is too short or below `min-density` has no entry in `clones`. So a body copied 1,500 times is one
 match, not a million pairs. JSON schema version 7 put `matches` and
 `clone_matches` in place of each clone's `partners`.
 The report also has `clone_families`, each with its `language`, `copied_lines`, `pairs`
