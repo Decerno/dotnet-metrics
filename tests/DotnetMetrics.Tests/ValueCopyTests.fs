@@ -117,6 +117,29 @@ let tests =
                   "[ \"6b20162e\" |> Guid.Parse |> OrgId; \"1e6961fe\" |> Guid.Parse |> OrgId ] |> set" ] do
                 Check.isFalse (holdsCode body) body
         }
+        test "a pipe from one constant is data in a table and code by itself" {
+            for body in
+                [ "[ OrderId 1 |> Some; OrderId 2 |> Some ] |> set"
+                  "[ Country.Sweden |> Some; Country.Norway |> Some ] |> set"
+                  "Set.ofList [ OrderId 1 |> Some ]"
+                  "{ Id = OrderId 1 |> Some } |> Order" ] do
+                Check.isFalse (holdsCode body) body
+            for body in
+                [ "OrderId 1 |> Some"
+                  "[ first |> Some; second |> Some ] |> set"
+                  "[ OrderId 1 |> Option.map (fun x -> x) ] |> set"
+                  "[ File.ReadAllText \"a.txt\" |> Some ] |> set" ] do
+                Check.isTrue (holdsCode body) body
+        }
+        test "a local with the value's own name is a local" {
+            let body = "\n    let client = new HttpClient ()\n    client.Timeout <- seconds 30\n    client.BaseAddress <- find 1 2 3\n    client\n"
+            Check.equal (repeated (analyze $"module M\nlet client ={body}let other ={body}")) [ [ "M.client"; "M.other" ] ] ""
+        }
+        test "a value made from an earlier one of its name reads that one" {
+            let body name = $" {name} |> Seq.map (fun x -> x + 1) |> Seq.filter (fun x -> x > 2) |> Seq.toList\n"
+            let apples, pears = body "apples", body "pears"
+            Check.isEmpty (repeated (analyze $"module M\nlet apples ={apples}let pears ={pears}")) ""
+        }
         test "copied tables of constants aren't reported" {
             let rows = [ for i in 1 .. 20 -> $"    {{ Name = \"n{i}\"; Id = \"i{i}\" |> Guid.Parse; Size = {i} }}" ] |> String.concat "\n"
             let r = analyze $"module M\nlet a = [\n{rows}\n  ]\nlet b = [\n{rows}\n  ]\n"
