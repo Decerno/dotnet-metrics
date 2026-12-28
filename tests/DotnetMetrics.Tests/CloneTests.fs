@@ -1036,6 +1036,70 @@ let wrapC (x: int) = ignore x
                       "Yield", (fun f -> $"Yield {f}({args})") ] do
                     Check.equal (count body) 1 what
             }
+            test "an F# module abbreviation is followed through others, and seen in its own module only" {
+                let types = "module Garden =\n    type Save (n: int) = class end\n    type Load (n: int) = class end\n"
+                let functions = "module Tools =\n    let Save (n: int) = n\n    let Load (n: int) = n\n"
+                let body (indent: string) receiver =
+                    String.concat "" [ for name, call in [ "a", "Save"; "b", "Load" ] -> $"{indent}let {name} (x: int) (y: int) =\n{indent}    let z = {receiver}.{call} (x * y + 2)\n{indent}    let w = z * z + x - y\n{indent}    w * 3 + z - 1\n" ]
+                let slots source =
+                    (analyze [ "A.fs", "module M\n" + types + functions + source ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Calls, i.Types))
+                let called, constructed = [ [ [ "Save" ], []; [ "Load" ], [] ] ], [ [ [], [ "Save" ]; [], [ "Load" ] ] ]
+                Check.equal (slots ("module G = Garden\nmodule H = G\nmodule I = H\n" + body "" "I")) constructed "a chain"
+                Check.equal (slots ("module G = M\nmodule H = G.Garden\n" + body "" "H")) constructed "a chain through a path"
+                Check.equal (slots ("module G = M\nmodule G = G.Garden\n" + body "" "G")) constructed "a name abbreviated anew from itself"
+                Check.equal (slots ("module G = G\n" + body "" "G")) called "itself"
+                let inA receiver after = "module A =\n    module G = Garden\n" + body "    " receiver + after
+                Check.equal (slots (inA "G" "module B =\n    module G = Tools\n")) constructed "another module's, after"
+                Check.equal (slots ("module G = Tools\n" + inA "G" "")) constructed "an inner one"
+                Check.equal (slots ("module A =\n    module G = Garden\n    let x = 1\nmodule B =\n    module G = Tools\n" + body "    " "G")) called "another module's, before"
+                Check.equal (slots ("module G = Tools\nmodule A =\n    module G = Garden\n    let x = 1\n" + body "" "G")) called "an outer one, after the inner"
+                Check.equal (slots ("module G = global.M.Garden\nmodule H = G\n" + body "" "H")) constructed "a path from the top"
+                let nearer = "module G = Tools\nmodule A =\n    module G =\n        type Save (n: int) = class end\n        type Load (n: int) = class end\n"
+                Check.equal (slots (nearer + body "    " "G")) constructed "a nearer module of the abbreviation's name"
+                let own = "module Other =\n    module G =\n        type Save (n: int) = class end\n        type Load (n: int) = class end\n"
+                Check.equal (slots (own + "module G = Tools\n" + body "" "G")) called "an abbreviation named like a module out of reach"
+            }
+            test "an F# function named like a compile-time operator, in a module named like theirs, is called" {
+                let calls header receiver =
+                    let f name call = $"let {name} (x: int) (y: int) =\n    let z = {receiver}{call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
+                    (analyze [ "A.fs", header + f "a" "nameof" + f "b" "load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                let called = [ [ [ "nameof" ]; [ "load" ] ] ]
+                let own = "module Shop.Operators\nlet nameof (x: int) = x\nlet load (x: int) = x\n"
+                Check.equal (calls own "Shop.Operators.") called "by its path"
+                Check.equal (calls own "global.Shop.Operators.") called "from the top"
+                Check.equal (calls (own + "module O = Shop.Operators\n") "O.") called "by an abbreviation"
+                Check.equal (calls (own + "module O = global.Shop.Operators\n") "O.") called "by an abbreviation from the top"
+                Check.isEmpty (calls own "Microsoft.FSharp.Core.Operators.") "FSharp.Core's beside it"
+                Check.isEmpty (calls "module M\nmodule O = Microsoft.FSharp.Core.Operators\n" "O.") "FSharp.Core's by an abbreviation"
+            }
+            test "an F# function whose name starts like an operator's is called" {
+                let calls first second =
+                    let f name call = $"let {name} (x: int) (y: int) =\n    let z = {call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\n" + f "a" first + f "b" second ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                Check.equal (calls "op_save" "op_load") [ [ [ "op_save" ]; [ "op_load" ] ] ] "functions"
+                Check.isEmpty (calls "(~-)" "(~~~)") "operators"
+                Check.isEmpty (calls "System.Decimal.op_Explicit" "System.Decimal.op_Implicit") "conversions"
+                Check.isEmpty (calls "(+) 1" "(>=>) 1") "operators of two"
+            }
+            test "an F# call given its arguments in steps is a forwarder" {
+                let args = String.concat ", " (List.replicate 14 "x")
+                let count body = (analyze [ "A.fs", "module M\n" + String.concat "" [ for f in [ "save"; "load" ] -> $"let {f}All (x: int) (y: int) =\n    {body f}\n" ] ]).ParameterizedBodies.Length
+                for what, body in
+                    [ "in parentheses", (fun f -> $"({f} x) ({args})")
+                      "in two pairs", (fun f -> $"(({f} x) y) ({args})")
+                      "typed", (fun f -> $"({f} x: Args -> int) ({args})")
+                      "piped into", (fun f -> $"({args}) |> ({f} x) y")
+                      "a pipe in parentheses", (fun f -> $"(x |> {f}) ({args})") ] do
+                    Check.equal (count body) 0 what
+                for what, body in
+                    [ "an operator in the first step", (fun f -> $"({f} (x + y)) ({args})")
+                      "a call in the first step", (fun f -> $"({f} (abs x)) ({args})")
+                      "composed", (fun f -> $"({f} x >> id) ({args})") ] do
+                    Check.equal (count body) 1 what
+            }
             test "F#: one call on names, member reads and literals forwards, anything more doesn't" {
                 let args = String.concat ", " (List.replicate 12 "x")
                 let count body =
