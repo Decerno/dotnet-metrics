@@ -2022,30 +2022,45 @@ let private testsValue (ctx: Context) (b: SynBinding) =
 
 let private pipes = [ "|>"; "||>"; "|||>"; ">>"; "<<" ] |> List.map PrettyNaming.CompileOpName |> set
 
-/// Is it a literal, or lists, tuples and records of nothing else?
+/// Does it read as fixed: a literal, a capitalized name such as a union case,
+/// an unqualified one applied to constants, a pipe from constants, or a list,
+/// tuple or record of these? A qualified name applied, as
+/// File.ReadAllText "a.txt", may well be a method that does something.
 let rec private constant (e: SynExpr) =
     LargeStack.guard ()
     match e with
+    | _ when isLiteral e -> true
+    | Infix (op, left, _) when pipes.Contains op -> constant left
     | SynExpr.ArrayOrListComputed (expr = x) ->
         let items, lets = statements x
         lets.IsEmpty && items |> List.forall constant
+    | SynExpr.Ident name -> Char.IsUpper name.idText[0]
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) -> Char.IsUpper (List.last ids).idText[0]
+    | SynExpr.App _ ->
+        match curried e with
+        | SynExpr.Ident name, args -> Char.IsUpper name.idText[0] && args |> List.forall constant
+        | _ -> false
     | SynExpr.Paren _
     | SynExpr.Typed _
     | SynExpr.Tuple _
     | SynExpr.ArrayOrList _
     | SynExpr.Record _
     | SynExpr.AnonRecd _ -> children e |> List.forall constant
-    | _ -> isLiteral e
+    | _ -> false
 
-/// What a chain of pipes or compositions starts from.
-let rec private pipeSource (e: SynExpr) =
-    match e with
-    | Infix (op, left, _) when pipes.Contains op -> pipeSource left
-    | _ -> e
+/// Does a chain of pipes or compositions start from a literal, or a list,
+/// tuple or record of constants? A name or a call it starts from is code.
+let rec private startsFromConstants (e: SynExpr) =
+    match stripTyped e with
+    | Infix (op, left, _) when pipes.Contains op -> startsFromConstants left
+    | SynExpr.Ident _
+    | SynExpr.LongIdent _
+    | SynExpr.App _ when not (isLiteral e) -> false
+    | source -> constant source
 
 /// Does a value's expression hold code rather than data: a local, a branch, a
 /// loop, statements in sequence, a lambda, an object or computation
-/// expression, or a pipe or composition that starts from more than constants?
+/// expression, or a pipe or composition unless it starts from constants?
 /// A list holds what its items do.
 let rec private holdsCode (e: SynExpr) =
     LargeStack.guard ()
@@ -2062,21 +2077,22 @@ let rec private holdsCode (e: SynExpr) =
     | SynExpr.ForEach _
     | SynExpr.Sequential _
     | SynExpr.Lambda _
+    | SynExpr.DotLambda _
     | SynExpr.MatchLambda _
     | SynExpr.ObjExpr _
     | SynExpr.ComputationExpr _ -> true
-    | Infix (op, _, _) when pipes.Contains op && not (constant (pipeSource e)) -> true
+    | Infix (op, _, _) when pipes.Contains op && not (startsFromConstants e) -> true
     | SynExpr.ArrayOrListComputed (expr = x) ->
         let items, lets = statements x
         not lets.IsEmpty || items |> List.exists holdsCode
     | _ -> children e |> List.exists holdsCode
 
-/// Does a value make tests that aren't units: marked, or written with a form of
+/// Does a value make tests that aren't units: marked, or applying a form of
 /// the framework the file opens?
 let private makesTests (ctx: Context) (b: SynBinding) =
     attributeNames b |> List.contains "Tests"
     || (match ctx.ValueTests with
-        | Some v -> bindingExpr b |> gather (applied v >> Option.toList) |> List.isEmpty |> not
+        | Some v -> bindingExpr b |> gather (applied v >> Option.filter (snd >> List.isEmpty >> not) >> Option.toList) |> List.isEmpty |> not
         | None -> false)
 
 /// A binding without arguments as copy search reads it, if it holds code. Not
@@ -2085,7 +2101,7 @@ let private codeValue (ctx: Context) container (b: SynBinding) =
     match b with
     | SynBinding (kind = SynBindingKind.Normal; headPat = head; expr = e) when holdsCode e ->
         let unit = unitOf ctx container (if makesTests ctx b then "test" else "value") (isPrivateBinding b) false b
-        match headName head, List.ofSeq (patternNames false head) with
+        match headName head, List.ofSeq (patternNames true head) with
         | None, (_ :: _ as names) -> Some { unit with Name = String.concat ", " names }
         | _ -> Some unit
     | _ -> None
@@ -2138,7 +2154,8 @@ let private letBindings ctx container classLet (bs: SynBinding list) =
             { empty with
                 Units =
                     (cases |> List.collect (caseUnits ctx v (inside name)))
-                    @ (helpers |> List.collect (unitsOf ctx (inside name) "local-function" true false)) }
+                    @ (helpers |> List.collect (unitsOf ctx (inside name) "local-function" true false))
+                Values = if cases.IsEmpty then Option.toList (codeValue ctx container b) else [] }
             ++ topLevel ctx container (rest |> List.map (fun e -> Some name, e)))
         |> List.fold (++) empty)
 

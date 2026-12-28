@@ -652,14 +652,18 @@ at any depth, one of these:
 
 - a local `let` or `use`, a branch, a loop, or statements in sequence;
 - a lambda, or an object or computation expression;
-- a pipe or composition (`|>`, `||>`, `|||>`, `>>`, `<<`), unless what it starts
-  from is constants alone.
+- a pipe or composition (`|>`, `||>`, `|||>`, `>>`, `<<`), unless it starts from a
+  literal or from a list, tuple or record of constants: literals, capitalized
+  names such as union cases, unqualified ones applied to constants, as
+  `OrderId 1`, and pipes from any of these.
 
 Everything else is data and stays out: literals, names, plain calls, and lists,
 tuples and records of those, so `Regex "[a-z]+"`, `set [ "a"; "b" ]` and
-`"6b20" |> Guid.Parse |> OrderId` are data. The tests in a `[<Tests>]` value are
-units, so the value itself isn't compared. Any other value that makes tests,
-such as an unmarked `testList`, is test code. A type's `do` blocks,
+`"6b20" |> Guid.Parse |> OrderId` are data, and so is
+`[ Country.Sweden; Country.Norway ] |> Set.ofList`. A `[<Tests>]` value with
+tests that are units isn't compared itself. Any other value that makes tests,
+such as an unmarked `testList` or a `[<Tests>]` value whose tests are all built
+by code, is test code. A type's `do` blocks,
 `member val` initializers and code at the top of a module aren't compared.
 
 Without a semantic model, the call graph and cleanup go by name. A reference
