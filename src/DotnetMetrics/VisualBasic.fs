@@ -557,6 +557,7 @@ let rec private isPath (e: ExpressionSyntax) =
 
 /// An argument that computes nothing: ParsedUnit.Forwards lists them.
 let rec private isPlain (e: ExpressionSyntax) =
+    LargeStack.guard ()
     match e with
     | :? LiteralExpressionSyntax
     | :? GetTypeExpressionSyntax

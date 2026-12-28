@@ -578,6 +578,7 @@ let private callsNameof (call: InvocationExpressionSyntax) =
 
 /// An argument that computes nothing: ParsedUnit.Forwards lists them.
 let rec private isPlain (e: ExpressionSyntax) =
+    LargeStack.guard ()
     match e with
     | :? LiteralExpressionSyntax
     | :? DefaultExpressionSyntax
