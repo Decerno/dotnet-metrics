@@ -530,44 +530,57 @@ let private qualifiedDeclarations (tree: ParsedInput) =
     | ParsedInput.ImplFile file -> file.Contents |> Seq.collect qualifiedUnder |> List.ofSeq
     | ParsedInput.SigFile _ -> []
 
-/// A module's name, or an abbreviation's with the path it stands for, seen from
-/// its end to the end of the module around it.
-type private ModuleName = { Name: string; StandsFor: string list option; Range: range; ScopeEnd: pos }
+/// A module's name with its path from the file's top, or an abbreviation's with
+/// the path it stands for, seen from its end to the end of the module around it.
+type private ModuleName = { Name: string; Path: string list; Abbreviates: bool; Range: range; ScopeEnd: pos }
 
-let rec private moduleNamesIn (ds: SynModuleDecl list) : ModuleName seq =
+let rec private moduleNamesIn (around: string list) (ds: SynModuleDecl list) : ModuleName seq =
     seq {
         LargeStack.guard ()
-        for d in ds do
-            let named (name: Ident) standsFor = { Name = name.idText; StandsFor = standsFor; Range = d.Range; ScopeEnd = (List.last ds).Range.End }
-            match d with
-            | SynModuleDecl.ModuleAbbrev (ident = name; longId = ids) -> named name (Some (ids |> List.map _.idText))
-            | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (longId = ids); decls = inner) ->
-                yield! moduleNamesIn inner
-                if not ids.IsEmpty then named (List.last ids) None
-            | SynModuleDecl.NamespaceFragment (SynModuleOrNamespace (decls = inner)) -> yield! moduleNamesIn inner
-            | _ -> ()
+        match List.tryLast ds with
+        | None -> ()
+        | Some last ->
+            let named (d: SynModuleDecl) name path abbreviates = { Name = name; Path = path; Abbreviates = abbreviates; Range = d.Range; ScopeEnd = last.Range.End }
+            for d in ds do
+                match d with
+                | SynModuleDecl.ModuleAbbrev (ident = name; longId = ids) -> named d name.idText (ids |> List.map _.idText) true
+                | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (longId = ids); decls = inner) when not ids.IsEmpty ->
+                    let path = around @ List.map (fun (i: Ident) -> i.idText) ids
+                    yield! moduleNamesIn path inner
+                    named d (List.last ids).idText path false
+                | SynModuleDecl.NamespaceFragment part -> yield! moduleNamesUnder part
+                | _ -> ()
     }
+
+and private moduleNamesUnder (SynModuleOrNamespace (longId = ids; decls = ds)) = moduleNamesIn (ids |> List.map _.idText) ds
 
 /// The names of a file's modules and abbreviations, the last to end first.
 let private moduleNames (tree: ParsedInput) =
     match tree with
     | ParsedInput.ImplFile file ->
         file.Contents
-        |> Seq.collect (fun (SynModuleOrNamespace (decls = ds)) -> moduleNamesIn ds)
+        |> Seq.collect moduleNamesUnder
         |> Seq.rev
         |> List.ofSeq
         |> List.groupBy _.Name
         |> readOnlyDict
     | ParsedInput.SigFile _ -> readOnlyDict []
 
-/// A path used at a position, the abbreviations it starts with written out.
-let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<string, ModuleName list>) (at: pos) (path: string list) =
-    match known.TryGetValue (List.head path) with
-    | true, named ->
-        match named |> List.tryFind (fun m -> Position.posGeq at m.Range.End && Position.posGeq m.ScopeEnd at) with
-        | Some { StandsFor = Some full; Range = r } -> writtenOut known r.Start (full @ List.tail path)
-        | _ -> path
-    | _ -> path
+/// What a path used at a position may stand for: F# tries each module of its
+/// first name in scope, the nearest first, then those opened, which only an
+/// abbreviation hides. Take a few only, as names abbreviated anew double them.
+let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<string, ModuleName list>) (at: pos) (path: string list) : string list seq =
+    seq {
+        LargeStack.guard ()
+        let inScope =
+            match known.TryGetValue (List.head path) with
+            | true, named -> named |> List.filter (fun m -> Position.posGeq at m.Range.End && Position.posGeq m.ScopeEnd at)
+            | _ -> []
+        for m in inScope do
+            let full = m.Path @ List.tail path
+            if m.Abbreviates then yield! writtenOut known m.Range.Start full else full
+        if not (inScope |> List.exists _.Abbreviates) then path
+    }
 
 let private byName (declarations: (string list * Declaration) list) = declarations |> List.groupBy (fst >> List.head) |> readOnlyDict
 
@@ -727,11 +740,15 @@ let private compileTime = set [ "nameof"; "typeof"; "typedefof"; "sizeof"; "defa
 /// The FSharp.Core modules that hold them.
 let private compileTimeModules = set [ "Operators"; "Unchecked" ]
 
-/// Operators of .NET that F# has no symbol for.
-let private unwrittenOperators =
-    set [ "op_Implicit"; "op_Explicit"; "op_True"; "op_False"; "op_Increment"; "op_Decrement"; "op_OnesComplement"; "op_LogicalNot"; "op_Range"; "op_RangeStep" ]
+/// Is it a path to a name in one of them, however much of it is left out?
+let private isInFSharpCore (path: string list) =
+    match List.rev path with
+    | _ :: holder :: around ->
+        compileTimeModules.Contains holder && List.contains around [ []; [ "Core" ]; [ "Core"; "FSharp" ]; [ "Core"; "FSharp"; "Microsoft" ] ]
+    | _ -> false
 
-let private isOperator name = PrettyNaming.IsLogicalOpName name || unwrittenOperators.Contains name
+/// Is it an operator's compiled name, as op_Addition or op_CheckedExplicit?
+let private isOperator (name: string) = name.StartsWith "op_" && name.Length > 3 && Char.IsUpper name[3]
 
 /// The types C# and VB name by keyword, which stay as written there.
 let private primitiveTypes =
@@ -786,27 +803,26 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
     let qualified = lazy (byName (qualifiedDeclarations tree))
     let modules = lazy (moduleNames tree)
     let declaredUnder path = declaredUnder qualified.Value (List.rev path)
-    let functionsIn found = found |> List.choose (function path, DeclaredFunction -> Some path | _ -> None)
-    let namesOf (path: Ident list) = path |> List.map _.idText
     let fullPath (path: Ident list) =
-        match writtenOut modules.Value path.Head.idRange.Start (namesOf path) with
-        | ("global" | "`global`") :: rest -> rest
-        | names -> names
+        let candidates =
+            writtenOut modules.Value path.Head.idRange.Start (path |> List.map _.idText)
+            |> Seq.truncate 8
+            |> Seq.map (function ("global" | "`global`") :: rest -> rest | names -> names)
+            |> Seq.cache
+        candidates |> Seq.tryFind (declaredUnder >> List.isEmpty >> not) |> Option.defaultWith (fun () -> Seq.last candidates)
     // a function hides a type of its whole path, but only from a qualified name:
     // which one a bare name reaches depends on their order, and is taken for the type
     let namesType path =
-        match declaredUnder path with
-        | [] -> None
-        | found ->
-            let functions = functionsIn found
-            found |> List.exists (function path, (DeclaredClass _ | AugmentedClass) -> not (List.contains path functions) | _ -> false) |> Some
+        let found = declaredUnder path
+        let functions = found |> List.choose (function path, DeclaredFunction -> Some path | _ -> None)
+        found |> List.exists (function path, (DeclaredClass _ | AugmentedClass) -> not (List.contains path functions) | _ -> false)
     let constructs (i: Ident) (path: Ident list) =
         declared.Contains i.idText
         && match path with
            | [] -> false
            | first :: _ when isValue first -> false
            | [ _ ] -> true
-           | _ -> namesType (fullPath path) |> Option.orElseWith (fun () -> namesType (namesOf path)) |> Option.defaultValue false
+           | _ -> namesType (fullPath path)
     // s.nameof x calls a member, though nameof x and Operators.nameof x don't
     let isCompileTime (i: Ident) (path: Ident list) =
         compileTime.Contains i.idText
@@ -814,11 +830,7 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
            | [] -> false
            | first :: _ when isValue first -> false
            | [ _ ] -> true
-           | _ ->
-               let full = fullPath path
-               match List.rev full with
-               | _ :: around :: _ -> compileTimeModules.Contains around && (functionsIn (declaredUnder full)).IsEmpty
-               | _ -> true
+           | _ -> isInFSharpCore (fullPath path)
     let rec call f =
         match f with
         | SynExpr.Ident i -> applied.Add (struct (i, [ i ]))
