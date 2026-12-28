@@ -2021,50 +2021,10 @@ let private testsValue (ctx: Context) (b: SynBinding) =
 
 // --- values that hold code -----------------------------------------------
 
-let private pipes = [ "|>"; "||>"; "|||>"; ">>"; "<<" ] |> List.map PrettyNaming.CompileOpName |> set
-
-/// Does it read as fixed: a literal, a capitalized name such as a union case,
-/// an unqualified one applied to constants, a pipe from constants, or a list,
-/// tuple or record of these? A qualified name applied, as
-/// File.ReadAllText "a.txt", may well be a method that does something.
-let rec private constant (e: SynExpr) =
-    LargeStack.guard ()
-    match e with
-    | _ when isLiteral e -> true
-    | Infix (op, left, _) when pipes.Contains op -> constant left
-    | SynExpr.ArrayOrListComputed (expr = x) ->
-        let items, lets = statements x
-        lets.IsEmpty && items |> List.forall constant
-    | SynExpr.Ident name -> Char.IsUpper name.idText[0]
-    | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) -> Char.IsUpper (List.last ids).idText[0]
-    | SynExpr.App _ ->
-        match curried e with
-        | SynExpr.Ident name, args -> Char.IsUpper name.idText[0] && args |> List.forall constant
-        | _ -> false
-    | SynExpr.Paren _
-    | SynExpr.Typed _
-    | SynExpr.Tuple _
-    | SynExpr.ArrayOrList _
-    | SynExpr.Record _
-    | SynExpr.AnonRecd _ -> children e |> List.forall constant
-    | _ -> false
-
-/// Does a chain of pipes or compositions start from a literal, or a list,
-/// tuple or record of constants? A name or a call it starts from is code.
-let rec private startsFromConstants (e: SynExpr) =
-    match stripTyped e with
-    | Infix (op, left, _) when pipes.Contains op -> startsFromConstants left
-    | SynExpr.Ident _
-    | SynExpr.LongIdent _
-    | SynExpr.App _ when not (isLiteral e) -> false
-    | source -> constant source
-
 /// Does a value's expression hold code rather than data: a local, a branch, a
-/// loop, statements in sequence, a lambda, an object or computation
-/// expression, or a pipe or composition unless it starts from constants?
-/// A list holds what its items do. Among constants, in a list or in what one
-/// is piped from, a pipe may start from a single name or application too.
-let rec private holdsCodeAmong constants (e: SynExpr) =
+/// loop, statements in sequence, a lambda, a composition, or an object or
+/// computation expression? A list holds what its items do.
+let rec private holdsCode (e: SynExpr) =
     LargeStack.guard ()
     match e with
     | SynExpr.LetOrUse _
@@ -2082,16 +2042,12 @@ let rec private holdsCodeAmong constants (e: SynExpr) =
     | SynExpr.DotLambda _
     | SynExpr.MatchLambda _
     | SynExpr.ObjExpr _
-    | SynExpr.ComputationExpr _ -> true
-    | Infix (op, left, right) when pipes.Contains op ->
-        not (startsFromConstants e || constants && constant e) || holdsCodeAmong true left || holdsCodeAmong constants right
+    | SynExpr.ComputationExpr _
+    | Infix (("op_ComposeRight" | "op_ComposeLeft"), _, _) -> true
     | SynExpr.ArrayOrListComputed (expr = x) ->
         let items, lets = statements x
-        not lets.IsEmpty || items |> List.exists (holdsCodeAmong true)
-    | SynExpr.ArrayOrList (exprs = items) -> items |> List.exists (holdsCodeAmong true)
-    | _ -> children e |> List.exists (holdsCodeAmong constants)
-
-let private holdsCode = holdsCodeAmong false
+        not lets.IsEmpty || items |> List.exists holdsCode
+    | _ -> children e |> List.exists holdsCode
 
 /// Does a value make tests that aren't units: marked, or applying a form of
 /// the framework the file opens?

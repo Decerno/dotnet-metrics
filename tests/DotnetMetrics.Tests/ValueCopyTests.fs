@@ -66,11 +66,6 @@ let tests =
             let calls = r.ParameterizedBodies |> List.map (fun g -> g.Instances |> List.map (fun i -> i.Definition.Name, i.Calls) |> List.sort)
             Check.equal calls [ [ "M.apples", [ "countApples" ]; "M.pears", [ "countPears" ]; "M.plums", [ "countPlums" ] ] ] ""
         }
-        test "values that only pipe into one call aren't parameterized bodies" {
-            let given = List.replicate 14 "stock" |> String.concat ", "
-            let r = analyze $"module M\nlet apples = ({given}) |> countApples\nlet pears = ({given}) |> countPears\n"
-            Check.isEmpty r.ParameterizedBodies ""
-        }
         test "a value holds code when it has steps of its own" {
             for body in
                 [ "(let a = f 1 in a + a)"
@@ -80,23 +75,18 @@ let tests =
                   "(start (); 1)"
                   "register (fun x -> x + 1)"
                   "register _.Name"
-                  "Settings.Default |> load"
-                  "File.ReadAllText \"a.txt\" |> parse"
-                  "[ first; second ] |> List.concat"
-                  "[ Guid.NewGuid () ] |> set"
                   "[ Country.Sweden ] |> List.map (fun c -> c.Code)"
-                  "[ Environment.GetEnvironmentVariable \"HOME\"; Environment.GetEnvironmentVariable \"USERPROFILE\" ] |> List.tryHead"
-                  "lazy (names |> load)"
                   "async { return 1 }"
-                  "{ new System.IDisposable with member _.Dispose () = () }"
                   "split >> trim"
-                  "names |> List.map trim"
+                  "trim << split"
+                  "listFrom (parse >> Option.map OrderId)"
+                  "{ new System.IDisposable with member _.Dispose () = () }"
                   "[ 1; 2 ] |> List.map (fun x -> x + 1)"
                   "[ for i in 1 .. 3 -> i ]"
                   "[ 1; (if ready then 1 else 2) ]" ] do
                 Check.isTrue (holdsCode body) body
         }
-        test "data is no code" {
+        test "data, calls and pipes between them are no code" {
             for body in
                 [ "1"
                   "\"text\""
@@ -114,22 +104,12 @@ let tests =
                   "-1 |> Some"
                   "[ Country.Sweden; Country.Norway ] |> Set.ofList"
                   "[ OrderId 1; OrderId 2 ] |> set"
-                  "[ \"6b20162e\" |> Guid.Parse |> OrgId; \"1e6961fe\" |> Guid.Parse |> OrgId ] |> set" ] do
+                  "[ \"6b20162e\" |> Guid.Parse |> OrgId; \"1e6961fe\" |> Guid.Parse |> OrgId ] |> set"
+                  "Settings.Default |> load"
+                  "File.ReadAllText \"a.txt\" |> parse |> validate"
+                  "[ first; second ] |> List.concat"
+                  "lazy (names |> load)" ] do
                 Check.isFalse (holdsCode body) body
-        }
-        test "a pipe from one constant is data in a table and code by itself" {
-            for body in
-                [ "[ OrderId 1 |> Some; OrderId 2 |> Some ] |> set"
-                  "[ Country.Sweden |> Some; Country.Norway |> Some ] |> set"
-                  "Set.ofList [ OrderId 1 |> Some ]"
-                  "{ Id = OrderId 1 |> Some } |> Order" ] do
-                Check.isFalse (holdsCode body) body
-            for body in
-                [ "OrderId 1 |> Some"
-                  "[ first |> Some; second |> Some ] |> set"
-                  "[ OrderId 1 |> Option.map (fun x -> x) ] |> set"
-                  "[ File.ReadAllText \"a.txt\" |> Some ] |> set" ] do
-                Check.isTrue (holdsCode body) body
         }
         test "a local with the value's own name is a local" {
             let body = "\n    let client = new HttpClient ()\n    client.Timeout <- seconds 30\n    client.BaseAddress <- find 1 2 3\n    client\n"
@@ -149,14 +129,14 @@ let tests =
         }
         test "a type's let values are compared, its do blocks not" {
             let source =
-                "module M\ntype A (port: int, host: string) =\n    let url = [ host; string port ] |> String.concat \":\"\n    do printfn \"%s\" (host |> trim |> lower)\ntype B (door: int, house: string) =\n    let address = [ house; string door ] |> String.concat \":\"\n    do printfn \"%s\" (house |> trim |> lower)\n"
+                "module M\ntype A (port: int, host: string) =\n    let url = if port = 80 then host else [ host; string port ] |> String.concat \":\"\n    do printfn \"%s\" (host |> trim |> lower)\ntype B (door: int, house: string) =\n    let address = if door = 80 then house else [ house; string door ] |> String.concat \":\"\n    do printfn \"%s\" (house |> trim |> lower)\n"
             Check.equal (valueNames source) [ "url"; "address" ] ""
             let groups = (analyze source).RepeatedBodies |> List.map (fun g -> g.Match, names g.Definitions)
             Check.equal groups [ FieldsRenamed, [ "M.A.url"; "M.B.address" ] ] "by the fields they read"
         }
         test "a value that binds a pattern goes by the names it binds" {
-            Check.equal (valueNames "module M\nlet low, high = names |> split\nlet (first: int), _ = names |> split\n") [ "low, high"; "first" ] ""
-            Check.equal (valueNames "module M\nlet Low, High = names |> split\nlet (A x, B y) = names |> split\n") [ "Low, High"; "x, y" ] "capitalized names, but no union cases"
+            Check.equal (valueNames "module M\nlet low, high = names |> List.partition (fun n -> n > 1)\nlet (first: int), _ = names |> List.partition (fun n -> n > 1)\n") [ "low, high"; "first" ] ""
+            Check.equal (valueNames "module M\nlet Low, High = names |> List.partition (fun n -> n > 1)\nlet (A x, B y) = names |> List.partition (fun n -> n > 1)\n") [ "Low, High"; "x, y" ] "capitalized names, but no union cases"
         }
         test "values change no count or finding" {
             let functions = "module M\nlet run x = if x > 0 then 1 else 2\nlet private step x = run x + 1\n"

@@ -645,22 +645,17 @@ files.
 An F# `let` without arguments is a value, not a function. Module and class
 `let` values that hold code are searched for near-duplicates, clones, repeated
 and parameterized bodies, shared statement runs and abstractions, against
-functions too. They
-count nowhere else: function counts, complexity, the queue, the call graph,
-cleanup and tests leave them out. A value holds code when its expression has,
-at any depth, one of these:
+functions too. They count nowhere else: function counts, complexity, the queue,
+the call graph, cleanup and tests leave them out. A value holds code when its
+expression has, at any depth, one of these:
 
 - a local `let` or `use`, a branch, a loop, or statements in sequence;
-- a lambda, or an object or computation expression;
-- a pipe or composition (`|>`, `||>`, `|||>`, `>>`, `<<`), unless it starts from a
-  literal or from a list, tuple or record of constants: literals, capitalized
-  names such as union cases, unqualified ones applied to constants, as
-  `OrderId 1`, and pipes from any of these.
+- a lambda, a composition (`>>`, `<<`), or an object or computation expression.
 
-Everything else is data and stays out: literals, names, plain calls, and lists,
-tuples and records of those, so `Regex "[a-z]+"`, `set [ "a"; "b" ]` and
-`"6b20" |> Guid.Parse |> OrderId` are data, and so is
-`[ Country.Sweden; Country.Norway ] |> Set.ofList`. A `[<Tests>]` value with
+Everything else stays out: literals, names, calls, pipes between
+these, and lists, tuples and records of them, so `Regex "[a-z]+"`,
+`[ Country.Sweden; Country.Norway ] |> Set.ofList` and `orders |> parse |> validate`
+aren't compared. A `[<Tests>]` value with
 tests that are units isn't compared itself. Any other value that makes tests,
 such as an unmarked `testList` or a `[<Tests>]` value whose tests are all built
 by code, is test code. A type's `do` blocks,
