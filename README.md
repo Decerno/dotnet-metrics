@@ -647,9 +647,30 @@ files.
 | | C# | F# | Visual Basic |
 |---|---|---|---|
 | Units | methods, constructors, operators, properties and indexers with bodies, local functions | module `let` functions, members, class `let` functions, local functions, Expecto and Fuchu tests in `[<Tests>]` values | `Sub`s, `Function`s, `Sub New`, operators, properties and events with bodies |
+| Compared for copies only | | `let` values that hold code (below) | |
 | Decisions (cyclomatic) | `if`, `?:`, loops, `catch`, `case` labels, switch-expression arms except a bare `_`, `&&`, `\|\|`, `??`, `??=`, `?.`, `and`/`or` patterns | `if`/`elif`, every `match` clause after the first, `when` guards, `with` handlers, loops, `&&`, `\|\|` | `If`/`ElseIf`, `If(c, a, b)`, `If(a, b)`, loops, `Catch`, `Case` except `Case Else`, `AndAlso`, `OrElse`, `?.` |
 | Closures (nest, add nothing) | lambdas, anonymous methods | `fun`, `function`, object expressions | `Function`/`Sub` lambdas |
 | Helpers (measured apart) | local functions | `let` with arguments inside a function | none: VB has no local functions |
+
+An F# `let` without arguments is a value, not a function. Module and class
+`let` values that hold code are searched for near-duplicates, clones, repeated
+and parameterized bodies, shared statement runs and abstractions, against
+functions too. They
+count nowhere else: function counts, complexity, the queue, the call graph,
+cleanup and tests leave them out. A value holds code when its expression has,
+at any depth, one of these:
+
+- a local `let` or `use`, a branch, a loop, or statements in sequence;
+- a lambda, or an object or computation expression;
+- a pipe or composition (`|>`, `||>`, `|||>`, `>>`, `<<`), unless what it starts
+  from is constants alone.
+
+Everything else is data and stays out: literals, names, plain calls, and lists,
+tuples and records of those, so `Regex "[a-z]+"`, `set [ "a"; "b" ]` and
+`"6b20" |> Guid.Parse |> OrderId` are data. The tests in a `[<Tests>]` value are
+units, so the value itself isn't compared. Any other value that makes tests,
+such as an unmarked `testList`, is test code. A type's `do` blocks,
+`member val` initializers and code at the top of a module aren't compared.
 
 Without a semantic model, the call graph and cleanup go by name. A reference
 resolves to a method of that name in the same type, else the same file, else

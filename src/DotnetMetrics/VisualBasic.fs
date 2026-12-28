@@ -1400,6 +1400,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
       Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) model (staticsOf nodes) (modulesOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
+      Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
