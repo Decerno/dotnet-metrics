@@ -1,13 +1,14 @@
 /// The JSON report, for tools and LLMs: what to act on, in a shape that stays
-/// put. Keys are snake_case and always present; schema_version changes when the
-/// shape does. It is also what --baseline reads back.
+/// put. Keys are snake_case and always present; schema_version goes up once
+/// in a release that changes the shape: 0.3.0 and earlier write 2. The report is
+/// also what --baseline reads back.
 module DotnetMetrics.Json
 
 open System
 open System.IO
 open System.Text.Json
 
-let schemaVersion = 7
+let schemaVersion = 3
 
 /// A JSON value whose objects and arrays are written as they are walked, so
 /// a large report is never held whole.
