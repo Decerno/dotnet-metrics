@@ -7,7 +7,7 @@ open System
 open System.IO
 open System.Text.Json
 
-let schemaVersion = 6
+let schemaVersion = 7
 
 /// A JSON value whose objects and arrays are written as they are walked, so
 /// a large report is never held whole.
