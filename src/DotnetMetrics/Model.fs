@@ -252,6 +252,8 @@ type ParsedFile =
       TopDecisions: string list
       TopFlow: Flow
       Units: ParsedUnit list
+      /// F# values that hold code: compared for copies, measured nowhere else.
+      Values: ParsedUnit list
       Tokens: string list
       Classes: LineClass array
       Ignores: IgnoreMarker list
@@ -304,6 +306,8 @@ type FileMetrics =
       Mentions: Map<string, int>
       Loc: Locs
       Functions: FunctionMetrics list
+      /// F# values that hold code: compared for copies, counted nowhere else.
+      Values: FunctionMetrics list
       Halstead: HalsteadMeasures
       Lloc: int
       Cyclomatic: int

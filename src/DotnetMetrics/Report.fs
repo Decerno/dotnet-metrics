@@ -193,7 +193,7 @@ let place (p: Place) = $"{code p.Name} ({p.Path}:{p.Line}-{p.EndLine})"
 let isTestPlace (r: AnalysisResult) =
     let tests =
         set [ for f in r.Files do
-                  for fn in f.Functions do
+                  for fn in f.Functions @ f.Values do
                       if fn.Kind = "test" then yield f.Path, fn.Line, fn.Column ]
     fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Column)
 

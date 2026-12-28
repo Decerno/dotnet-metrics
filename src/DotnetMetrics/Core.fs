@@ -80,6 +80,7 @@ let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Res
       Mentions = parsed.Mentions
       Loc = locs
       Functions = fns
+      Values = parsed.Values |> List.map (functionMetrics parsed.Classes)
       Halstead = fileH
       Lloc = fns |> List.sumBy _.Lloc
       Cyclomatic = Cyclomatic.fileComplexity parsed.TopDecisions (fns |> List.map _.Cyclomatic)
@@ -230,9 +231,13 @@ let codePath opts path =
     && (opts.IncludeGenerated || (Generated.byPath rel).IsNone)
     && not (isTestPath opts rel)
 
+/// The file with change made to each function and value.
+let private withDefinitions change (f: FileMetrics) =
+    { f with Functions = List.map change f.Functions; Values = List.map change f.Values }
+
 let private markTest opts (f: FileMetrics) =
     if isTestPath opts (Paths.relative opts.Root f.Path) then
-        { f with Test = true; Functions = f.Functions |> List.map (fun fn -> { fn with Kind = "test" }) }
+        { withDefinitions (fun fn -> { fn with Kind = "test" }) f with Test = true }
     else f
 
 /// [from, to] for each file mentioning a type or module another declares, where
@@ -291,8 +296,9 @@ let private copyCandidates inTests (files: FileMetrics list) =
           // Reports show a site by path, line and name: overloads on one line
           // get their column too.
           let key (fn: FunctionMetrics) = struct (fn.Line, fn.Name)
-          let shared = f.Functions |> List.countBy key |> List.filter (fun (_, n) -> n > 1) |> List.map fst |> set
-          for fn in f.Functions do
+          let definitions = f.Functions @ f.Values
+          let shared = definitions |> List.countBy key |> List.filter (fun (_, n) -> n > 1) |> List.map fst |> set
+          for fn in definitions do
               if inTests || fn.Kind <> "test" then
                   let place = Place.ofFunction f.Path fn
                   yield f, fn, (if shared.Contains (key fn) then { place with Name = $"{fn.Name} [column {fn.Column}]" } else place) ]
@@ -351,11 +357,9 @@ let private runSeeds (clones: Clone list) (duplicates: Duplicate list) (repeated
       for group in repeated do
           for other in group.Definitions.Tail do yield entire group.Definitions.Head other ]
 
-let private withoutTerms (f: FileMetrics) =
-    { f with Functions = f.Functions |> List.map (fun fn -> { fn with Term = None }) }
+let private withoutTerms = withDefinitions (fun fn -> { fn with Term = None })
 
-let private withoutTestTerms (f: FileMetrics) =
-    { f with Functions = f.Functions |> List.map (fun fn -> if fn.Kind = "test" then { fn with Term = None } else fn) }
+let private withoutTestTerms = withDefinitions (fun fn -> if fn.Kind = "test" then { fn with Term = None } else fn)
 
 /// The files, the files that couldn't be read, and how many files each
 /// generated-code rule left out, none with includeGenerated. With terms, each file's source hash goes in

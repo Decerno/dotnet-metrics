@@ -1779,16 +1779,14 @@ let private forwards (ctx: Context) (body: SynExpr) =
         | _ -> false
     isCall body
 
-let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
+let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit =
     let (SynBinding (headPat = head; expr = body; attributes = attrLists)) = b
     let r = b.RangeOfBindingWithRhs
     let name = headName head |> Option.defaultValue "<binding>"
-    let helpers = helpersIn body
-    let helperRanges = helpers |> List.map _.RangeOfBindingWithRhs
+    let helperRanges = helpersIn body |> List.map _.RangeOfBindingWithRhs
     let ts = ownTokens ctx r helperRanges
     let ofKind kinds = textsOfKind kinds ts
     let attrs = attributeNames b
-    let display = if container = "" then name else container + "." + name
     let locals = boundNames b |> Set.remove name
     // the name it declares, and the self identifier before it, aren't references
     let declared =
@@ -1804,49 +1802,54 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
         | _ -> Set.empty
     let code = ts |> List.filter (inRange body.Range)
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
-    let self =
-        { Name = name
-          Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then "test" else kind)
-          Container = container
-          FieldOwner = ctx.Fields.Owner
-          Line = r.StartLine
-          Column = r.StartColumn + 1
-          EndLine = r.EndLine
-          EndColumn = r.EndColumn + 1
-          Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
-          Params = paramCount b
-          Private = isPrivate
-          Pinned = pinned || not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
-          Fixture = isFixture "fs" kind name attrs
-          Operators = ofKind [ Keyword; Operator ]
-          Operands = ofKind [ Identifier; Literal; StringLiteral ]
-          Decisions = decisions body
-          Flow = bodyFlow b
-          Lloc = 1 + lloc body
-          Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
-          BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses (fieldRoles ctx code) code
-          Forwards = forwards ctx body
-          Spellings = Map.empty
-          Term = termOf ctx locals helperRanges body
-          References = references locals referring
-          TestFacts =
-            if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
-                let text = rangeText ctx.Lines
-                let own = attributeUses text attrLists
-                Some
-                    { Id = testId ctx name
-                      Attributes = attrs |> List.filter (isTestAttribute ctx.Marks "fs")
-                      Traits = own @ ctx.TypeAttributes |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits "fs"
-                      Parameterized = paramCount b > 0
-                      Invocations = testInvocations text [] body
-                      Skip = skipOf "fs" ctx.Marks own ctx.TypeAttributes
-                      TimeoutMs = timeoutOf "fs" ctx.Marks own
-                      Empty = isUnit body
-                      ChecksResult = false
-                      AssemblyPrefixed = false
-                      Source = text (attrLists |> List.map _.Range |> List.fold Range.unionRanges r) }
-            else None }
-    self :: (helpers |> List.collect (unitsOf ctx display "local-function" true false))
+    { Name = name
+      Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then "test" else kind)
+      Container = container
+      FieldOwner = ctx.Fields.Owner
+      Line = r.StartLine
+      Column = r.StartColumn + 1
+      EndLine = r.EndLine
+      EndColumn = r.EndColumn + 1
+      Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
+      Params = paramCount b
+      Private = isPrivate
+      Pinned = pinned || not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
+      Fixture = isFixture "fs" kind name attrs
+      Operators = ofKind [ Keyword; Operator ]
+      Operands = ofKind [ Identifier; Literal; StringLiteral ]
+      Decisions = decisions body
+      Flow = bodyFlow b
+      Lloc = 1 + lloc body
+      Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
+      BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses (fieldRoles ctx code) code
+      Forwards = forwards ctx body
+      Spellings = Map.empty
+      Term = termOf ctx locals helperRanges body
+      References = references locals referring
+      TestFacts =
+        if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
+            let text = rangeText ctx.Lines
+            let own = attributeUses text attrLists
+            Some
+                { Id = testId ctx name
+                  Attributes = attrs |> List.filter (isTestAttribute ctx.Marks "fs")
+                  Traits = own @ ctx.TypeAttributes |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits "fs"
+                  Parameterized = paramCount b > 0
+                  Invocations = testInvocations text [] body
+                  Skip = skipOf "fs" ctx.Marks own ctx.TypeAttributes
+                  TimeoutMs = timeoutOf "fs" ctx.Marks own
+                  Empty = isUnit body
+                  ChecksResult = false
+                  AssemblyPrefixed = false
+                  Source = text (attrLists |> List.map _.Range |> List.fold Range.unionRanges r) }
+        else None }
+
+/// A binding and the helpers in it, as units.
+let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
+    let (SynBinding (headPat = head; expr = body)) = b
+    let name = headName head |> Option.defaultValue "<binding>"
+    let display = if container = "" then name else container + "." + name
+    unitOf ctx container kind isPrivate pinned b :: (helpersIn body |> List.collect (unitsOf ctx display "local-function" true false))
 
 // --- tests written as values ---------------------------------------------
 
@@ -2015,19 +2018,93 @@ let private testsValue (ctx: Context) (b: SynBinding) =
         headName head |> Option.map (fun name -> v, name)
     | _ -> None
 
+// --- values that hold code -----------------------------------------------
+
+let private pipes = [ "|>"; "||>"; "|||>"; ">>"; "<<" ] |> List.map PrettyNaming.CompileOpName |> set
+
+/// Is it a literal, or lists, tuples and records of nothing else?
+let rec private constant (e: SynExpr) =
+    LargeStack.guard ()
+    match e with
+    | SynExpr.ArrayOrListComputed (expr = x) ->
+        let items, lets = statements x
+        lets.IsEmpty && items |> List.forall constant
+    | SynExpr.Paren _
+    | SynExpr.Typed _
+    | SynExpr.Tuple _
+    | SynExpr.ArrayOrList _
+    | SynExpr.Record _
+    | SynExpr.AnonRecd _ -> children e |> List.forall constant
+    | _ -> isLiteral e
+
+/// What a chain of pipes or compositions starts from.
+let rec private pipeSource (e: SynExpr) =
+    match e with
+    | Infix (op, left, _) when pipes.Contains op -> pipeSource left
+    | _ -> e
+
+/// Does a value's expression hold code rather than data: a local, a branch, a
+/// loop, statements in sequence, a lambda, an object or computation
+/// expression, or a pipe or composition that starts from more than constants?
+/// A list holds what its items do.
+let rec private holdsCode (e: SynExpr) =
+    LargeStack.guard ()
+    match e with
+    | SynExpr.LetOrUse _
+    | SynExpr.IfThenElse _
+    | SynExpr.Match _
+    | SynExpr.MatchBang _
+    | SynExpr.TryWith _
+    | SynExpr.TryFinally _
+    | SynExpr.While _
+    | SynExpr.WhileBang _
+    | SynExpr.For _
+    | SynExpr.ForEach _
+    | SynExpr.Sequential _
+    | SynExpr.Lambda _
+    | SynExpr.MatchLambda _
+    | SynExpr.ObjExpr _
+    | SynExpr.ComputationExpr _ -> true
+    | Infix (op, _, _) when pipes.Contains op && not (constant (pipeSource e)) -> true
+    | SynExpr.ArrayOrListComputed (expr = x) ->
+        let items, lets = statements x
+        not lets.IsEmpty || items |> List.exists holdsCode
+    | _ -> children e |> List.exists holdsCode
+
+/// Does a value make tests that aren't units: marked, or written with a form of
+/// the framework the file opens?
+let private makesTests (ctx: Context) (b: SynBinding) =
+    attributeNames b |> List.contains "Tests"
+    || (match ctx.ValueTests with
+        | Some v -> bindingExpr b |> gather (applied v >> Option.toList) |> List.isEmpty |> not
+        | None -> false)
+
+/// A binding without arguments as copy search reads it, if it holds code. Not
+/// one whose tests are units already, nor a type's `do`.
+let private codeValue (ctx: Context) container (b: SynBinding) =
+    match b with
+    | SynBinding (kind = SynBindingKind.Normal; headPat = head; expr = e) when holdsCode e ->
+        let unit = unitOf ctx container (if makesTests ctx b then "test" else "value") (isPrivateBinding b) false b
+        match headName head, List.ofSeq (patternNames false head) with
+        | None, (_ :: _ as names) -> Some { unit with Name = String.concat ", " names }
+        | _ -> Some unit
+    | _ -> None
+
 let private longName (ids: Ident list) = ids |> List.map _.idText |> String.concat "."
 
 type private Collected =
     { Units: ParsedUnit list
+      Values: ParsedUnit list
       Top: SynExpr list
       Namespaces: string list
       Imports: string list
       Declares: string list }
 
-let private empty = { Units = []; Top = []; Namespaces = []; Imports = []; Declares = [] }
+let private empty = { Units = []; Values = []; Top = []; Namespaces = []; Imports = []; Declares = [] }
 
 let private (++) a b =
     { Units = a.Units @ b.Units
+      Values = a.Values @ b.Values
       Top = a.Top @ b.Top
       Namespaces = a.Namespaces @ b.Namespaces
       Imports = a.Imports @ b.Imports
@@ -2050,7 +2127,9 @@ let private letBindings ctx container classLet (bs: SynBinding list) =
     let inside name = if container = "" then name else container + "." + name
     let read = values |> List.map (fun b -> b, if classLet then None else testsValue ctx b)
     let values = read |> List.filter (snd >> Option.isNone) |> List.map fst
-    { empty with Units = functions |> List.collect (fun b -> unitsOf ctx container "function" (classLet || isPrivateBinding b) false b) }
+    { empty with
+        Units = functions |> List.collect (fun b -> unitsOf ctx container "function" (classLet || isPrivateBinding b) false b)
+        Values = values |> List.choose (codeValue ctx container) }
     ++ topLevel ctx container (values |> List.map (fun (SynBinding (headPat = head; expr = e)) -> headName head, e))
     ++ (read
         |> List.choose (fun (b, found) -> found |> Option.map (fun (v, name) -> b, v, name))
@@ -2400,6 +2479,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       TopDecisions = collected.Top |> List.collect decisions
       TopFlow = collected.Top |> List.map (flowOf None) |> Cognitive.sequence
       Units = collected.Units
+      Values = collected.Values
       Tokens = normalize (boundNames tree) code
       Classes = classes
       Ignores = ignoreMarkers classes extents comments

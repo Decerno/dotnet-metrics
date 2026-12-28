@@ -1200,6 +1200,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
       Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model (staticsOf nodes) marks)
+      Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
