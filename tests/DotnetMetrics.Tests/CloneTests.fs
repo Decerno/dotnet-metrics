@@ -1059,6 +1059,10 @@ let wrapC (x: int) = ignore x
                 Check.equal (slots (nearer + body "    " "G")) constructed "a nearer module of the abbreviation's name"
                 let own = "module Other =\n    module G =\n        type Save (n: int) = class end\n        type Load (n: int) = class end\n"
                 Check.equal (slots (own + "module G = Tools\n" + body "" "G")) called "an abbreviation named like a module out of reach"
+                Check.equal (slots (own + "module G = External.Tools\n" + body "" "G")) called "one of another file's module"
+                Check.equal (slots ("module G = Garden\nmodule G =\n    let extra = 1\n" + body "" "G")) constructed "a module of its name that lacks the type"
+                Check.equal (slots ("module Empty =\n    let extra = 1\nmodule G = Garden\nmodule A =\n    module G = Empty\n" + body "    " "G")) constructed "a nearer abbreviation that lacks the type"
+                Check.equal (slots (String.replicate 40 "module G = G\n" + body "" "G")) called "a name abbreviated anew many times"
             }
             test "an F# function named like a compile-time operator, in a module named like theirs, is called" {
                 let calls header receiver =
@@ -1074,6 +1078,23 @@ let wrapC (x: int) = ignore x
                 Check.isEmpty (calls own "Microsoft.FSharp.Core.Operators.") "FSharp.Core's beside it"
                 Check.isEmpty (calls "module M\nmodule O = Microsoft.FSharp.Core.Operators\n" "O.") "FSharp.Core's by an abbreviation"
             }
+            test "an F# nameof is the operator only where its path leads to FSharp.Core" {
+                let calls source receiver =
+                    let f name call = $"    let {name} (x: int) (y: int) =\n        let z = {receiver}{call} (x * y + 2)\n        let w = z * z + x - y\n        w * 3 + z - 1\n"
+                    (analyze [ "A.fs", "module M\n" + source + "module Use =\n" + f "a" "nameof" + f "b" "load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                let called = [ [ [ "nameof" ]; [ "load" ] ] ]
+                let own = "module Operators =\n    let nameof (x: int) = x\n"
+                let within = "module Shop =\n    module Operators =\n        let nameof (x: int) = x\n"
+                Check.equal (calls "module O = Shop.Operators\n" "O.") called "another file's by an abbreviation"
+                Check.equal (calls "" "Shop.Operators.") called "another file's by its path"
+                Check.equal (calls own "Operators.") called "a module in scope"
+                Check.equal (calls within "Shop.Operators.") called "a nested module by its path"
+                Check.isEmpty (calls within "Operators.") "a module out of reach hides nothing"
+                Check.isEmpty (calls ("module Operators =\n    let other = 1\n" + within) "Operators.") "nor does one in scope without it"
+                for path in [ "Core."; "FSharp.Core."; "Microsoft.FSharp.Core."; "global.Microsoft.FSharp.Core." ] do
+                    Check.isEmpty (calls within $"{path}Operators.") path
+            }
             test "an F# function whose name starts like an operator's is called" {
                 let calls first second =
                     let f name call = $"let {name} (x: int) (y: int) =\n    let z = {call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
@@ -1082,6 +1103,8 @@ let wrapC (x: int) = ignore x
                 Check.equal (calls "op_save" "op_load") [ [ [ "op_save" ]; [ "op_load" ] ] ] "functions"
                 Check.isEmpty (calls "(~-)" "(~~~)") "operators"
                 Check.isEmpty (calls "System.Decimal.op_Explicit" "System.Decimal.op_Implicit") "conversions"
+                Check.isEmpty (calls "System.Int128.op_CheckedAddition" "System.Int128.op_CheckedSubtraction") "checked operators"
+                Check.isEmpty (calls "Money.op_Exponent" "Money.op_Like") "VB's operators"
                 Check.isEmpty (calls "(+) 1" "(>=>) 1") "operators of two"
             }
             test "an F# call given its arguments in steps is a forwarder" {
