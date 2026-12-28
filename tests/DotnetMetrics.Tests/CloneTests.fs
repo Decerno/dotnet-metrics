@@ -2205,6 +2205,30 @@ End Class"""
                 Check.equal matched listed ""
                 Check.equal matches.Length 8 "two bodies with copies, and six pairs of the four bodies"
             }
+            test "two bodies that use different locals for the same windows have one entropy, and one limit" {
+                let block name = $"{name}.Total = {name}.Price * {name}.Count + {name}.Fee; {name}.Save({name}.Total); {name}.Log({name}.Price);"
+                let onX, onY = block "x", block "y"
+                let source =
+                    "class A {\n"
+                    + $"void Twice(Item x, Item y) {{\n{onX}\nFirst();\n{onY}\n}}\n"
+                    + $"void Again(Item x) {{\n{onX}\nSecond(1, 2, 3);\n{onX}\n}}\n}}\n"
+                let clonesAt floor = (Core.analyzeFiles [ "A.cs", source ] { Core.defaultOptions with Thresholds = limit "clones" "min-entropy" floor }).Clones
+                let bits = clonesAt 0.0 |> List.collect _.Partners |> List.map _.Entropy
+                Check.equal bits.Length 2 "each is the other's partner"
+                Check.equal bits.Head bits[1] "whichever is asked"
+                Check.equal (clonesAt bits.Head).Length 2 "both stay at their entropy"
+                Check.isEmpty (clonesAt (bits.Head + 0.001)) "and both go just above it"
+            }
+            test "JSON tells copies on one line from one inside another" {
+                let method name = $"int {name}(int a, int b) {{ var c = a * b + Foo(a); var d = c - b; if (d > c) {{ Bar(c, d); return d * 2; }} Baz(a, d); return c + d; }}"
+                let first, second = method "M1", method "M2"
+                use doc = JsonDocument.Parse (Json.render (analyze [ "A.cs", $"class A {{ {first} {second} }}" ]))
+                let copies = doc.RootElement.GetProperty("clone_matches").[0].GetProperty "definitions"
+                let at (i: int) (key: string) = copies[i].GetProperty("definition").GetProperty(key).GetInt32 ()
+                Check.equal (copies.GetArrayLength ()) 2 ""
+                Check.equal (at 0 "column", at 0 "end_column") (11, 11 + first.Length) ""
+                Check.equal (at 1 "column") (12 + first.Length) ""
+            }
             test "a unit is no partner of one it contains or lies within" {
                 let outer = csUnit "a.cs" (shared @ uniqueTail)
                 let inner = { unitOf "cs" "a.cs" 2 shared with Place = place "a.cs" 2 10 }

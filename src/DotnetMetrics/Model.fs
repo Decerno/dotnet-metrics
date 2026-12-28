@@ -445,7 +445,8 @@ type ClonePartner =
       /// The clone's own lines in the windows it shares with this partner.
       OwnLines: LineRange list
       PartnerLines: LineRange list
-      /// Bits a token over the tokens its shared windows cover, as min-entropy filters on.
+      /// Bits a token over the tokens the shared windows cover, in the one of the
+      /// two where they carry most, as min-entropy filters on.
       Entropy: float }
 
 /// A definition whose body token windows also occur in other definitions.

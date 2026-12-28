@@ -224,8 +224,11 @@ let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list *
             let windows = Seq.sum matches.Values
             if windows < minShared then None
             else
+                let bitsAt copies starts = tokenEntropy (covered s.Window units[copies.Members[0]].Tokens starts)
                 let starts = matchedStarts matches own.Windows
-                let bits = tokenEntropy (covered s.Window units[own.Members[0]].Tokens starts)
+                let otherStarts = matchedStarts matches copies[b].Windows
+                // either may use more locals for the same windows; the pair is one either way
+                let bits = max (bitsAt own starts) (bitsAt copies[b] otherStarts)
                 if bits < s.MinEntropy then None
                 else
                     Some
@@ -233,7 +236,7 @@ let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list *
                           Shared = { Keys = Array.ofSeq matches.Keys; Counts = Array.ofSeq matches.Values; Windows = windows }
                           Bits = bits
                           OwnStarts = starts
-                          OtherStarts = matchedStarts matches copies[b].Windows })
+                          OtherStarts = otherStarts })
     let scoreCopies a =
         let own = copies[a]
         let matches =

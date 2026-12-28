@@ -148,11 +148,17 @@ let private clones isTest (matches: CloneMatch list) (found: Clone list) =
               "partner_count", int' c.Partners.Length
               "matches", arr (at[c.Place] |> Seq.map (fun (_, i) -> obj [ "$ref", str $"#/clone_matches/{i}" ])) ]))
 
+/// A member with its columns, which tell whether one contains another on the same line.
+let private matchMember isTest (m: CloneMember) =
+    let p = m.Definition
+    obj [ "definition", obj (spanFields p @ [ "column", int' p.Column; "end_column", int' p.EndColumn; "test", bool' (isTest p) ])
+          "lines", lineRanges m.Lines ]
+
 let private cloneMatch isTest (m: CloneMatch) =
     obj [ "shared_windows", int' m.SharedWindows
           "entropy", num m.Entropy
-          "definitions", arr (m.Definitions |> Seq.map (cloneMember isTest))
-          "others", arr (m.Others |> Seq.map (cloneMember isTest)) ]
+          "definitions", arr (m.Definitions |> Seq.map (matchMember isTest))
+          "others", arr (m.Others |> Seq.map (matchMember isTest)) ]
 
 let private cloneFamily isTest (f: CloneFamily) =
     obj [ "language", str f.Language
