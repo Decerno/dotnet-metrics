@@ -1787,8 +1787,8 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
     let ts = ownTokens ctx r helperRanges
     let ofKind kinds = textsOfKind kinds ts
     let attrs = attributeNames b
-    // a value can't refer to itself, so its name in its body is a local bound there
-    let locals = if not (hasArgs b) && (boundNames body).Contains name then boundNames b else boundNames b |> Set.remove name
+    // without arguments, a name it binds is another's in its body, or a local bound there
+    let locals = if hasArgs b then boundNames b |> Set.remove name else boundNames body
     // the name it declares, and the self identifier before it, aren't references
     let declared =
         match head with
@@ -1821,7 +1821,7 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
       Decisions = decisions body
       Flow = bodyFlow b
       Lloc = 1 + lloc body
-      Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] -> ts)
+      Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] when not (hasArgs b) && (headName head).IsNone -> code | [] -> ts)
       BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses (fieldRoles ctx code) code
       Forwards = forwards ctx body
       Spellings = Map.empty
@@ -1871,8 +1871,9 @@ let private label (e: SynExpr) =
     | SynExpr.Const (SynConst.String (text = t), _) -> Some t
     | _ -> None
 
-/// The form an expression applies and its arguments, a pipe's function applied to what it pipes.
-let private applied (v: ValueTests) (e: SynExpr) =
+/// The form an expression applies and its arguments, a pipe's function applied
+/// to what it pipes. A name isLocal tells of is no form.
+let private applied isLocal (v: ValueTests) (e: SynExpr) =
     let head, args =
         match e with
         | Infix ("op_PipeLeft", f, a)
@@ -1881,7 +1882,7 @@ let private applied (v: ValueTests) (e: SynExpr) =
             head, args @ [ a ]
         | _ -> curried e
     match head with
-    | SynExpr.Ident i -> Some i.idText
+    | SynExpr.Ident i when not (isLocal i) -> Some i.idText
     | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ q; i ])) when q.idText = v.Module -> Some i.idText
     | _ -> None
     |> Option.bind v.Forms.TryFind
@@ -1920,7 +1921,7 @@ let private items (e: SynExpr) =
 
 /// The tests a [<Tests>] value's expression writes with literal labels, the
 /// code around them that belongs to no test, and the named helpers its lists
-/// bind between tests.
+/// bind between tests. A local named like a form is taken for a wrapper of it.
 let private valueCases (v: ValueTests) (root: SynExpr) =
     let cases = ResizeArray<ValueCase> ()
     let rest = ResizeArray<SynExpr> ()
@@ -1928,7 +1929,7 @@ let private valueCases (v: ValueTests) (root: SynExpr) =
     let rec read labels pending scope (e: SynExpr) =
         LargeStack.guard ()
         let e = stripTyped e
-        match applied v e with
+        match applied (fun (_: Ident) -> false) v e with
         | Some (Sequenced, [ inner ]) -> read labels pending scope inner
         | Some (Group p, [ name; list ]) when (label name).IsSome ->
             match items list with
@@ -2052,9 +2053,10 @@ let rec private holdsCode (e: SynExpr) =
 /// Does a value make tests that aren't units: marked, or applying a form of
 /// the framework the file opens?
 let private makesTests (ctx: Context) (b: SynBinding) =
+    let isLocal (i: Ident) = (boundAt ctx.Binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)).IsSome
     attributeNames b |> List.contains "Tests"
     || (match ctx.ValueTests with
-        | Some v -> bindingExpr b |> gather (applied v >> Option.filter (snd >> List.isEmpty >> not) >> Option.toList) |> List.isEmpty |> not
+        | Some v -> bindingExpr b |> gather (applied isLocal v >> Option.filter (snd >> List.isEmpty >> not) >> Option.toList) |> List.isEmpty |> not
         | None -> false)
 
 /// A binding without arguments as copy search reads it, if it holds code. Not

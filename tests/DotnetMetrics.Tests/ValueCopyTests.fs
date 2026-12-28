@@ -120,6 +120,19 @@ let tests =
             let apples, pears = body "apples", body "pears"
             Check.isEmpty (repeated (analyze $"module M\nlet apples ={apples}let pears ={pears}")) ""
         }
+        test "a value of a pattern made from an earlier one of its name reads that one" {
+            let steps from = $" {from} |> Seq.map (fun x -> x + 1) |> Seq.filter (fun x -> x > 2) |> Seq.toList\n"
+            for what, head in [ "typed", (fun n -> $"({n}: int list)"); "tuple", (fun n -> $"({n}, _)") ] do
+                let first, second = head "apples", head "pears"
+                let two apples pears = analyze $"module M\nlet {first} ={steps apples}let {second} ={steps pears}"
+                Check.isEmpty (repeated (two "apples" "pears")) $"{what}, each its own"
+                Check.equal (repeated (two "stock" "stock")) [ [ "M.apples"; "M.pears" ] ] $"{what}, the same"
+        }
+        test "a property with a local of its own name is a copy of one under another name" {
+            let property name = $"    member _.{name} =\n        let {name} = xs |> List.map (fun x -> x + 1) |> List.sum\n        if {name} > 10 then {name} * 2 else {name} - 1\n"
+            let total, summed = property "total", property "summed"
+            Check.equal (repeated (analyze $"module M\ntype A(xs: int list) =\n{total}type B(xs: int list) =\n{summed}")) [ [ "M.A.total"; "M.B.summed" ] ] ""
+        }
         test "copied tables of constants aren't reported" {
             let rows = [ for i in 1 .. 20 -> $"    {{ Name = \"n{i}\"; Id = \"i{i}\" |> Guid.Parse; Size = {i} }}" ] |> String.concat "\n"
             let r = analyze $"module M\nlet a = [\n{rows}\n  ]\nlet b = [\n{rows}\n  ]\n"
@@ -180,6 +193,17 @@ let tests =
         test "a local named like a test form makes no tests" {
             let source = "module M\nopen Expecto\nlet a = names |> List.map (fun test -> Orders.load test)\nlet b = names |> List.map (fun test -> Orders.load test)\n"
             Check.equal ((fsharp source).Values |> List.map _.Kind) [ "value"; "value" ] ""
+        }
+        test "a local named like a test form makes no tests when called" {
+            let source = "module M\nopen Expecto\nlet a = names |> List.map (fun test -> test 1)\nlet b = names |> List.map (fun test -> test 1)\n"
+            Check.equal ((fsharp source).Values |> List.map _.Kind) [ "value"; "value" ] "a parameter"
+            Check.equal (repeated (analyze source)) [ [ "M.a"; "M.b" ] ] "and its copies are found"
+            let form = "module M\nopen Expecto\nlet a = names |> List.map (fun name -> test name { () })\n"
+            Check.equal ((fsharp form).Values |> List.map _.Kind) [ "test" ] "the form"
+        }
+        test "tests made by a local wrapper named like the form are read" {
+            let source = "module M\nopen Expecto\n[<Tests>]\nlet a = testList \"a\" [\n    let testCase name f = testCase name (fun () -> setup (); f ())\n    testCase \"one\" (fun () -> Expect.isTrue true \"\")\n  ]\n"
+            Check.equal (analyzeWith true source).Tests.Cases.Length 1 ""
         }
         test "values in test files follow IncludeTests" {
             let files = [ "tests/A.fs", $"module A\nlet version ={versionBody}"; "tests/B.fs", $"module B\nlet version ={versionBody}" ]
