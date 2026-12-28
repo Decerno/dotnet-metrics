@@ -79,6 +79,13 @@ let tests =
                   "try f 1 with _ -> 0"
                   "(start (); 1)"
                   "register (fun x -> x + 1)"
+                  "register _.Name"
+                  "Settings.Default |> load"
+                  "File.ReadAllText \"a.txt\" |> parse"
+                  "[ first; second ] |> List.concat"
+                  "[ Guid.NewGuid () ] |> set"
+                  "[ Country.Sweden ] |> List.map (fun c -> c.Code)"
+                  "[ Environment.GetEnvironmentVariable \"HOME\"; Environment.GetEnvironmentVariable \"USERPROFILE\" ] |> List.tryHead"
                   "lazy (names |> load)"
                   "async { return 1 }"
                   "{ new System.IDisposable with member _.Dispose () = () }"
@@ -103,7 +110,11 @@ let tests =
                   "Regex (\"[a-z]+\", RegexOptions.Compiled)"
                   "Some (Circle 1.0)"
                   "\"6b20162e\" |> Guid.Parse |> OrgId"
-                  "[ \"a\", 1; \"b\", 2 ] |> Map.ofList |> Some" ] do
+                  "[ \"a\", 1; \"b\", 2 ] |> Map.ofList |> Some"
+                  "-1 |> Some"
+                  "[ Country.Sweden; Country.Norway ] |> Set.ofList"
+                  "[ OrderId 1; OrderId 2 ] |> set"
+                  "[ \"6b20162e\" |> Guid.Parse |> OrgId; \"1e6961fe\" |> Guid.Parse |> OrgId ] |> set" ] do
                 Check.isFalse (holdsCode body) body
         }
         test "copied tables of constants aren't reported" {
@@ -122,6 +133,7 @@ let tests =
         }
         test "a value that binds a pattern goes by the names it binds" {
             Check.equal (valueNames "module M\nlet low, high = names |> split\nlet (first: int), _ = names |> split\n") [ "low, high"; "first" ] ""
+            Check.equal (valueNames "module M\nlet Low, High = names |> split\nlet (A x, B y) = names |> split\n") [ "Low, High"; "x, y" ] "capitalized names, but no union cases"
         }
         test "values change no count or finding" {
             let functions = "module M\nlet run x = if x > 0 then 1 else 2\nlet private step x = run x + 1\n"
@@ -153,6 +165,18 @@ let tests =
             let r = analyzeWith true unmarked
             Check.equal (repeated r) [ [ "M.billing"; "M.orders" ] ] "compared with IncludeTests"
             Check.isTrue (r.RepeatedBodies.Head.Definitions |> List.forall (Report.isTestPlace r)) "and marked as tests"
+        }
+        test "a marked value none of whose tests is a unit is compared as test code" {
+            let list name = $"[<Tests>]\nlet {name} =\n    cases\n    |> List.map (fun c -> testCase c.Name (fun () -> Expect.equal (Orders.total c.Order) c.Total \"total\"))\n    |> testList \"x\"\n"
+            let source = "module M\nopen Expecto\n" + list "orders" + list "billing"
+            Check.isEmpty (repeated (analyze source)) "left out by default"
+            let r = analyzeWith true source
+            Check.equal (repeated r) [ [ "M.billing"; "M.orders" ] ] "compared with IncludeTests"
+            Check.isEmpty r.Tests.Cases "though none of its tests is read"
+        }
+        test "a local named like a test form makes no tests" {
+            let source = "module M\nopen Expecto\nlet a = names |> List.map (fun test -> Orders.load test)\nlet b = names |> List.map (fun test -> Orders.load test)\n"
+            Check.equal ((fsharp source).Values |> List.map _.Kind) [ "value"; "value" ] ""
         }
         test "values in test files follow IncludeTests" {
             let files = [ "tests/A.fs", $"module A\nlet version ={versionBody}"; "tests/B.fs", $"module B\nlet version ={versionBody}" ]
