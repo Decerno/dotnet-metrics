@@ -1787,7 +1787,8 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
     let ts = ownTokens ctx r helperRanges
     let ofKind kinds = textsOfKind kinds ts
     let attrs = attributeNames b
-    let locals = boundNames b |> Set.remove name
+    // a value can't refer to itself, so its name in its body is a local bound there
+    let locals = if not (hasArgs b) && (boundNames body).Contains name then boundNames b else boundNames b |> Set.remove name
     // the name it declares, and the self identifier before it, aren't references
     let declared =
         match head with
@@ -2061,8 +2062,9 @@ let rec private startsFromConstants (e: SynExpr) =
 /// Does a value's expression hold code rather than data: a local, a branch, a
 /// loop, statements in sequence, a lambda, an object or computation
 /// expression, or a pipe or composition unless it starts from constants?
-/// A list holds what its items do.
-let rec private holdsCode (e: SynExpr) =
+/// A list holds what its items do. Among constants, in a list or in what one
+/// is piped from, a pipe may start from a single name or application too.
+let rec private holdsCodeAmong constants (e: SynExpr) =
     LargeStack.guard ()
     match e with
     | SynExpr.LetOrUse _
@@ -2081,11 +2083,15 @@ let rec private holdsCode (e: SynExpr) =
     | SynExpr.MatchLambda _
     | SynExpr.ObjExpr _
     | SynExpr.ComputationExpr _ -> true
-    | Infix (op, _, _) when pipes.Contains op && not (startsFromConstants e) -> true
+    | Infix (op, left, right) when pipes.Contains op ->
+        not (startsFromConstants e || constants && constant e) || holdsCodeAmong true left || holdsCodeAmong constants right
     | SynExpr.ArrayOrListComputed (expr = x) ->
         let items, lets = statements x
-        not lets.IsEmpty || items |> List.exists holdsCode
-    | _ -> children e |> List.exists holdsCode
+        not lets.IsEmpty || items |> List.exists (holdsCodeAmong true)
+    | SynExpr.ArrayOrList (exprs = items) -> items |> List.exists (holdsCodeAmong true)
+    | _ -> children e |> List.exists (holdsCodeAmong constants)
+
+let private holdsCode = holdsCodeAmong false
 
 /// Does a value make tests that aren't units: marked, or applying a form of
 /// the framework the file opens?
