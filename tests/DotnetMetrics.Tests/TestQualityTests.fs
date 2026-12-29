@@ -61,6 +61,39 @@ let tests =
             let fs = "module T\n[<Test>]\nlet m () =\n    Expect.equal 5 actual \"swapped\"\n    Expect.equal actual 5 \"fine\"\n    Assert.AreEqual(actual, 5)\n"
             Check.equal (flagged "assert-argument-order" "tests/T.fs" fs) [ 4, 5; 6, 5 ] "Expecto takes actual first"
         }
+        test "Expecto.Flip takes a message, expected, then actual" {
+            let body =
+                "[<Test>]\nlet m () =\n    actual |> Expect.equal \"right\" expected\n    actual |> Expect.equal \"right\" 5\n    5 |> Expect.equal \"swapped\" actual\n"
+                + "    Expect.notEqual \"swapped\" actual 5\n    actual |> Expect.isTrue \"fine\"\n    true |> Expect.isTrue \"constant\"\n    Expect.isFalse \"constant\" false\n"
+            let found opens rule = flagged rule "tests/T.fs" ("module T\n" + opens + "\n" + body)
+            for opens in [ "open Expecto; open Expecto.Flip"; "open Expecto; open Flip"; "open Expecto.Flip" ] do
+                Check.equal (found opens "assert-argument-order") [ 7, 5; 8, 5 ] opens
+                Check.equal (found opens "vacuous-assertion") [ 10, 5; 11, 5 ] opens
+            let opens = "open Expecto.Flip; open Expecto"
+            Check.equal (found opens "assert-argument-order") [ 5, 5; 7, 5; 8, 5 ] "the Expect opened last"
+            Check.isEmpty (found opens "vacuous-assertion") "the Expect opened last"
+        }
+        test "an open reaches only the calls after it in its module" {
+            let call name = $"    [<Test>]\n    let {name} () = Expect.equal actual expected \"plain\"\n"
+            let flipped name = $"    [<Test>]\n    let {name} () = Expect.equal \"flipped\" expected actual\n"
+            let flip, plain = "    open Expecto.Flip\n", "    open Expecto\n"
+            for source in
+                [ "module T\nmodule A =\n" + plain + call "a" + "module B =\n" + flip + flipped "b"
+                  "module T\nopen Expecto\nmodule B =\n" + flip + flipped "b" + "module C =\n" + call "c"
+                  "module T\nopen Expecto\nmodule B =\n" + flip + flipped "b" + "module C =\n" + flip + plain + call "c"
+                  "module T\nmodule A =\n" + plain + call "a" + flip + flipped "b"
+                  "namespace N\nmodule A =\n" + plain + call "a" + "namespace N.B\nopen Expecto.Flip\nmodule B =\n" + flipped "b" ] do
+                Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" source) source
+        }
+        test "a qualified Expect is Expecto's or Flip's whatever is opened" {
+            let source opens = $"module T\n{opens}\n[<Test>]\nlet m () =\n    actual |> Expecto.Flip.Expect.equal \"right\" expected\n    Expecto.Expect.equal 5 actual \"swapped\"\n    Expecto.Expect.equal actual 5 \"right\"\n"
+            for opens in [ "open Expecto"; "open Expecto.Flip"; "open global.Expecto.Flip" ] do
+                Check.equal (flagged "assert-argument-order" "tests/T.fs" (source opens)) [ 6, 5 ] opens
+            let rooted = "module T\nopen Expecto\n[<Test>]\nlet m () =\n    actual |> global.Expecto.Flip.Expect.equal \"right\" expected\n"
+            Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" rooted) "from the root"
+            let rooted = "module T\nopen global.Expecto.Flip\n[<Test>]\nlet m () =\n    actual |> Expect.equal \"right\" expected\n"
+            Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" rooted) "opened from the root"
+        }
         test "a vacuous assertion is flagged and doesn't count as one" {
             let cs = "class C { [Fact] void M() {\n Assert.True(true);\n Assert.False(false); }\n [Fact] void N() { Assert.True(ok); Assert.False(true); } }"
             let r = analyze [ "tests/T.cs", cs ]

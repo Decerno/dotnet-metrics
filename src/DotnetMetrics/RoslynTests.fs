@@ -58,6 +58,7 @@ let private invocations (r: Reader) (n: SyntaxNode) =
                   { Callee = collapse (invoked.ToString ())
                     Name = name
                     Arguments = r.Arguments node
+                    Flipped = false
                     Chain = collapse (top.ToString ())
                     Start = position span.StartLinePosition
                     End = position span.EndLinePosition } ]
