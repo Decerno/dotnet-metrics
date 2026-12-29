@@ -54,19 +54,26 @@ let private calls language (c: Invocation) (qualifiers: string list) (names: str
 
 /// Does a call assert a constant, as Assert.True(true) does?
 let vacuous language (c: Invocation) =
-    let first value = c.Arguments |> List.tryHead |> Option.exists (fun a -> a.Literal && Syntax.sameName language a.Text value)
-    first "true" && calls language c [ "Assert" ] [ "True"; "IsTrue" ] || first "true" && calls language c [ "Expect" ] [ "isTrue" ]
-    || first "false" && calls language c [ "Assert" ] [ "False"; "IsFalse" ] || first "false" && calls language c [ "Expect" ] [ "isFalse" ]
+    let holds value (a: Argument option) = a |> Option.exists (fun a -> a.Literal && Syntax.sameName language a.Text value)
+    let first = List.tryHead c.Arguments
+    let actual = if c.Flipped then List.tryItem 1 c.Arguments else first
+    holds "true" first && calls language c [ "Assert" ] [ "True"; "IsTrue" ] || holds "true" actual && calls language c [ "Expect" ] [ "isTrue" ]
+    || holds "false" first && calls language c [ "Assert" ] [ "False"; "IsFalse" ] || holds "false" actual && calls language c [ "Expect" ] [ "isFalse" ]
 
 /// Does an equality assertion hold a literal in its actual slot and something
 /// else in its expected one? xUnit, NUnit and MSTest take expected first,
-/// Expecto actual first.
+/// Expecto actual first, and Expecto.Flip a message, expected, then actual.
 let swapped language (c: Invocation) =
+    let expecto = calls language c [ "Expect" ] [ "equal"; "notEqual" ]
     match c.Arguments with
+    | _ :: rest when expecto && c.Flipped ->
+        match rest with
+        | [ expected; actual ] -> actual.Literal && not expected.Literal
+        | _ -> false
     | first :: second :: _ ->
         let expectedFirst = [ "Equal"; "NotEqual"; "Same"; "NotSame"; "StrictEqual"; "AreEqual"; "AreNotEqual"; "AreSame"; "AreNotSame" ]
         calls language c [ "Assert"; "ClassicAssert" ] expectedFirst && not first.Literal && second.Literal
-        || calls language c [ "Expect" ] [ "equal"; "notEqual" ] && first.Literal && not second.Literal
+        || expecto && first.Literal && not second.Literal
     | _ -> false
 
 let private blocked =

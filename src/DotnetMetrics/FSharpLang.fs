@@ -1073,6 +1073,35 @@ let private valueTestsIn (tree: ParsedInput) =
         |> Seq.tryPick (fun m -> [ expecto; fuchu ] |> List.tryFind (fun v -> v.Module = m))
     | ParsedInput.SigFile _ -> None
 
+/// Whether a call to callee, starting at a line and column, reaches
+/// Expecto.Flip's Expect: as qualified, or the one opened last where it stands.
+let private flippedIn (tree: ParsedInput) =
+    let isFlip name = name = "Expecto.Flip" || name = "Flip"
+    let rec opens (around: range) (ds: SynModuleDecl list) : (range * bool) seq =
+        seq {
+            LargeStack.guard ()
+            for d in ds do
+                match d with
+                | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), r) ->
+                    let name = ids |> List.map _.idText |> List.filter ((<>) "`global`") |> String.concat "."
+                    if name = "Expecto" || isFlip name then yield Range.mkRange r.FileName r.End around.End, isFlip name
+                | SynModuleDecl.NestedModule (decls = inner; range = r) -> yield! opens r inner
+                | _ -> ()
+        }
+    let opened =
+        match tree with
+        | ParsedInput.ImplFile file -> file.Contents |> List.collect (fun (SynModuleOrNamespace (decls = ds; range = r)) -> opens r ds |> List.ofSeq)
+        | ParsedInput.SigFile _ -> []
+    fun (callee: string) (line, column) ->
+        let callee = callee.Replace("`global`.", "").Replace ("global.", "")
+        match callee.LastIndexOf "Expect." with
+        | -1 -> false
+        | 0 ->
+            opened
+            |> List.tryFindBack (fun (r, _) -> (r.StartLine, r.StartColumn) <= (line, column) && (line, column) <= (r.EndLine, r.EndColumn + 1))
+            |> Option.exists snd
+        | at -> isFlip (callee.Substring (0, at - 1))
+
 /// The fields of a type, by how code reaches them.
 type private FieldScope =
     { /// Namespace, modules and type, with how many type parameters it takes.
@@ -1420,6 +1449,7 @@ let rec private invocations (text: range -> string) (e: SynExpr) : Invocation li
                           { Callee = c
                             Name = n
                             Arguments = arguments text args
+                            Flipped = false
                             Chain = collapse (text r)
                             Start = r.StartLine, r.StartColumn + 1
                             End = r.EndLine, r.EndColumn + 1 }
@@ -2726,7 +2756,10 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions code
       TopDecisions = collected.Top |> List.collect decisions
       TopFlow = collected.Top |> List.map (flowOf None) |> Cognitive.sequence
-      Units = collected.Units
+      Units =
+        let flipped = flippedIn tree
+        let read (c: Invocation) = { c with Flipped = flipped c.Callee c.Start }
+        collected.Units |> List.map (fun u -> { u with TestFacts = u.TestFacts |> Option.map (fun t -> { t with Invocations = t.Invocations |> List.map read }) })
       Values = collected.Values
       Tokens = normalize (boundNames tree) code
       Classes = classes

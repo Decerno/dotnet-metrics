@@ -63,12 +63,14 @@ type LintFinding =
 type Argument = { Text: string; Literal: bool }
 
 /// A call in a test as a language adapter reads it: the expression invoked,
-/// its last name, its arguments, and the whole call chain around it with that
-/// chain's span, (line, column) at each end.
+/// its last name, its arguments, whether it is an assertion of Expecto.Flip's,
+/// which take the message first and the actual value last, and the whole call
+/// chain around it with that chain's span, (line, column) at each end.
 type Invocation =
     { Callee: string
       Name: string
       Arguments: Argument list
+      Flipped: bool
       Chain: string
       Start: int * int
       End: int * int }
