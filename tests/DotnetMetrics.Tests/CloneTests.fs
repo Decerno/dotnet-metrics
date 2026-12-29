@@ -1095,13 +1095,51 @@ let wrapC (x: int) = ignore x
                 for path in [ "Core."; "FSharp.Core."; "Microsoft.FSharp.Core."; "global.Microsoft.FSharp.Core." ] do
                     Check.isEmpty (calls within $"{path}Operators.") path
             }
+            test "an F# nameof from the top is the operator only by FSharp.Core's whole path" {
+                let calls source receiver =
+                    let f name call = $"    let {name} (x: int) (y: int) =\n        let z = {receiver}{call} (x * y + 2)\n        let w = z * z + x - y\n        w * 3 + z - 1\n"
+                    (analyze [ "A.fs", source + "module Use =\n" + f "a" "nameof" + f "b" "load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                let called = [ [ [ "nameof" ]; [ "load" ] ] ]
+                for path in [ "Operators"; "Core.Operators" ] do
+                    Check.equal (calls "module M\n" $"global.{path}.") called path
+                    Check.equal (calls $"module M\nmodule O = global.{path}\n" "O.") called $"{path} by an abbreviation"
+                for path in [ "Operators"; "Core.Operators"; "FSharp.Core.Operators"; "global.FSharp.Core.Operators"; "global.Microsoft.FSharp.Core.Operators" ] do
+                    Check.isEmpty (calls $"module M\nmodule O = {path}\n" "O.") $"{path} by an abbreviation"
+            }
+            test "an F# nameof of the nearest abbreviation or module in scope is called" {
+                let calls source receiver =
+                    let f name call = $"    let {name} (x: int) (y: int) =\n        let z = {receiver}{call} (x * y + 2)\n        let w = z * z + x - y\n        w * 3 + z - 1\n"
+                    (analyze [ "A.fs", source + f "a" "nameof" + f "b" "load" ]).ParameterizedBodies
+                    |> List.map (fun g -> g.Instances |> List.map _.Calls)
+                let called = [ [ [ "nameof" ]; [ "load" ] ] ]
+                let core, shop = "module O = Microsoft.FSharp.Core.Operators\n", "module O = Shop.Operators\n"
+                Check.equal (calls $"module M\n{core}module Use =\n    {shop}" "O.") called "another file's inside FSharp.Core's"
+                Check.isEmpty (calls $"module M\n{shop}module Use =\n    {core}" "O.") "FSharp.Core's inside another file's"
+                Check.isEmpty (calls "module M\nmodule O =\n    let other = 1\nmodule Use =\n    module O = Operators\n" "O.") "past a module without it"
+                Check.isEmpty (calls $"module M\nmodule X =\n    let other = 1\n{core}module Use =\n    module O = X\n" "O.") "past an abbreviation of a module without it"
+                let declaring name = $"module {name} =\n    let nameof (x: int) = x\n"
+                let o, operators, x = declaring "O", declaring "Operators", declaring "X"
+                Check.isEmpty (calls $"module M\n{o}module Use =\n    {core}" "O.") "FSharp.Core's inside a module of this file"
+                Check.isEmpty (calls $"module M\n{operators}module Use =\n    module Operators = Microsoft.FSharp.Core.Operators\n" "Operators.") "the same, named like FSharp.Core's"
+                Check.equal (calls $"module M\n{x}{core}module Use =\n    module O = X\n" "O.") called "a module of this file inside FSharp.Core's"
+                let own = "module Operators =\n    let nameof (x: int) = x\nmodule Use =\n"
+                Check.equal (calls ("namespace global\n" + own) "Operators.") called "a module at the top"
+                Check.equal (calls ("namespace Core\n" + own) "Operators.") called "a module of a namespace Core"
+                Check.isEmpty (calls ("namespace Core\n" + own) "Core.Operators.") "FSharp.Core's by a path that starts at Core"
+                Check.isEmpty (calls "namespace global\nmodule Use =\n" "Operators.") "one not declared"
+            }
             test "an F# function whose name starts like an operator's is called" {
                 let calls first second =
                     let f name call = $"let {name} (x: int) (y: int) =\n    let z = {call} (x * y + 2)\n    let w = z * z + x - y\n    w * 3 + z - 1\n"
                     (analyze [ "A.fs", "module M\n" + f "a" first + f "b" second ]).ParameterizedBodies
                     |> List.map (fun g -> g.Instances |> List.map _.Calls)
                 Check.equal (calls "op_save" "op_load") [ [ [ "op_save" ]; [ "op_load" ] ] ] "functions"
+                Check.equal (calls "op_Save" "op_Load") [ [ [ "op_Save" ]; [ "op_Load" ] ] ] "capitalized"
                 Check.isEmpty (calls "(~-)" "(~~~)") "operators"
+                Check.isEmpty (calls "Money.op_AdditionAssignment" "Money.op_CheckedSubtractionAssignment") "operators that assign"
+                Check.isEmpty (calls "Money.op_MultiplicationAssignment" "Money.op_CheckedMultiplicationAssignment") "C#'s *="
+                Check.isEmpty (calls "Money.op_Increment" "Money.op_UnsignedRightShift") "operators F# has no symbol for"
                 Check.isEmpty (calls "System.Decimal.op_Explicit" "System.Decimal.op_Implicit") "conversions"
                 Check.isEmpty (calls "System.Int128.op_CheckedAddition" "System.Int128.op_CheckedSubtraction") "checked operators"
                 Check.isEmpty (calls "Money.op_Exponent" "Money.op_Like") "VB's operators"
