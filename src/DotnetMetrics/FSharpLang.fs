@@ -566,10 +566,19 @@ let private moduleNames (tree: ParsedInput) =
         |> readOnlyDict
     | ParsedInput.SigFile _ -> readOnlyDict []
 
+/// Where a path that a name may stand for leads.
+type private Leads =
+    /// Into a module of this file in scope.
+    | Here
+    /// Past this file's modules of that name, if they lack what it names.
+    | Past
+    /// Out of this file's modules.
+    | Elsewhere
+
 /// What a path used at a position may stand for: F# tries each module of its
 /// first name in scope, the nearest first, then those opened, which only an
 /// abbreviation hides. Take a few only, as names abbreviated anew double them.
-let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<string, ModuleName list>) (at: pos) (path: string list) : string list seq =
+let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<string, ModuleName list>) (at: pos) (path: string list) : struct (string list * Leads) seq =
     seq {
         LargeStack.guard ()
         let inScope =
@@ -578,8 +587,8 @@ let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<strin
             | _ -> []
         for m in inScope do
             let full = m.Path @ List.tail path
-            if m.Abbreviates then yield! writtenOut known m.Range.Start full else full
-        if not (inScope |> List.exists _.Abbreviates) then path
+            if m.Abbreviates then yield! writtenOut known m.Range.Start full else struct (full, Here)
+        if not (inScope |> List.exists _.Abbreviates) then struct (path, (if inScope.IsEmpty then Elsewhere else Past))
     }
 
 let private byName (declarations: (string list * Declaration) list) = declarations |> List.groupBy (fst >> List.head) |> readOnlyDict
@@ -740,15 +749,37 @@ let private compileTime = set [ "nameof"; "typeof"; "typedefof"; "sizeof"; "defa
 /// The FSharp.Core modules that hold them.
 let private compileTimeModules = set [ "Operators"; "Unchecked" ]
 
-/// Is it a path to a name in one of them, however much of it is left out?
+/// What a path from the top starts with: the keyword, as the parser gives it.
+let private isGlobal name = name = "global" || name = "`global`"
+
+let private withoutGlobal (path: string list) = if isGlobal (List.head path) then List.tail path else path
+
+/// Is it a path to a name in one of them, however much of it is left out? A
+/// path from the top leaves out Microsoft at most.
 let private isInFSharpCore (path: string list) =
-    match List.rev path with
+    let whole = [ [ "Core"; "FSharp" ]; [ "Core"; "FSharp"; "Microsoft" ] ]
+    let fromTop = isGlobal (List.head path)
+    match List.rev (withoutGlobal path) with
     | _ :: holder :: around ->
-        compileTimeModules.Contains holder && List.contains around [ []; [ "Core" ]; [ "Core"; "FSharp" ]; [ "Core"; "FSharp"; "Microsoft" ] ]
+        compileTimeModules.Contains holder && List.contains around (if fromTop then whole else [] :: [ "Core" ] :: whole)
     | _ -> false
 
-/// Is it an operator's compiled name, as op_Addition or op_CheckedExplicit?
-let private isOperator (name: string) = name.StartsWith "op_" && name.Length > 3 && Char.IsUpper name[3]
+/// The operators of .NET, by what follows op_ in their names, that F# has no symbol for.
+let private otherOperators =
+    set [ "Explicit"; "Implicit"; "True"; "False"; "Increment"; "Decrement"; "OnesComplement"; "SignedRightShift"; "UnsignedRightShift"
+          "UnsignedLeftShift"; "Multiplication"; "LogicalAnd"; "LogicalOr"; "Assign"; "Comma"; "AddressOf"; "PointerDereference"; "MemberSelection"
+          "PointerToMemberSelection"; "Exponent"; "Like"; "IntegerDivision"; "Concatenate"; "Nil"; "Range"; "RangeStep" ]
+
+/// Is it an operator's compiled name, as op_Addition, op_CheckedExplicit or op_AdditionAssignment?
+let private isOperator (name: string) =
+    let without (affix: string) (rest: string) =
+        if affix = "Checked" && rest.StartsWith affix then rest.Substring affix.Length
+        elif affix = "Assignment" && rest.EndsWith affix then rest.Substring (0, rest.Length - affix.Length)
+        else rest
+    name.StartsWith "op_"
+    && (PrettyNaming.IsLogicalOpName name
+        || (let plain = name.Substring 3 |> without "Checked" |> without "Assignment"
+            otherOperators.Contains plain || PrettyNaming.IsLogicalOpName ("op_" + plain)))
 
 /// The types C# and VB name by keyword, which stay as written there.
 let private primitiveTypes =
@@ -803,13 +834,16 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
     let qualified = lazy (byName (qualifiedDeclarations tree))
     let modules = lazy (moduleNames tree)
     let declaredUnder path = declaredUnder qualified.Value (List.rev path)
-    let fullPath (path: Ident list) =
+    // what a path stands for, and where that leads: the nearest candidate that
+    // this file declares or, as it may be declared there, that leads out of it
+    let resolve (path: Ident list) =
         let candidates =
             writtenOut modules.Value path.Head.idRange.Start (path |> List.map _.idText)
             |> Seq.truncate 8
-            |> Seq.map (function ("global" | "`global`") :: rest -> rest | names -> names)
             |> Seq.cache
-        candidates |> Seq.tryFind (declaredUnder >> List.isEmpty >> not) |> Option.defaultWith (fun () -> Seq.last candidates)
+        candidates
+        |> Seq.tryFind (fun struct (names, leads) -> leads = Elsewhere || not (List.isEmpty (declaredUnder (withoutGlobal names))))
+        |> Option.defaultWith (fun () -> Seq.last candidates)
     // a function hides a type of its whole path, but only from a qualified name:
     // which one a bare name reaches depends on their order, and is taken for the type
     let namesType path =
@@ -822,7 +856,7 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
            | [] -> false
            | first :: _ when isValue first -> false
            | [ _ ] -> true
-           | _ -> namesType (fullPath path)
+           | _ -> (let struct (names, _) = resolve path in namesType (withoutGlobal names))
     // s.nameof x calls a member, though nameof x and Operators.nameof x don't
     let isCompileTime (i: Ident) (path: Ident list) =
         compileTime.Contains i.idText
@@ -830,7 +864,7 @@ let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: 
            | [] -> false
            | first :: _ when isValue first -> false
            | [ _ ] -> true
-           | _ -> isInFSharpCore (fullPath path)
+           | _ -> (let struct (names, leads) = resolve path in leads <> Here && isInFSharpCore names)
     let rec call f =
         match f with
         | SynExpr.Ident i -> applied.Add (struct (i, [ i ]))
