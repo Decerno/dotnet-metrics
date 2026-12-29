@@ -155,7 +155,7 @@ type Exits =
     | Leaves = 1uy
     /// By throw, or VB's Stop or End.
     | Throws = 2uy
-    /// By a bare throw outside the catch it rethrows from.
+    /// By a bare throw outside the catch it rethrows from. It Throws too, out of that catch as well.
     | Rethrows = 4uy
     /// By an exception, from code the tool can't see or a check of the language's.
     | MayThrow = 8uy

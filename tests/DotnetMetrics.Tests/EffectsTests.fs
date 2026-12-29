@@ -191,6 +191,7 @@ let private csApart =
       pair "a delegate's DynamicInvoke may change this" [ "Changed.DynamicInvoke(1);"; "var n = Total;" ]
       pair "a delegate's Invoke may change this" [ "Changed.Invoke(1);"; "var n = Total;" ]
       pair "an event's Invoke may change this" [ "Changed?.Invoke(1);"; "var n = Total;" ]
+      pair "a catch that rethrows may exit" [ "try { var z = o.Total; } catch { throw; }"; "seed = 1;" ]
       // names
       pair "a local declared with an @ is read" [ "var @event = o;"; "var n = @event.X;" ]
       pair "an out variable declared with an @ is read" [ "o.Get(out var @params);"; "var n = @params.X;" ]
@@ -404,7 +405,7 @@ let tests =
                   "Log.Write(o.Lines, seed + 1);", "reads Log o seed; mutates Log o seed; exits MayThrow"
                   "Use(nameof(items));", "reads Use items; mutates Use this; exits MayThrow"
                   "Run(x => { x.Save(); return; });", "reads Run x#1; declares x#1; mutates Run this x#1; exits MayThrow"
-                  "try { Work(); } catch { Log.Write(o); throw; }", "reads Log Work o; mutates Log Work o this; exits MayThrow"
+                  "try { Work(); } catch { Log.Write(o); throw; }", "reads Log Work o; mutates Log Work o this; exits Throws, MayThrow"
                   "if (seed > 0) return;", "reads seed; exits Leaves"
                   "throw new Failure(o);", "reads o; mutates o; exits Throws, MayThrow" ]
                 (csStatements "Order o, List<int> items, int seed, Log log")
@@ -429,6 +430,34 @@ let tests =
             // a field the file declares is no method, whatever takes it
             let ahead, behind = commuteIn (source "items.Remove(Named);var n = Total;") "M" 0 1
             Check.isTrue (ahead && behind) "an inherited field handed on"
+        }
+        test "C#: a nested or generic type's member is one place however the type is reached" {
+            let source usings statements = "A.cs", usings + " namespace Ns { class Cfg { public class Inner { public static int Count; public class Deep { public static int Size; } } } class Sub : Cfg { } class Order { public int Count; } class Mid : Cfg { static Order Inner; } class Private : Mid { } class Hiding : Cfg { public new static Order Inner; } interface I0 { public class Inner { public static int Count; } } interface J : I0 { } class Cache<T> { public static int Hits; public class Slot { public static int Uses; } } class A { public class Own { public static int Q; } class Hidden { public static int R; } class Within : A { } int f; void M() { " + statements + " } } }"
+            for usings, a, b in
+                [ "using I = Ns.Cfg.Inner;", "Cfg.Inner.Count = 1;", "var n = I.Count;"
+                  "using I = Ns.Cfg.Inner;", "Ns.Cfg.Inner.Count = 1;", "var n = I.Count;"
+                  "using I = Ns.Cfg.Inner;", "global::Ns.Cfg.Inner.Count = 1;", "var n = I.Count;"
+                  "using I = Ns.Cfg.Inner; using N = Ns;", "N::Cfg.Inner.Count = 1;", "var n = I.Count;"
+                  "using N = Ns;", "Cfg.Inner.Count = 1;", "var n = N::Cfg.Inner.Count;"
+                  "using N = Ns;", "N::Cfg.Inner.Count = 1;", "var n = N.Cfg.Inner.Count;"
+                  "using N = Ns;", "N::Cfg.Inner.Count = 1;", "var n = global::Ns.Cfg.Inner.Count;"
+                  "using I = Ns.I0.Inner;", "J.Inner.Count = 1;", "var n = I.Count;"
+                  "using I = Ns.Cfg.Inner;", "Private.Inner.Count = 1;", "var n = I.Count;"
+                  "using static Ns.Hiding;", "Hiding.Inner.Count = 1;", "var n = Inner.Count;"
+                  "using I = Ns.Cfg.Inner;", "I.Deep.Size = 1;", "var n = Cfg.Inner.Deep.Size;"
+                  "using I = Ns.Cfg.Inner;", "Sub.Inner.Count = 1;", "var n = I.Count;"
+                  "using static Ns.Cfg;", "Cfg.Inner.Count = 1;", "var n = Inner.Count;"
+                  "using static Ns.Cfg.Inner;", "Ns.Cfg.Inner.Count = 1;", "var n = Count;"
+                  "using O = Ns.A.Own;", "A.Own.Q = 1;", "var n = O.Q;"
+                  "", "Within.Hidden.R = 1;", "var n = Hidden.R;"
+                  "", "Ns.A.Within.Hidden.R = 1;", "var n = Hidden.R;"
+                  "", "A.Own.Q = 1;", "var n = Own.Q;"
+                  "using C = Ns.Cache<int>;", "C.Hits = 1;", "var n = Cache<int>.Hits;"
+                  "using static Ns.Cache<int>;", "Cache<int>.Hits = 1;", "var n = Hits;"
+                  "using S = Ns.Cache<int>.Slot;", "Cache<int>.Slot.Uses = 1;", "var n = S.Uses;" ] do
+                Check.equal (commuteIn (source usings (a + b)) "M" 0 1) (false, false) $"{usings} {a} {b}"
+            Check.equal (commuteIn (source "" "Cfg.Inner.Count = 1; var n = Cfg.Inner.Deep.Size;") "M" 0 1) (true, true) "two types"
+            Check.equal (commuteIn (source "" "global::Ns.Cfg.Inner.Count = 1; var n = f;") "M" 0 1) (true, true) "global names no member of this"
         }
         test "C#: a type's member is one place, though a local elsewhere has a name in its path" {
             let source statements = "A.cs", "using static Ns.Cfg; namespace Ns { class Cfg { public static int Count; } class A { static int Total; void M() { { int Count = 0, Cfg = 0, A = 0, Ns = 0; } " + statements + " } } }"
@@ -471,6 +500,13 @@ let tests =
                 for call in [ "G();"; "items.ForEach(G);" ] do
                     Check.equal (commuteIn (source "void G() { k++; }" $"{first} {call} var n = k;") "F" 1 2) (false, false) $"{first} {call}"
             Check.equal (commuteIn ("A.cs", "class A { int t; void M() { void F(int k) { G(); var n = k; } void G() { t++; } } }") "F" 0 1) (true, true) "its own parameter"
+        }
+        test "C#: a static method handed on through its type's name changes the type" {
+            let source statements = "A.cs", "using N = Ns; using X = Ns.A; namespace Ns { class A { static int S; static Order Last; static void Go() { S++; } void M(Runner runner, Order o) { " + statements + " } } }"
+            for handed in [ "A.Go"; "Ns.A.Go"; "N.A.Go"; "N::A.Go"; "global::Ns.A.Go"; "X.Go" ] do
+                Check.equal (commuteIn (source ("runner.Done += " + handed + "; runner.Run(); var n = S;")) "M" 1 2) (false, false) handed
+            for data in [ "A.S"; "Ns.A.S"; "A.Last.Total" ] do
+                Check.equal (commuteIn (source ("var z = " + data + "; var n = S;")) "M" 0 1) (true, true) data
         }
         test "C#: a base's or an interface's method handed on changes this, though a field has its name" {
             for handed in [ "base.Go"; "((IRunner)this).Go"; "this!.Go"; "(this!).Run<int>"; "(p ?? this).Run"; "(flag ? this : p).Run"; "(true switch { _ => this }).Run" ] do
