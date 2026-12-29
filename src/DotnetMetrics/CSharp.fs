@@ -191,13 +191,16 @@ let private localsOf: Locals =
       DeclaresMore = fun _ -> false
       LineStart = fun n -> if n :? StatementSyntax || n :? ArrowExpressionClauseSyntax then Some n.SpanStart else None }
 
-/// Where n names fields of the type around it, and where a name is no local
-/// though n declares one of that name. A setter's value and an extension
-/// block's receiver are declared out of the member's sight.
-let private fieldRolesOf (model: Lazy<SemanticModel>) fields (n: SyntaxNode) =
+/// Whether a name under n is a local where it stands. A setter's value and an
+/// extension block's receiver are declared out of the member's sight.
+let private isLocalAt (model: Lazy<SemanticModel>) (n: SyntaxNode) =
     let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
     let maybeLocal name _ = name = "value" || around.Parent :? ExtensionDeclarationSyntax
-    let isHidden = isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
+    isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
+
+/// Where n names fields of the type around it, and where a name is no local
+/// though n declares one of that name.
+let private fieldRolesOf isHidden fields (n: SyntaxNode) =
     let own = locals n |> Set.map _.TrimStart('@')
     n.DescendantNodes ()
     |> Seq.choose (function
@@ -709,6 +712,259 @@ let private valuePosition (e: SyntaxNode) =
         | p -> not (isIncrement p)
     | _ -> false
 
+/// Kinds whose own code runs nothing, or what Assumption says.
+let private conducts =
+    let plain =
+        [ // statements and their parts, which only order the code in them
+          SyntaxKind.Block; SyntaxKind.ExpressionStatement; SyntaxKind.LocalDeclarationStatement; SyntaxKind.EmptyStatement
+          SyntaxKind.IfStatement; SyntaxKind.ElseClause; SyntaxKind.WhileStatement; SyntaxKind.DoStatement; SyntaxKind.ForStatement
+          SyntaxKind.ReturnStatement; SyntaxKind.BreakStatement; SyntaxKind.ContinueStatement; SyntaxKind.GotoStatement
+          SyntaxKind.GotoCaseStatement; SyntaxKind.GotoDefaultStatement; SyntaxKind.LabeledStatement
+          SyntaxKind.YieldBreakStatement; SyntaxKind.ThrowStatement; SyntaxKind.ThrowExpression
+          SyntaxKind.TryStatement; SyntaxKind.CatchClause; SyntaxKind.CatchDeclaration; SyntaxKind.CatchFilterClause; SyntaxKind.FinallyClause
+          SyntaxKind.CheckedStatement; SyntaxKind.UncheckedStatement; SyntaxKind.UnsafeStatement
+          SyntaxKind.SwitchStatement; SyntaxKind.SwitchSection; SyntaxKind.CaseSwitchLabel; SyntaxKind.DefaultSwitchLabel
+          SyntaxKind.CasePatternSwitchLabel; SyntaxKind.WhenClause; SyntaxKind.SwitchExpression; SyntaxKind.SwitchExpressionArm
+          SyntaxKind.LocalFunctionStatement
+          // declarations and arguments, which only name or pass values
+          SyntaxKind.VariableDeclaration; SyntaxKind.VariableDeclarator; SyntaxKind.EqualsValueClause; SyntaxKind.ArrowExpressionClause
+          SyntaxKind.ArgumentList; SyntaxKind.BracketedArgumentList; SyntaxKind.Argument; SyntaxKind.NameColon; SyntaxKind.NameEquals
+          SyntaxKind.ExpressionColon; SyntaxKind.SingleVariableDesignation; SyntaxKind.DiscardDesignation
+          SyntaxKind.ParenthesizedVariableDesignation; SyntaxKind.DeclarationExpression; SyntaxKind.ParameterList; SyntaxKind.Parameter
+          SyntaxKind.TypeArgumentList; SyntaxKind.ArrayRankSpecifier; SyntaxKind.OmittedArraySizeExpression; SyntaxKind.OmittedTypeArgument
+          // values the language makes without calling user code
+          SyntaxKind.ParenthesizedExpression; SyntaxKind.TupleExpression; SyntaxKind.NumericLiteralExpression
+          SyntaxKind.StringLiteralExpression; SyntaxKind.Utf8StringLiteralExpression; SyntaxKind.CharacterLiteralExpression
+          SyntaxKind.TrueLiteralExpression; SyntaxKind.FalseLiteralExpression; SyntaxKind.NullLiteralExpression
+          SyntaxKind.DefaultLiteralExpression; SyntaxKind.DefaultExpression; SyntaxKind.TypeOfExpression; SyntaxKind.SizeOfExpression
+          SyntaxKind.ThisExpression; SyntaxKind.BaseExpression; SyntaxKind.AnonymousMethodExpression
+          SyntaxKind.SimpleLambdaExpression; SyntaxKind.ParenthesizedLambdaExpression
+          SyntaxKind.AnonymousObjectCreationExpression; SyntaxKind.AnonymousObjectMemberDeclarator
+          SyntaxKind.ArrayCreationExpression; SyntaxKind.ImplicitArrayCreationExpression; SyntaxKind.StackAllocArrayCreationExpression
+          SyntaxKind.ImplicitStackAllocArrayCreationExpression; SyntaxKind.ArrayInitializerExpression; SyntaxKind.ObjectInitializerExpression
+          SyntaxKind.ConditionalExpression; SyntaxKind.CoalesceExpression; SyntaxKind.IsExpression; SyntaxKind.AsExpression
+          SyntaxKind.IsPatternExpression; SyntaxKind.CheckedExpression; SyntaxKind.UncheckedExpression; SyntaxKind.IndexExpression
+          SyntaxKind.RangeExpression; SyntaxKind.RefExpression
+          // patterns that test a type or compare with a constant
+          SyntaxKind.DeclarationPattern; SyntaxKind.ConstantPattern; SyntaxKind.DiscardPattern; SyntaxKind.VarPattern; SyntaxKind.TypePattern
+          SyntaxKind.NotPattern; SyntaxKind.AndPattern; SyntaxKind.OrPattern; SyntaxKind.ParenthesizedPattern; SyntaxKind.RelationalPattern ]
+    let assumed =
+        [ Assumption.Getter,
+          [ SyntaxKind.IdentifierName; SyntaxKind.GenericName; SyntaxKind.QualifiedName; SyntaxKind.AliasQualifiedName
+            SyntaxKind.SimpleMemberAccessExpression; SyntaxKind.PointerMemberAccessExpression; SyntaxKind.ElementAccessExpression
+            SyntaxKind.ConditionalAccessExpression; SyntaxKind.MemberBindingExpression; SyntaxKind.ElementBindingExpression
+            SyntaxKind.RecursivePattern; SyntaxKind.PropertyPatternClause; SyntaxKind.Subpattern; SyntaxKind.ListPattern; SyntaxKind.SlicePattern ]
+          Assumption.Setter, [ SyntaxKind.SimpleAssignmentExpression; SyntaxKind.ImplicitElementAccess ]
+          Assumption.Operator,
+          [ SyntaxKind.AddAssignmentExpression; SyntaxKind.SubtractAssignmentExpression; SyntaxKind.MultiplyAssignmentExpression
+            SyntaxKind.DivideAssignmentExpression; SyntaxKind.ModuloAssignmentExpression; SyntaxKind.AndAssignmentExpression
+            SyntaxKind.OrAssignmentExpression; SyntaxKind.ExclusiveOrAssignmentExpression; SyntaxKind.LeftShiftAssignmentExpression
+            SyntaxKind.RightShiftAssignmentExpression; SyntaxKind.UnsignedRightShiftAssignmentExpression; SyntaxKind.CoalesceAssignmentExpression
+            SyntaxKind.PreIncrementExpression; SyntaxKind.PreDecrementExpression; SyntaxKind.PostIncrementExpression; SyntaxKind.PostDecrementExpression
+            SyntaxKind.AddExpression; SyntaxKind.SubtractExpression; SyntaxKind.MultiplyExpression; SyntaxKind.DivideExpression
+            SyntaxKind.ModuloExpression; SyntaxKind.LeftShiftExpression; SyntaxKind.RightShiftExpression; SyntaxKind.UnsignedRightShiftExpression
+            SyntaxKind.LogicalOrExpression; SyntaxKind.LogicalAndExpression; SyntaxKind.BitwiseOrExpression; SyntaxKind.BitwiseAndExpression
+            SyntaxKind.ExclusiveOrExpression; SyntaxKind.EqualsExpression; SyntaxKind.NotEqualsExpression; SyntaxKind.LessThanExpression
+            SyntaxKind.LessThanOrEqualExpression; SyntaxKind.GreaterThanExpression; SyntaxKind.GreaterThanOrEqualExpression
+            SyntaxKind.UnaryPlusExpression; SyntaxKind.UnaryMinusExpression; SyntaxKind.BitwiseNotExpression; SyntaxKind.LogicalNotExpression
+            SyntaxKind.AddressOfExpression; SyntaxKind.PointerIndirectionExpression ]
+          Assumption.Conversion,
+          [ SyntaxKind.CastExpression; SyntaxKind.InterpolatedStringExpression; SyntaxKind.Interpolation; SyntaxKind.InterpolatedStringText
+            SyntaxKind.InterpolationAlignmentClause; SyntaxKind.InterpolationFormatClause ] ]
+    dict
+        [ for k in plain -> k, Plain
+          for a, kinds in assumed do
+              for k in kinds -> k, Assumed a ]
+
+/// Is n a call of nameof, which only names what it is handed?
+let private isNameofCall (n: SyntaxNode) =
+    match n with
+    | :? InvocationExpressionSyntax as call -> callsNameof call
+    | _ -> false
+
+/// Does assigning value to target call a Deconstruct? Not where a tuple
+/// written out meets targets one by one.
+let rec private takesApart (target: SyntaxNode) (value: SyntaxNode) =
+    let parts: SyntaxNode list voption =
+        match target with
+        | :? TupleExpressionSyntax as t -> ValueSome [ for a in t.Arguments -> a.Expression ]
+        | :? DeclarationExpressionSyntax as d when (d.Designation :? ParenthesizedVariableDesignationSyntax) -> ValueSome [ for v in (d.Designation :?> ParenthesizedVariableDesignationSyntax).Variables -> v ]
+        | :? ParenthesizedVariableDesignationSyntax as p -> ValueSome [ for v in p.Variables -> v ]
+        | _ -> ValueNone
+    match parts, value with
+    | ValueNone, _ -> false
+    | _, (:? ParenthesizedExpressionSyntax as p) -> takesApart target p.Expression
+    | ValueSome ps, (:? TupleExpressionSyntax as t) when t.Arguments.Count = ps.Length -> Seq.exists2 (fun p (a: ArgumentSyntax) -> takesApart p a.Expression) ps t.Arguments
+    | _ -> true
+
+/// What a node's own code does. Calls, creations, awaits, yields, enumerations,
+/// disposals, locks, queries, collection expressions, deconstructions and any
+/// kind not listed run code the tool can't see.
+let private conductOf (n: SyntaxNode) =
+    match n with
+    | _ when isNameofCall n -> Naming
+    | :? LocalDeclarationStatementSyntax as d when not (d.UsingKeyword.IsKind SyntaxKind.None) -> Unseen
+    | :? AssignmentExpressionSyntax as a when takesApart a.Left a.Right -> Unseen
+    | :? IsPatternExpressionSyntax
+    | :? SwitchExpressionSyntax
+    | :? SwitchStatementSyntax when n.DescendantNodes (fun d -> not (d :? StatementSyntax && not (obj.ReferenceEquals (d, n)))) |> Seq.exists (fun d -> d :? PositionalPatternClauseSyntax) -> Unseen
+    | :? TypeSyntax when not (n :? NameSyntax) -> Plain
+    | _ ->
+        match conducts.TryGetValue (n.Kind ()) with
+        | true, c -> c
+        | _ -> Unseen
+
+/// May the language itself throw where n stands: at a value no arm of a
+/// switch takes, at an overflow or at an array's size?
+let private checks (n: SyntaxNode) =
+    match n with
+    | :? SwitchExpressionSyntax as s -> not (s.Arms |> Seq.exists (fun a -> isNull a.WhenClause && a.Pattern :? DiscardPatternSyntax))
+    | _ ->
+        n.IsKind SyntaxKind.CheckedExpression || n.IsKind SyntaxKind.CheckedStatement
+        || n.IsKind SyntaxKind.ArrayCreationExpression || n.IsKind SyntaxKind.StackAllocArrayCreationExpression
+
+/// How code uses the place an expression starts from.
+type private Use =
+    | Read
+    | Rebind
+    | Mutate
+
+let private isStep (n: SyntaxNode) = isIncrement n && not (n.IsKind SyntaxKind.AddressOfExpression)
+
+/// Does code after a ?. write through what it reaches, as .b.Run() does in
+/// a?.b.Run()? The ?.'s target is no operand of that code, which can't reach it.
+let private changesThrough (e: ExpressionSyntax) =
+    e.DescendantNodesAndSelf () |> Seq.exists (fun d -> conductOf d = Unseen || d :? AssignmentExpressionSyntax || isStep d)
+
+let private delegateCalls = set [ "Invoke"; "DynamicInvoke"; "BeginInvoke" ]
+
+/// Does a call invoke a method of a receiver, rather than one of this or a delegate?
+let private onReceiver (call: InvocationExpressionSyntax) =
+    match call.Expression with
+    | :? MemberAccessExpressionSyntax as m -> not (m.Expression :? ThisExpressionSyntax) && not (delegateCalls.Contains m.Name.Identifier.ValueText)
+    | :? MemberBindingExpressionSyntax as m -> not (delegateCalls.Contains m.Name.Identifier.ValueText)
+    | _ -> false
+
+/// How the code around e uses the place e starts, through members and
+/// elements of it, and through any expression that may hand on what e holds:
+/// o.Total = 0 mutates o, x = 0 rebinds x, and (a ?? b).Total = 0 mutates a
+/// and b. What unseen code is handed, it may mutate: conductOf says which code
+/// that is.
+let rec private useOf (e: SyntaxNode) (through: bool) =
+    let is (x: SyntaxNode) = obj.ReferenceEquals (x, e)
+    let changed = if through then Mutate else Rebind
+    match e.Parent with
+    | :? ParenthesizedExpressionSyntax as p -> useOf p through
+    | :? MemberAccessExpressionSyntax as m when is m.Expression -> useOf m true
+    | :? ElementAccessExpressionSyntax as a when is a.Expression -> useOf a true
+    | :? ConditionalAccessExpressionSyntax as c when is c.Expression -> if changesThrough c.WhenNotNull then Mutate else useOf c true
+    | :? AssignmentExpressionSyntax as a when is a.Left -> changed
+    | p when isStep p -> changed
+    | :? ArgumentSyntax as a when a.RefKindKeyword.IsKind SyntaxKind.RefKeyword || a.RefKindKeyword.IsKind SyntaxKind.OutKeyword || deconstructed a -> changed
+    | :? ArgumentSyntax as a when (a.Parent :? TupleExpressionSyntax) -> useOf a.Parent through
+    | :? SwitchExpressionArmSyntax as a when is a.Expression -> useOf a.Parent through
+    | :? AnonymousObjectMemberDeclaratorSyntax as a -> useOf a.Parent through
+    // these make values of their own
+    | :? AnonymousFunctionExpressionSyntax -> Read
+    | :? ConditionalExpressionSyntax as c when is c.Condition -> Read
+    | :? SwitchExpressionSyntax as s when is s.GoverningExpression -> Read
+    | :? BinaryExpressionSyntax as b when not (b.IsKind SyntaxKind.AsExpression || b.IsKind SyntaxKind.CoalesceExpression) -> Read
+    | :? PrefixUnaryExpressionSyntax as p when not (p.IsKind SyntaxKind.AddressOfExpression || p.IsKind SyntaxKind.PointerIndirectionExpression) -> Read
+    | :? PrefixUnaryExpressionSyntax as p -> useOf p true
+    | :? ExpressionSyntax as p -> useOf p through
+    | _ -> Read
+
+/// What a name that is no local stands for, as far as its file tells.
+type private Named =
+    /// A field, property, event or primary constructor's parameter of the type
+    /// around the name.
+    | Data
+    /// The type around the name, one around that, or one either derives from.
+    | OwnType
+    /// Another type, or a member of one that a using static brings in.
+    | OtherType of fullName: string
+    | Namespace of INamespaceSymbol
+    /// A method, or a name the file may not tell the meaning of, which may be one.
+    | MaybeMethod
+
+let private derivesFrom (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
+    around
+    |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
+    |> Seq.exists (fun b -> SymbolEqualityComparer.Default.Equals (b.OriginalDefinition, t.OriginalDefinition))
+
+let rec private isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
+    not (isNull around) && (derivesFrom t around || isOwn t around.ContainingType)
+
+/// The type a path from a namespace leads to, as Ns.Cfg.Count's Ns does to Ns.Cfg.
+let rec private typeUnder (space: INamespaceSymbol) (n: SyntaxNode) =
+    match n.Parent with
+    | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, n) ->
+        space.GetMembers m.Name.Identifier.ValueText
+        |> Seq.tryPick (function
+            | :? INamespaceSymbol as inner -> typeUnder inner m
+            | :? INamedTypeSymbol as t when t.Arity = m.Name.Arity -> Some t
+            | _ -> None)
+    | _ -> None
+
+/// What names stand for in a file, by the type around them, each asked of the model once.
+let private namedIn (model: Lazy<SemanticModel>) =
+    let answers = System.Collections.Generic.Dictionary<struct (int * string * int), Named> ()
+    let symbolOf (around: TypeDeclarationSyntax) = if isNull around then null else model.Value.GetDeclaredSymbol around
+    let typed around (t: INamedTypeSymbol) = if isOwn t (symbolOf around) then OwnType else OtherType (t.ToDisplayString ())
+    let ask (around: TypeDeclarationSyntax) position name arity =
+        let found = model.Value.LookupSymbols (position, name = name) |> Seq.map (function :? IAliasSymbol as a -> a.Target :> ISymbol | s -> s) |> List.ofSeq
+        let isData (s: ISymbol) = s.Kind = SymbolKind.Field || s.Kind = SymbolKind.Property || s.Kind = SymbolKind.Event || s.Kind = SymbolKind.Parameter
+        match found with
+        | _ when found |> List.exists (fun s -> s.Kind = SymbolKind.Method) -> MaybeMethod
+        | s :: _ when isData s && not (isNull s.ContainingType) ->
+            let own = symbolOf around
+            if not (isNull own) && derivesFrom s.ContainingType own then Data
+            // a base the file doesn't declare may have a method that hides an outer type's field
+            elif isOwn s.ContainingType own then MaybeMethod
+            else OtherType (s.ContainingType.ToDisplayString ())
+        | _ ->
+            found
+            |> List.tryPick (function
+                | :? INamedTypeSymbol as t when t.Arity = arity -> Some (typed around t)
+                | :? INamespaceSymbol as n -> Some (Namespace n)
+                | _ -> None)
+            |> Option.defaultValue MaybeMethod
+    fun (n: SyntaxNode) name arity ->
+        let around = n.Ancestors () |> Seq.tryPick tryUnbox<TypeDeclarationSyntax> |> Option.toObj
+        // past the type's brace its members are in scope, and no member's locals
+        let position = if isNull around || around.OpenBraceToken.IsKind SyntaxKind.None then n.SpanStart else around.OpenBraceToken.Span.End
+        let key = struct (position, name, arity)
+        let answer =
+            match answers.TryGetValue key with
+            | true, answer -> answer
+            | _ ->
+                let answer = ask around position name arity
+                answers[key] <- answer
+                answer
+        match answer with
+        | Namespace space -> typeUnder space n |> Option.map (typed around) |> Option.defaultValue answer
+        | _ -> answer
+
+/// Could the name at n be a method handed on as a delegate, going by where it
+/// stands? Not where its value is computed with, called, written or reached into.
+let private mayBeMethodGroup (n: SyntaxNode) =
+    let is (x: SyntaxNode) = obj.ReferenceEquals (x, n)
+    match n.Parent with
+    | :? MemberAccessExpressionSyntax
+    | :? InvocationExpressionSyntax
+    | :? ElementAccessExpressionSyntax
+    | :? ConditionalAccessExpressionSyntax
+    | :? IsPatternExpressionSyntax
+    | :? InterpolationSyntax -> false
+    | :? PrefixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.AddressOfExpression
+    | :? PostfixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.SuppressNullableWarningExpression
+    // + and - put delegates together
+    | :? BinaryExpressionSyntax as b -> b.IsKind SyntaxKind.CoalesceExpression || b.IsKind SyntaxKind.AddExpression || b.IsKind SyntaxKind.SubtractExpression
+    | :? AssignmentExpressionSyntax as a -> not (is a.Left)
+    | :? ConditionalExpressionSyntax as c -> not (is c.Condition)
+    | :? StatementSyntax as s -> s :? ReturnStatementSyntax || s :? YieldStatementSyntax
+    | _ -> true
+
 /// Is n a name other code gives the member it stands for, never a local?
 let private memberName (n: SyntaxNode) =
     match n.Parent with
@@ -826,7 +1082,9 @@ let private rewrites =
 
 /// A definition's body as a term: parentheses and this. seen through, locals
 /// as locals, local functions left to their own units.
-let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
+/// isLocal tells whether a name of locals is one where it stands, and
+/// named what any other name stands for.
+let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool) (named: SyntaxNode -> string -> int -> Named) (bodies: SyntaxNode list) =
     let b = Terms.Builder ()
     let leaf text (t: SyntaxToken) flags =
         let node = b.Add (t.SpanStart, t.Span.Length)
@@ -845,49 +1103,127 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
     // after the statement being built can use: a lambda's, a nested scope's
     // and an embedded statement's are dropped as each ends
     let leftBehind = System.Collections.Generic.List<struct (int * int)> ()
-    // bare throws with no catch of their own in the statement being built
-    let mutable rethrows = 0
     // A local function has its own term. Keep its position as a barrier and
     // never offer an enclosing statement whose source would include its body.
     let mutable helpers = 0
-    // returns whether the subtree holds a jump, lambdas aside
-    let rec build (at: SyntaxNode) (n: SyntaxNode) : bool =
+    // how many nameofs the node being built is in: what they name, they don't touch
+    let mutable naming = 0
+    /// Tells what the code around root does to place, a local.
+    let local (root: SyntaxNode) (place: Terms.Target) =
+        match useOf root false with
+        | Read -> ()
+        | Rebind -> b.Tell (Access.Rebinds, place)
+        | Mutate -> b.Tell (Access.Mutates, place)
+    /// Tells what the code around root does to place, this or one of its
+    /// members: assigning a bare member changes this.
+    let instance (root: SyntaxNode) (place: Terms.Target) =
+        if naming = 0 then
+            b.Tell (Access.Reads, place)
+            match useOf root false with
+            | Read -> ()
+            | Rebind ->
+                b.Tell (Access.Mutates, Terms.Instance)
+                b.Tell (Access.Mutates, place)
+            | Mutate -> b.Tell (Access.Mutates, place)
+    /// Tells that a method of this's, if root names one handed on, runs when
+    /// whoever gets it calls it.
+    let handedOn (root: SyntaxNode) =
+        if naming = 0 && mayBeMethodGroup root then
+            b.RunsLater ()
+            b.Tell (Access.Mutates, Terms.Instance)
+    /// Tells what the code around root, a name that is no local, does to what it names.
+    let outside (root: SyntaxNode) (name: SimpleNameSyntax) =
+        let place text = instance root (Terms.Outside (Terms.label text))
+        let text = name.Identifier.ValueText
+        match named root text name.Arity with
+        | Data -> place text
+        | OwnType -> instance root Terms.Instance
+        | OtherType full -> place full
+        | Namespace space -> place (space.ToDisplayString ())
+        | MaybeMethod ->
+            place text
+            handedOn root
+    let rec build (at: SyntaxNode) (n: SyntaxNode) =
         LargeStack.guard ()
         let hole = if valuePosition at then TermFlags.Hole else TermFlags.None
         match n with
         | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
         | :? MemberAccessExpressionSyntax as m when m.Expression.IsKind SyntaxKind.ThisExpression && (m.Name :? IdentifierNameSyntax) ->
             let node = b.Add (at.SpanStart, at.Span.Length)
-            b.Finish (node, Terms.label (Terms.labelOf (string SyntaxKind.IdentifierName) m.Name.Identifier.ValueText), 0, hole)
-            false
+            let name = m.Name.Identifier.ValueText
+            outside m m.Name
+            b.Finish (node, Terms.label (Terms.labelOf (string SyntaxKind.IdentifierName) name), 0, hole)
         | :? IdentifierNameSyntax as i when locals.Contains i.Identifier.ValueText && not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) ->
-            leaf (Terms.localText i.Identifier.ValueText) i.Identifier (TermFlags.Local ||| hole)
-            false
+            let name = i.Identifier.ValueText
+            let node = b.Add (i.Identifier.SpanStart, i.Identifier.Span.Length)
+            if not (isLocal name i) then
+                b.NamesMember (node, Terms.label name)
+                if named i name 0 = MaybeMethod then handedOn i
+            b.Finish (node, Terms.label (Terms.localText name), 0, TermFlags.Local ||| hole)
+            if naming = 0 then local n (Terms.LocalAt i.Identifier.SpanStart)
         | _ ->
             let declared = binderToken n
             let words = System.Text.StringBuilder (n.Kind().ToString ())
             let node = b.Add (at.SpanStart, at.Span.Length)
             let mutable count = 0
-            let before = rethrows
             let helpersBefore = helpers
             let left = leftBehind.Count
-            let mutable jump = jumps.Contains (n.Kind ())
+            let kind = n.Kind ()
+            // a write through a pointer reaches whatever its address is worked out from
+            let conduct = if n.IsKind SyntaxKind.PointerIndirectionExpression && useOf n false <> Read then Unseen else conductOf n
+            let names = conduct = Naming
+            if names then naming <- naming + 1
+            b.Conduct conduct
+            if isLambda n || n :? QueryExpressionSyntax then b.RunsLater ()
+            if kind = SyntaxKind.SwitchSection then b.SharesScope ()
+            if checks n then b.Exit Exits.MayThrow
+            if jumps.Contains kind then b.Exit Exits.Leaves
+            match n with
+            | :? ThrowStatementSyntax as t when isNull t.Expression -> b.Exit Exits.Rethrows
+            | :? ThrowStatementSyntax
+            | :? ThrowExpressionSyntax -> b.Exit Exits.Throws
+            | :? InvocationExpressionSyntax as call ->
+                // a method of this's or a delegate's may reach this
+                if naming = 0 && not (onReceiver call) then b.Tell (Access.Mutates, Terms.Instance)
+            | :? LabeledStatementSyntax -> b.Exit Exits.Entered
+            | :? SimpleNameSyntax as i when not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) && not (match i with :? IdentifierNameSyntax as name -> namesOther name | _ -> false) ->
+                outside n i
+                // locals has names as declared, @ and all, which a use may leave out
+                if naming = 0 && locals.Contains ("@" + i.Identifier.ValueText) then
+                    let place = Terms.LocalNamed (Terms.label (Terms.localText i.Identifier.ValueText))
+                    b.Tell (Access.Reads, place)
+                    local n place
+            | :? ThisExpressionSyntax
+            | :? BaseExpressionSyntax -> instance n Terms.Instance
+            | _ -> ()
             for c in n.ChildNodesAndTokens () do
                 if c.IsNode then
                     let child = c.AsNode ()
                     if child :? LocalFunctionStatementSyntax then
                         helpers <- helpers + 1
                         let barrier = b.Add (child.SpanStart, child.Span.Length)
+                        // whoever calls it may run its writes to this and the locals it captures
+                        b.RunsLater ()
+                        b.Tell (Access.Mutates, Terms.Instance)
+                        for name in child.DescendantTokens () |> Seq.filter (fun t -> t.IsKind SyntaxKind.IdentifierToken) |> Seq.map _.ValueText |> Seq.distinct do
+                            if locals.Contains name then
+                                let place = Terms.LocalNamed (Terms.label (Terms.localText name))
+                                b.Tell (Access.Rebinds, place)
+                                b.Tell (Access.Mutates, place)
                         b.Finish (barrier, Terms.label (string SyntaxKind.LocalFunctionStatement), 0, TermFlags.None)
                         count <- count + 1
                     else
                         let childLeft = leftBehind.Count
-                        let j = build child child
+                        let first = b.Count
+                        build child child
+                        // a loop's, using's or lock's body is no operand of the code they run
+                        if conduct = Unseen && (child :? StatementSyntax || child :? SwitchSectionSyntax) then b.OutOfReach first
                         count <- count + 1
                         if isLambda child || embedded n child then leftBehind.RemoveRange (childLeft, leftBehind.Count - childLeft)
-                        if not (isLambda child) then jump <- jump || j
                 else
                     let t = c.AsToken ()
+                    // whoever gets control meanwhile may call this
+                    if t.IsKind SyntaxKind.AwaitKeyword || t.IsKind SyntaxKind.YieldKeyword then b.Tell (Access.Mutates, Terms.Instance)
                     match declared with
                     | Some d when t = d ->
                         let label = Terms.localText t.ValueText
@@ -897,12 +1233,16 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                         count <- count + 1
                     | _ ->
                         if wordToken t then words.Append(' ').Append (t.ValueText) |> ignore
+            if names then naming <- naming - 1
             match n with
-            | :? ThrowStatementSyntax as s when isNull s.Expression -> rethrows <- rethrows + 1
-            | :? CatchClauseSyntax -> rethrows <- before
+            | :? CatchClauseSyntax -> b.Contain Exits.Rethrows
+            // a goto reaches no label in a block it is outside of
+            | :? BlockSyntax
+            | :? SwitchStatementSyntax -> b.Contain Exits.Entered
+            | _ when isLambda n -> b.Contain (Exits.Leaves ||| Exits.Throws ||| Exits.Rethrows ||| Exits.MayThrow ||| Exits.Entered)
             | _ -> ()
-            let rethrows = rethrows > before
-            let kind = n.Kind ()
+            // a statement that leaves or rethrows can't go into a method of its own
+            let stays = b.Exiting &&& (Exits.Leaves ||| Exits.Rethrows) <> Exits.None
             if scopes.Contains kind then leftBehind.RemoveRange (left, leftBehind.Count - left)
             let leaks = leftBehind.Count > left
             let containsHelper = helpers <> helpersBefore
@@ -910,7 +1250,7 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                 match n with
                 | _ when containsHelper -> false
                 | :? ExpressionSyntax -> hole <> TermFlags.None && not leaks
-                | :? StatementSyntax -> not (unmovable.Contains kind) && not jump && not rethrows && not leaks
+                | :? StatementSyntax -> not (unmovable.Contains kind) && not stays && not leaks
                 | _ -> false
             let flags =
                 hole
@@ -920,20 +1260,19 @@ let private termOf (locals: Set<string>) (bodies: SyntaxNode list) =
                 ||| (if scope n then TermFlags.Scope else TermFlags.None)
             b.Finish (node, Terms.label (string words), count, flags)
             match n with
-            | :? StatementSyntax as s when leaks && not containsHelper && not jump && not rethrows && movableDeclaration s ->
+            | :? StatementSyntax as s when leaks && not containsHelper && not stays && movableDeclaration s ->
                 let binders = [ for k in left .. leftBehind.Count - 1 -> leftBehind[k] ]
                 if binders |> List.forall (fun (struct (_, label)) -> not (captured.Contains label)) then
                     b.Mark (node, TermFlags.Declares)
                     for struct (i, _) in binders do b.Mark (i, TermFlags.Outlives)
             | _ -> ()
-            jump
     let top = b.Add (0, 0)
-    for body in bodies do build body body |> ignore
+    for body in bodies do build body body
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf model statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf model named statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -951,6 +1290,7 @@ let private unitOf fieldsOf model statics (marks: Set<string>) (n: SyntaxNode) :
         |> List.filter (isNull >> not)
         |> List.collect (tokensOf helperSpans)
     let ls = locals n
+    let isLocal = isLocalAt model n
     let owner, fields = fieldsOf n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
@@ -972,10 +1312,10 @@ let private unitOf fieldsOf model statics (marks: Set<string>) (n: SyntaxNode) :
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf model fields n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf isLocal fields n) (bodyCode helperSpans n)
       Forwards = forwards n
       Spellings = Map.empty
-      Term = Some (termOf ls (bodyNodes n))
+      Term = Some (termOf ls isLocal named (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
         let own (t: Token) = declared |> Option.exists (fun d -> d.Line = t.Line && d.Column = t.Column)
@@ -1200,7 +1540,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model (staticsOf nodes) marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model (namedIn model) (staticsOf nodes) marks)
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes

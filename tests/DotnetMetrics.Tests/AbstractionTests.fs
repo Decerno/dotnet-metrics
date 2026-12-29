@@ -111,7 +111,18 @@ let private copies (lead: string) (group: string) times =
             Starts = nodes |> Array.map (fun (struct (i, shift)) -> parsed.Starts[i] + shift)
             Lengths = nodes |> Array.map (fun (struct (i, _)) -> parsed.Lengths[i])
             Folded = nodes |> Array.map (fun (struct (i, _)) -> parsed.Folded[i])
-            Echoes = [||] }
+            Echoes = [||]
+            Touches =
+                let at = parsed.Touches |> Array.groupBy _.Node |> dict
+                let moved shift (r: Ref) =
+                    match r with
+                    | Bound start when start >= firstOfGroup -> Bound (start + shift)
+                    | _ -> r
+                [| for n, (struct (i, shift)) in Array.indexed nodes do
+                       match at.TryGetValue i with
+                       | true, touches -> for t in touches -> { t with Node = n; Ref = moved shift t.Ref }
+                       | _ -> () |]
+            Exits = nodes |> Array.map (fun (struct (i, _)) -> parsed.Exits[i]) }
     term, header + lead + String.replicate times group + footer
 
 /// The shared runs of two methods made by copies, only the search timed.

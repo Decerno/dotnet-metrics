@@ -133,6 +133,132 @@ type StatementLayout =
     /// As a chain of nested sequences, each a statement and the rest, as F# does.
     | Chained
 
+/// Where a value that code reads or changes lives. Locals are told apart by
+/// their binders, not their names: a lambda's parameter is not the local it shadows.
+[<Struct>]
+type Ref =
+    /// A local the body declares, by where its binder starts in the source.
+    | Bound of binderStart: int
+    /// A local the body doesn't declare, as a parameter, by its label.
+    | Free of local: int
+    /// The current instance, by this, Me or a self identifier.
+    | This
+    /// A name that is no local, as a field, a type or a module, by its label.
+    | Outer of name: int
+
+/// How control may leave a statement other than at its end, or come into it
+/// other than from the one before.
+[<System.Flags>]
+type Exits =
+    | None = 0uy
+    /// By return, break, continue, goto, yield or Exit.
+    | Leaves = 1uy
+    /// By throw, or VB's Stop or End.
+    | Throws = 2uy
+    /// By a bare throw outside the catch it rethrows from.
+    | Rethrows = 4uy
+    /// By an exception, from code the tool can't see or a check of the language's.
+    | MayThrow = 8uy
+    /// A goto may enter it at its label.
+    | Entered = 16uy
+
+/// What code does to a place.
+type Access =
+    /// It names it, to read it or write it.
+    | Reads = 0uy
+    /// It binds a local, which statements after it may use.
+    | Declares = 1uy
+    /// It assigns, increments, deconstructs into or passes by reference a local.
+    | Rebinds = 2uy
+    /// It may change the object a place holds: it assigns a member or an
+    /// element of it, calls a method on it, or passes it to a method of this's
+    /// or a delegate.
+    | Mutates = 3uy
+
+/// What the code of a node does to a place.
+[<Struct>]
+type Touch = { Node: int; Access: Access; Ref: Ref }
+
+/// What a statement does, its lambdas' code included but not their exits.
+type Effects =
+    { Reads: Ref array
+      Declares: Ref array
+      Rebinds: Ref array
+      Mutates: Ref array
+      Exits: Exits }
+
+/// Code a front end can't see through, taken to read and change nothing it
+/// isn't told of and never to throw, until compiler facts say better. The one
+/// list of what is assumed so: each front end maps its syntax kinds to these.
+type Assumption =
+    /// Reading a member, an element, or the parts a pattern takes apart: a
+    /// getter, an indexer, an active pattern or a Deconstruct may be user code.
+    | Getter
+    /// Assigning a member or an element: a setter, an indexer or an event's
+    /// add may be user code. The assignment mutates what it reaches anyway,
+    /// so this only means it adds no exit.
+    | Setter
+    /// An operator, compound assignment or increment, which may be overloaded.
+    | Operator
+    /// A cast, or the ToString an interpolation calls, which may be user code.
+    | Conversion
+
+/// What a node's own code does, apart from its children's.
+type Conduct =
+    /// It runs code the tool can't see, as a call, a creation or an await:
+    /// it may change whatever its operands reach, and throw. What a front end
+    /// doesn't recognise is taken to do this.
+    | Unseen
+    /// It runs no code: it groups, declares, names, jumps or spells a value,
+    /// and its front end tells what it does.
+    | Plain
+    /// It runs code taken to do no more than its front end tells.
+    | Assumed of Assumption
+    /// It only names what it holds, as nameof does: code around it doesn't reach them.
+    | Naming
+
+module Ref =
+    /// May a and b be one place? This and an Outer may: a field is part of its instance.
+    let overlaps a b =
+        a = b
+        || match a, b with
+           | This, Outer _
+           | Outer _, This -> true
+           | _ -> false
+
+module Effects =
+    let none = { Reads = [||]; Declares = [||]; Rebinds = [||]; Mutates = [||]; Exits = Exits.None }
+
+    /// The places e declares, rebinds or mutates.
+    let changes (e: Effects) = Array.concat [ e.Declares; e.Rebinds; e.Mutates ]
+
+    /// Does e rebind or mutate a place?
+    let writes (e: Effects) = e.Rebinds.Length > 0 || e.Mutates.Length > 0
+
+    /// Can a statement doing a trade places with one doing b, leaving what
+    /// each reads unchanged? Not if either changes what the other touches; nor
+    /// if either may exit while the other may too, since their order picks the
+    /// exit, or while the other writes, which the exit would skip or let
+    /// happen; nor if a goto may enter either.
+    ///
+    /// Assumed, beside each Assumption: two names never hold one object, a ref
+    /// local and what it refers to included, nor name one static member through
+    /// types the file doesn't declare, a type derived from its own or a
+    /// property named like its type; and unseen code reaches only what it is handed, its
+    /// own instance, and what the body's lambdas and local functions use, not
+    /// what an object it is handed was given before.
+    let commutes (a: Effects) (b: Effects) =
+        let mayExit e = e.Exits <> Exits.None
+        let apart (changed: Ref array) (used: Ref array) =
+            not (changed |> Array.exists (fun r -> used |> Array.exists (Ref.overlaps r)))
+        let entered e = e.Exits.HasFlag Exits.Entered
+        not (entered a || entered b)
+        && not (mayExit a && (mayExit b || writes b))
+        && not (mayExit b && writes a)
+        && apart (changes a) (changes b)
+        && apart (changes a) b.Reads
+        && apart (changes b) a.Reads
+
 /// Where a node's code is written again in the source, by spans.
 [<Struct>]
 type Echo = { Start: int; Length: int; CopyStart: int; CopyLength: int }
@@ -153,7 +279,16 @@ type Term =
       Folded: int array
       /// The copies of nodes' code a rewrite dropped, as x += e is
       /// x = x + e: a parameter at a node goes at its copy too.
-      Echoes: Echo array }
+      Echoes: Echo array
+      /// What each node's own code does, in order of node: of its
+      /// locals alone, by name, in VB and F# so far.
+      Touches: Touch array
+      /// The nodes, in order, whose own code is Unseen, and what they do
+      /// beside their Touches: whatever code the body leaves to run later does.
+      Unseen: int array
+      LaterTouches: struct (Access * Ref) array
+      /// How each node's code may leave, its lambdas' aside.
+      Exits: Exits array }
 
 /// What a body token names, as the field and parameterized comparisons read it. A self
 /// qualifier is the this, Me or self before a field, followed by the dot. A
