@@ -7,7 +7,8 @@ open System.Text.RegularExpressions
 open FSharpPlus
 
 /// The calls that count as assertions. `*` matches any text; a pattern matches
-/// the invoked expression or its last name.
+/// the invoked expression, as written or as Expect.equal for Expecto's, or its
+/// last name.
 let defaultAssertionPatterns = [ "*Assert.*"; "*.Should*"; "should*"; "Verify*"; "Received*"; "Expect.*"; "test" ]
 
 let patternRegex ignoreCase (pattern: string) =
@@ -18,7 +19,7 @@ let patternRegex ignoreCase (pattern: string) =
 let assertions (patterns: Regex list) (calls: Invocation list) =
     let matched =
         calls
-        |> List.filter (fun c -> patterns |> List.exists (fun p -> p.IsMatch c.Callee || p.IsMatch c.Name))
+        |> List.filter (fun c -> patterns |> List.exists (fun p -> p.IsMatch c.Callee || p.IsMatch c.Means || p.IsMatch c.Name))
         |> List.distinctBy (fun c -> c.Start, c.End)
     let inside (a: Invocation) (b: Invocation) = (a.Start, a.End) <> (b.Start, b.End) && b.Start <= a.Start && a.End <= b.End
     matched
@@ -50,7 +51,7 @@ let framework language (imports: string list) (attributes: string list) =
     attributes |> List.tryPick (lookup byAttribute) <|> (imports |> List.tryPick (lookup byImport))
 
 let private calls language (c: Invocation) (qualifiers: string list) (names: string list) =
-    List.allPairs qualifiers names |> List.exists (fun (q, n) -> Syntax.endsWithName language c.Callee (q + "." + n))
+    List.allPairs qualifiers names |> List.exists (fun (q, n) -> Syntax.endsWithName language c.Means (q + "." + n))
 
 /// Does a call assert a constant, as Assert.True(true) does?
 let vacuous language (c: Invocation) =

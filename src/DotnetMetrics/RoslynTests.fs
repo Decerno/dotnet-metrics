@@ -54,8 +54,10 @@ let private invocations (r: Reader) (n: SyntaxNode) =
           | Some (invoked, name) ->
               let top = chain node
               let span = top.SyntaxTree.GetLineSpan top.Span
+              let callee = collapse (invoked.ToString ())
               yield
-                  { Callee = collapse (invoked.ToString ())
+                  { Callee = callee
+                    Means = callee
                     Name = name
                     Arguments = r.Arguments node
                     Flipped = false

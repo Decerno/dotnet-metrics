@@ -556,7 +556,10 @@ object lists them:
 
 An assertion is the whole call chain around a call that matches one of
 `assertionPatterns`: `*` matches any text, and a pattern matches the invoked
-expression or its last name, regardless of case in VB. The defaults are
+expression or its last name, regardless of case in VB. Expecto's assertions
+also match as `Expect.equal` however F# code reaches them, as
+`Expecto.Flip.Expect.equal` or as `E.equal` after `module E = Expecto.Expect`.
+The defaults are
 `*Assert.*`, `*.Should*`, `should*`, `Verify*`, `Received*`, `Expect.*` and
 `test`; a config list replaces them.
 
