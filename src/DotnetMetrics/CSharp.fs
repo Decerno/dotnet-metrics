@@ -896,63 +896,107 @@ type private Named =
     /// A method, or a name the file may not tell the meaning of, which may be one.
     | MaybeMethod
 
+/// A type and those it derives from, nearest first.
+let private basesOf (t: INamedTypeSymbol) = t |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
+
 let private derivesFrom (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
-    around
-    |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
+    basesOf around
     |> Seq.exists (fun b -> SymbolEqualityComparer.Default.Equals (b.OriginalDefinition, t.OriginalDefinition))
 
 let rec private isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
     not (isNull around) && (derivesFrom t around || isOwn t around.ContainingType)
 
-/// The type a path from a namespace leads to, as Ns.Cfg.Count's Ns does to Ns.Cfg.
-let rec private typeUnder (space: INamespaceSymbol) (n: SyntaxNode) =
+/// The innermost type a path leads to from a namespace or a type, n, as
+/// Ns.Cfg.Inner.Count does from Ns or Cfg to Ns.Cfg.Inner. sees tells whether
+/// the code there may use a symbol.
+let rec private typeUnder (sees: ISymbol -> bool) (from: INamespaceOrTypeSymbol) (n: SyntaxNode) : INamedTypeSymbol option =
     LargeStack.guard ()
-    match n.Parent with
-    | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, n) ->
-        space.GetMembers m.Name.Identifier.ValueText
-        |> Seq.tryPick (function
-            | :? INamespaceSymbol as inner -> typeUnder inner m
-            | :? INamedTypeSymbol as t when t.Arity = m.Name.Arity -> Some t
-            | _ -> None)
-    | _ -> None
+    let step: struct (SimpleNameSyntax * SyntaxNode) option =
+        match n.Parent with
+        | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, n) -> Some (struct (m.Name, m))
+        | :? AliasQualifiedNameSyntax as q when obj.ReferenceEquals (q.Alias, n) -> Some (struct (q.Name, q))
+        // the name after a :: is followed on from there too
+        | :? AliasQualifiedNameSyntax as q ->
+            match q.Parent with
+            | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, q) -> Some (struct (m.Name, m))
+            | _ -> None
+        | _ -> None
+    let inner =
+        step
+        |> Option.bind (fun (struct (name, path)) ->
+            let holders =
+                match from with
+                | :? INamedTypeSymbol as t -> Seq.append (basesOf t) t.AllInterfaces |> Seq.cast<INamespaceOrTypeSymbol>
+                | _ -> Seq.singleton from
+            holders
+            |> Seq.collect _.GetMembers(name.Identifier.ValueText)
+            // the nearest hides the others, a property or field of the name too,
+            // but not one out of the code's reach
+            |> Seq.filter sees
+            |> Seq.tryFind (function :? INamedTypeSymbol as t -> t.Arity = name.Arity | _ -> name.Arity = 0)
+            |> Option.bind (function
+                | :? INamespaceOrTypeSymbol as s -> typeUnder sees s path
+                | _ -> None))
+    inner |> Option.orElse (match from with :? INamedTypeSymbol as t -> Some t | _ -> None)
 
 /// What names stand for in a file, by the type around them, each asked of the model once.
 let private namedIn (model: Lazy<SemanticModel>) =
-    let answers = System.Collections.Generic.Dictionary<struct (int * string * int), Named> ()
+    // each with the namespace or type it names, if one, which a path may lead on from
+    let answers = System.Collections.Generic.Dictionary<struct (int * string * int), struct (Named * INamespaceOrTypeSymbol option)> ()
+    // a generic type's members are one place whatever its arguments
+    let other (t: INamedTypeSymbol) = OtherType (t.OriginalDefinition.ToDisplayString ())
     let symbolOf (around: TypeDeclarationSyntax) = if isNull around then null else model.Value.GetDeclaredSymbol around
-    let typed around (t: INamedTypeSymbol) = if isOwn t (symbolOf around) then OwnType else OtherType (t.ToDisplayString ())
+    let typed around (t: INamedTypeSymbol) = if isOwn t (symbolOf around) then OwnType else other t
     let ask (around: TypeDeclarationSyntax) position name arity =
-        let found = model.Value.LookupSymbols (position, name = name) |> Seq.map (function :? IAliasSymbol as a -> a.Target :> ISymbol | s -> s) |> List.ofSeq
+        let found = model.Value.LookupSymbols (position, name = name) |> List.ofSeq
+        // an alias is written without its type's arguments
+        let named: ISymbol -> INamespaceOrTypeSymbol option =
+            function
+            | :? IAliasSymbol as a when arity = 0 -> Some a.Target
+            | :? INamedTypeSymbol as t when t.Arity <> arity -> None
+            | :? INamespaceOrTypeSymbol as s -> Some s
+            | _ -> None
         let isData (s: ISymbol) = s.Kind = SymbolKind.Field || s.Kind = SymbolKind.Property || s.Kind = SymbolKind.Event || s.Kind = SymbolKind.Parameter
         match found with
-        | _ when found |> List.exists (fun s -> s.Kind = SymbolKind.Method) -> MaybeMethod
+        | _ when found |> List.exists (fun s -> s.Kind = SymbolKind.Method) -> struct (MaybeMethod, None)
         | s :: _ when isData s && not (isNull s.ContainingType) ->
             let own = symbolOf around
-            if not (isNull own) && derivesFrom s.ContainingType own then Data
-            // a base the file doesn't declare may have a method that hides an outer type's field
-            elif isOwn s.ContainingType own then MaybeMethod
-            else OtherType (s.ContainingType.ToDisplayString ())
+            let meaning =
+                if not (isNull own) && derivesFrom s.ContainingType own then Data
+                // a base the file doesn't declare may have a method that hides an outer type's field
+                elif isOwn s.ContainingType own then MaybeMethod
+                else other s.ContainingType
+            struct (meaning, None)
         | _ ->
             found
-            |> List.tryPick (function
-                | :? INamedTypeSymbol as t when t.Arity = arity -> Some (typed around t)
-                | :? INamespaceSymbol as n -> Some (Namespace n)
+            |> List.tryPick named
+            |> Option.bind (function
+                | :? INamedTypeSymbol as t -> Some (struct (typed around t, Some (t :> INamespaceOrTypeSymbol)))
+                | :? INamespaceSymbol as n -> Some (struct (Namespace n, Some (n :> INamespaceOrTypeSymbol)))
                 | _ -> None)
-            |> Option.defaultValue MaybeMethod
+            |> Option.defaultValue (struct (MaybeMethod, None))
     fun (n: SyntaxNode) name arity ->
         let around = n.Ancestors () |> Seq.tryPick tryUnbox<TypeDeclarationSyntax> |> Option.toObj
         // past the type's brace its members are in scope, and no member's locals
         let position = if isNull around || around.OpenBraceToken.IsKind SyntaxKind.None then n.SpanStart else around.OpenBraceToken.Span.End
         let key = struct (position, name, arity)
-        let answer =
+        let struct (answer, found) =
             match answers.TryGetValue key with
             | true, answer -> answer
             | _ ->
                 let answer = ask around position name arity
                 answers[key] <- answer
                 answer
-        match answer with
-        | Namespace space -> typeUnder space n |> Option.map (typed around) |> Option.defaultValue answer
+        let from =
+            match n with
+            | :? IdentifierNameSyntax as i when i.Identifier.IsKind SyntaxKind.GlobalKeyword -> Some (model.Value.Compilation.GlobalNamespace :> INamespaceOrTypeSymbol)
+            | _ -> found
+        let sees (s: ISymbol) =
+            match symbolOf around with
+            | null -> s.DeclaredAccessibility <> Accessibility.Private
+            | own -> model.Value.Compilation.IsSymbolAccessibleWithin (s, own)
+        match from |> Option.bind (fun from -> typeUnder sees from n) with
+        | Some t when not (obj.ReferenceEquals (t, from.Value)) -> typed around t
         | _ -> answer
 
 /// The names of the local functions of the member around a local function, each
@@ -1213,6 +1257,20 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
             let place = Terms.LocalNamed (Terms.label (Terms.localText name))
             b.Tell (Access.Reads, place)
             local i place
+    /// Does e name the type around it, as A and Ns.A do in A?
+    let isOwnType (e: ExpressionSyntax) =
+        let rec first (e: ExpressionSyntax) =
+            match e with
+            | :? MemberAccessExpressionSyntax as m -> first m.Expression
+            | :? AliasQualifiedNameSyntax as q -> q.Alias :> SimpleNameSyntax
+            | :? SimpleNameSyntax as s -> s
+            | _ -> null
+        let means (at: SyntaxNode) (name: SimpleNameSyntax) = named at name.Identifier.ValueText name.Arity
+        let start = first e
+        not (isNull start) && not (locals.Contains start.Identifier.ValueText && isLocal start.Identifier.ValueText start) && means start start = OwnType
+        && (match e with
+            | :? MemberAccessExpressionSyntax as m -> means m m.Name <> Data
+            | _ -> true)
     let rec build (at: SyntaxNode) (n: SyntaxNode) =
         LargeStack.guard ()
         let hole = if valuePosition at then TermFlags.Hole else TermFlags.None
@@ -1253,7 +1311,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
             if checks n then b.Exit Exits.MayThrow
             if jumps.Contains kind then b.Exit Exits.Leaves
             match n with
-            | :? ThrowStatementSyntax as t when isNull t.Expression -> b.Exit Exits.Rethrows
+            | :? ThrowStatementSyntax as t when isNull t.Expression -> b.Exit (Exits.Throws ||| Exits.Rethrows)
             | :? ThrowStatementSyntax
             | :? ThrowExpressionSyntax -> b.Exit Exits.Throws
             | :? InvocationExpressionSyntax as call ->
@@ -1264,9 +1322,9 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
                 match i with
                 | :? IdentifierNameSyntax as name when isLocal name.Identifier.ValueText name -> declaredAround name
                 | _ -> outside n i
-            | :? MemberAccessExpressionSyntax as m when isInstance m.Expression ->
+            | :? MemberAccessExpressionSyntax as m when mayBeMethodGroup m && (isInstance m.Expression || isOwnType m.Expression) ->
                 // base's or an interface's member may be a method where the type around has data of its name
-                if not (isPlainThis m.Expression) || named m m.Name.Identifier.ValueText m.Name.Arity <> Data then handedOn m
+                if isInstance m.Expression && not (isPlainThis m.Expression) || named m m.Name.Identifier.ValueText m.Name.Arity <> Data then handedOn m
             | :? ThisExpressionSyntax
             | :? BaseExpressionSyntax -> instance n Terms.Instance
             | _ -> ()
