@@ -62,12 +62,14 @@ type LintFinding =
 /// string, char, bool, null or default.
 type Argument = { Text: string; Literal: bool }
 
-/// A call in a test as a language adapter reads it: the expression invoked,
+/// A call in a test as a language adapter reads it: the expression invoked, as
+/// written and, where it is Expecto's however F# reaches it, as Expect.equal,
 /// its last name, its arguments, whether it is an assertion of Expecto.Flip's,
 /// which take the message first and the actual value last, and the whole call
 /// chain around it with that chain's span, (line, column) at each end.
 type Invocation =
     { Callee: string
+      Means: string
       Name: string
       Arguments: Argument list
       Flipped: bool

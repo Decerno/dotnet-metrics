@@ -94,6 +94,44 @@ let tests =
             let rooted = "module T\nopen global.Expecto.Flip\n[<Test>]\nlet m () =\n    actual |> Expect.equal \"right\" expected\n"
             Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" rooted) "opened from the root"
         }
+        test "a module abbreviation of an Expect is what it stands for where it is made" {
+            let found (opens: string) body =
+                let r = analyze [ "tests/T.fs", "module T\n" + opens.Replace ("; ", "\n") + $"\n[<Test>]\nlet m () =\n    {body}\n" ]
+                findings "assert-argument-order" r, findings "vacuous-assertion" r, findings "test-without-assertion" r
+            let fine = [], [], []
+            // where two lines stand before the test
+            let swapped, vacuous = ([ 6, 5 ], [], []), ([], [ 6, 5 ], [ 4, 1 ])
+            for opens, body, expected in
+                [ "open Expecto.Flip; module Expect = Expecto.Expect", "Expect.isTrue true \"constant\"", vacuous
+                  "open Expecto.Flip; module Expect = Expecto.Expect", "Expect.equal 5 actual \"swapped\"", swapped
+                  "module Expect = Expecto.Expect; open Expecto.Flip", "actual |> Expect.equal \"right\" expected", fine
+                  "module Expect = Expecto.Expect; open Expecto.Flip", "5 |> Expect.equal \"swapped\" actual", swapped
+                  "module E = Expecto.Expect; open Expecto.Flip", "E.equal actual 5 \"right\"", fine
+                  "open Expecto.Flip; module E = Expect; open Expecto", "5 |> E.equal \"swapped\" actual", ([ 7, 5 ], [], [])
+                  "open Expecto; module E = Expecto.Flip.Expect", "5 |> E.equal \"swapped\" actual", swapped
+                  "open Expecto; module E = global.Expecto.Expect", "E.isTrue true \"constant\"", vacuous
+                  "open Expecto; module E = Expect; module F = E", "F.equal actual 5 \"right\"", fine
+                  "open Expecto; module ``my E`` = Expecto.Expect", "``my E``.equal 5 actual \"swapped\"", swapped
+                  "open Expecto; module E = Checks", "E.equal 5 actual", ([], [], [ 4, 1 ]) ] do
+                Check.equal (found opens body) expected $"{opens}: {body}"
+        }
+        test "what a module abbreviation of another module lacks is still Expecto's or a type's" {
+            let found opens body rule = flagged rule "tests/T.fs" $"module T\nopen Expecto\n{opens}\n[<Test>]\nlet m () =\n    {body}\n"
+            for opens, body, rule in
+                [ "module Expect = Checks", "Expect.equal 5 actual \"swapped\"", "assert-argument-order"
+                  "module Expect = Checks", "Expect.isTrue true \"constant\"", "vacuous-assertion"
+                  "module Assert = Checks", "Assert.True true", "vacuous-assertion"
+                  "module Async = Checks", "Async.Sleep 1", "sleep-in-test" ] do
+                Check.equal (found opens body rule) [ 6, 5 ] $"{opens}: {body}"
+        }
+        test "a member called Expect is no assertion" {
+            Check.isEmpty (only "tests/T.cs" "class C { [Fact] void M() { request.Headers.Expect.Add(v); } }").Assertions "C#"
+            Check.isEmpty (only "tests/T.fs" "module T\n[<Test>]\nlet m () = x.Expect.y 1\n").Assertions "F#"
+        }
+        test "a fully qualified Expect is an assertion" {
+            for call in [ "Expecto.Expect.equal actual 5 \"right\""; "actual |> Expecto.Flip.Expect.equal \"right\" 5"; "actual |> Flip.Expect.equal \"right\" 5"; "global.Expecto.Expect.isTrue ok \"right\"" ] do
+                Check.equal (only "tests/T.fs" $"module T\nopen Expecto\n[<Test>]\nlet m () =\n    {call}\n").Assertions [ call ] ""
+        }
         test "a vacuous assertion is flagged and doesn't count as one" {
             let cs = "class C { [Fact] void M() {\n Assert.True(true);\n Assert.False(false); }\n [Fact] void N() { Assert.True(ok); Assert.False(true); } }"
             let r = analyze [ "tests/T.cs", cs ]

@@ -593,16 +593,19 @@ type private Leads =
     /// Out of this file's modules.
     | Elsewhere
 
+/// The file's modules and abbreviations of a name in scope at a position, the nearest first.
+let private modulesNamed (known: Collections.Generic.IReadOnlyDictionary<string, ModuleName list>) (at: pos) name =
+    match known.TryGetValue name with
+    | true, named -> named |> List.filter (fun m -> Position.posGeq at m.Range.End && Position.posGeq m.ScopeEnd at)
+    | _ -> []
+
 /// What a path used at a position may stand for: F# tries each module of its
 /// first name in scope, the nearest first, then those opened, which only an
 /// abbreviation hides. Take a few only, as names abbreviated anew double them.
 let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<string, ModuleName list>) (at: pos) (path: string list) : struct (string list * Leads) seq =
     seq {
         LargeStack.guard ()
-        let inScope =
-            match known.TryGetValue (List.head path) with
-            | true, named -> named |> List.filter (fun m -> Position.posGeq at m.Range.End && Position.posGeq m.ScopeEnd at)
-            | _ -> []
+        let inScope = modulesNamed known at (List.head path)
         for m in inScope do
             let full = m.Path @ List.tail path
             if m.Abbreviates then yield! writtenOut known m.Range.Start full else struct (full, Here)
@@ -1073,18 +1076,20 @@ let private valueTestsIn (tree: ParsedInput) =
         |> Seq.tryPick (fun m -> [ expecto; fuchu ] |> List.tryFind (fun v -> v.Module = m))
     | ParsedInput.SigFile _ -> None
 
-/// Whether a call to callee, starting at a line and column, reaches
-/// Expecto.Flip's Expect: as qualified, or the one opened last where it stands.
-let private flippedIn (tree: ParsedInput) =
-    let isFlip name = name = "Expecto.Flip" || name = "Flip"
+/// A call to callee, starting at a line and column: Expect.equal for one to
+/// Expecto's, however module abbreviations or a full path reach it, else callee,
+/// and whether that is in Expecto.Flip's Expect: as qualified, or the one
+/// opened last where the name stands.
+let private expectoCallIn (tree: ParsedInput) =
+    let isFlip path = path = [ "Expecto"; "Flip" ] || path = [ "Flip" ]
     let rec opens (around: range) (ds: SynModuleDecl list) : (range * bool) seq =
         seq {
             LargeStack.guard ()
             for d in ds do
                 match d with
                 | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), r) ->
-                    let name = ids |> List.map _.idText |> List.filter ((<>) "`global`") |> String.concat "."
-                    if name = "Expecto" || isFlip name then yield Range.mkRange r.FileName r.End around.End, isFlip name
+                    let path = ids |> List.map _.idText |> withoutGlobal
+                    if path = [ "Expecto" ] || isFlip path then yield Range.mkRange r.FileName r.End around.End, isFlip path
                 | SynModuleDecl.NestedModule (decls = inner; range = r) -> yield! opens r inner
                 | _ -> ()
         }
@@ -1092,15 +1097,24 @@ let private flippedIn (tree: ParsedInput) =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.collect (fun (SynModuleOrNamespace (decls = ds; range = r)) -> opens r ds |> List.ofSeq)
         | ParsedInput.SigFile _ -> []
+    let openedAt (at: pos) = opened |> List.tryFindBack (fun (r, _) -> Position.posGeq at r.Start && Position.posGeq r.End at)
+    let modules = moduleNames tree
+    /// The path written out, and where what it starts with is looked up.
+    let rec writtenOut (at: pos) (path: string list) =
+        let hidden (m: ModuleName) = path.Head = "Expect" && openedAt at |> Option.exists (fun (r, _) -> Position.posGeq r.Start m.Range.End)
+        match modulesNamed modules at path.Head with
+        | m :: _ when m.Abbreviates && not (hidden m) -> writtenOut m.Range.Start (m.Path @ path.Tail)
+        | _ -> struct (path, at)
+    let flipOpenedAt at = openedAt at |> Option.exists snd
     fun (callee: string) (line, column) ->
-        let callee = callee.Replace("`global`.", "").Replace ("global.", "")
-        match callee.LastIndexOf "Expect." with
-        | -1 -> false
-        | 0 ->
-            opened
-            |> List.tryFindBack (fun (r, _) -> (r.StartLine, r.StartColumn) <= (line, column) && (line, column) <= (r.EndLine, r.EndColumn + 1))
-            |> Option.exists snd
-        | at -> isFlip (callee.Substring (0, at - 1))
+        let start = Position.mkPos line (column - 1)
+        let written = callee.Split '.' |> List.ofArray
+        let struct (path, at) = writtenOut start written
+        match withoutGlobal path |> List.rev with
+        | [ name; "Expect" ] -> struct ("Expect." + name, flipOpenedAt at)
+        | name :: "Expect" :: around when around = [ "Expecto" ] || isFlip (List.rev around) -> struct ("Expect." + name, not (around = [ "Expecto" ]))
+        // what an abbreviated module lacks is looked for as if it had none
+        | _ -> struct (callee, written.Head = "Expect" && flipOpenedAt start)
 
 /// The fields of a type, by how code reaches them.
 type private FieldScope =
@@ -1447,6 +1461,7 @@ let rec private invocations (text: range -> string) (e: SynExpr) : Invocation li
                   | Some (c, n) ->
                       yield
                           { Callee = c
+                            Means = c
                             Name = n
                             Arguments = arguments text args
                             Flipped = false
@@ -2757,8 +2772,10 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       TopDecisions = collected.Top |> List.collect decisions
       TopFlow = collected.Top |> List.map (flowOf None) |> Cognitive.sequence
       Units =
-        let flipped = flippedIn tree
-        let read (c: Invocation) = { c with Flipped = flipped c.Callee c.Start }
+        let expectoCall = expectoCallIn tree
+        let read (c: Invocation) =
+            let struct (means, flipped) = expectoCall c.Callee c.Start
+            { c with Means = means; Flipped = flipped }
         collected.Units |> List.map (fun u -> { u with TestFacts = u.TestFacts |> Option.map (fun t -> { t with Invocations = t.Invocations |> List.map read }) })
       Values = collected.Values
       Tokens = normalize (boundNames tree) code
