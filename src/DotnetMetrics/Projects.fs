@@ -95,7 +95,9 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
            "-p:SkipCompilerExecution=true"
            "-p:ProvideCommandLineArgs=true"
            "-p:BuildProjectReferences=false"
-           // an input that never exists, so CoreCompile runs even when a build left it up to date
+           // The compiler never runs: SkipCompilerExecution stops it. But MSBuild
+           // skips CoreCompile in a project already built, and then lists no
+           // command line; an input that never exists makes it list it anyway.
            "-p:NonExistentFile=__NonExistentSubDir__/__NonExistentFile__"
            "-getItem:" + commandLineItem
            "-getItem:ReferencePath" ]
