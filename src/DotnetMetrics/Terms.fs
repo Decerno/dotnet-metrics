@@ -183,8 +183,10 @@ type Builder () =
     let exits = List<Exits> ()
     let conducts = List<Conduct> ()
     let placements = List<Placement> ()
-    // the leaves that read as locals but name members, by the members' labels
-    let members = Dictionary<int, int> ()
+    // what the leaves that read as locals but name members stand for
+    let members = Dictionary<int, Target> ()
+    // the leaves that name a local declared out of the body unless a binder is in sight
+    let outward = Dictionary<int, int> ()
     // the nodes added and not yet finished, innermost on top
     let unfinished = Stack<int> ()
     let told = List<struct (int * Access * Target)> ()
@@ -254,8 +256,13 @@ type Builder () =
     /// to the end of its parent, as a switch section's do.
     member _.SharesScope () = place (unfinished.Peek ()) Placement.SharesScope
 
-    /// A finished leaf reads as a local but names a member, by its label.
-    member _.NamesMember (leaf: int, name: int) = members[leaf] <- name
+    /// A leaf reads as a local but names this, or something outside the body.
+    member _.NamesMember (leaf: int, target: Target) = members[leaf] <- target
+
+    /// A leaf reads as a local of the body. If no binder of it is in sight, it
+    /// is one a local function captures, which name's Outer stands for: other
+    /// code reaches it as it does a field, so it is part of this.
+    member _.MayCapture (leaf: int, name: int) = outward[leaf] <- name
 
     /// How the latest unfinished node's code, so far, may leave.
     member _.Exiting = exits[unfinished.Peek ()]
@@ -316,10 +323,18 @@ type Builder () =
         let touchAt leaf node access =
             touch node access refs[leaf].Value
             match members.TryGetValue leaf with
-            | true, name ->
+            | true, target ->
+                let access = if access = Access.Rebinds then Access.Mutates else access
+                match target with
+                | Outside name -> touch node access (Outer name)
+                | _ -> touch node access This
+                if access = Access.Mutates then touch node access This
+            | _ -> ()
+            match outward.TryGetValue leaf, refs[leaf] with
+            | (true, name), ValueSome (Free _) ->
                 let access = if access = Access.Rebinds then Access.Mutates else access
                 touch node access (Outer name)
-                if access = Access.Mutates then touch node access This
+                touch node access This
             | _ -> ()
         for i in locals do
             let access = if flags[i] &&& TermFlags.Binder = TermFlags.None then Access.Reads else Access.Declares
@@ -354,6 +369,8 @@ type Builder () =
         for touch in touches do
             if touch.Access <> Access.Declares && laterAbove[touch.Node] >= 0 && not (within laterAbove[touch.Node] touch.Ref) then
                 escaping.Add (struct (touch.Access, touch.Ref)) |> ignore
+                // it may hand on what it reads, as () => o does, to be changed there
+                if touch.Access = Access.Reads then escaping.Add (struct (Access.Mutates, touch.Ref)) |> ignore
         { Statements = Listed
           Labels = labels
           Children = children

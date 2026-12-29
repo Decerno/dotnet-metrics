@@ -176,6 +176,12 @@ let private csApart =
       pair "a generic method handed on changes this" [ "runner.Run(Go<int>);"; "var n = Total;" ]
       at 1 2 "a method that handles an event changes this" [ "runner.Done += Add;"; "runner.Run();"; "var n = Total;" ]
       pair "a local function handed on changes this" [ "items.ForEach(Bump);"; "var n = Total;"; "void Bump(int i) { Total = i; }" ]
+      at 1 2 "a generic method handed on through this changes it" [ "runner.Done += this.Go<int>;"; "runner.Run();"; "var n = Total;" ]
+      at 1 2 "a base's method handed on changes this" [ "runner.Done += base.Go;"; "runner.Run();"; "var n = Total;" ]
+      at 1 2 "a base's generic method handed on changes this" [ "runner.Done += base.Go<int>;"; "runner.Run();"; "var n = Total;" ]
+      at 1 2 "a method handed on through a cast of this changes it" [ "runner.Done += ((IRunner)this).Go;"; "runner.Run();"; "var n = Total;" ]
+      at 1 2 "a delegate may hand on what its lambda captures" [ "Func<Order> get = () => o;"; "get().Total = 1;"; "var n = o.Total;" ]
+      at 1 2 "a delegate may hand on a field its lambda reads" [ "Func<Order> get = () => { return _order; };"; "get().Total = 1;"; "var n = _order.Total;" ]
       pair "whoever enumerates may change this" [ "yield return 1;"; "var n = Total;" ]
       pair "whoever enumerates may change what is yielded" [ "yield return items;"; "var n = items.Count;" ]
       pair "others may change this during an await" [ "await Task.Yield();"; "var n = Total;" ]
@@ -423,6 +429,53 @@ let tests =
             // a field the file declares is no method, whatever takes it
             let ahead, behind = commuteIn (source "items.Remove(Named);var n = Total;") "M" 0 1
             Check.isTrue (ahead && behind) "an inherited field handed on"
+        }
+        test "C#: a type's member is one place, though a local elsewhere has a name in its path" {
+            let source statements = "A.cs", "using static Ns.Cfg; namespace Ns { class Cfg { public static int Count; } class A { static int Total; void M() { { int Count = 0, Cfg = 0, A = 0, Ns = 0; } " + statements + " } } }"
+            for a, b in [ "Ns.Cfg.Count = 1;", "var n = Cfg.Count;"; "Cfg.Count = 1;", "var n = Count;"; "Count = 1;", "var n = Ns.Cfg.Count;"; "A.Total = 1;", "var n = Total;" ] do
+                let ahead, behind = commuteIn (source (a + b)) "M" 1 2
+                Check.isFalse (ahead || behind) $"{a} {b}"
+        }
+        test "C#: a local is one place, with an @ or without" {
+            table
+                [ "int @count = 0;", "declares count#1"
+                  "var n = count;", "reads count#1; declares n#1"
+                  "@count++;", "reads count#1; rebinds count#1" ]
+                (csStatements "")
+        }
+        test "C#: a setter's value is a local" {
+            let source body = "class A { int total; int P { set { " + body + " } } }"
+            Check.equal (described "A.cs" (source "var n = value; value = 1; Log.Write(value);") "P") [ "reads value; declares n#1"; "reads value; rebinds value"; "reads Log value; mutates Log value; exits MayThrow" ] ""
+            Check.equal (commuteIn ("A.cs", source "var n = value; total = 1;") "P" 0 1) (true, true) "apart from fields"
+            Check.equal (commuteIn ("A.cs", source "F(); var n = value; void F() { value = 1; }") "P" 0 1) (false, false) "captured"
+        }
+        test "C#: a local function's code reaches the locals around it as it does fields" {
+            let source body = "A.cs", "class A { int total; void M(int k, List<int> items) { void F(int i) { " + body + " } void G() { k++; } } }"
+            Check.equal (described "A.cs" (snd (source "var n = k; k = 1;")) "F") [ "reads k this; declares n#1"; "reads k this; mutates k this" ] "no method"
+            Check.equal (commuteIn (source "var n = k; var m = total;") "F" 0 1) (true, true) "two reads"
+            for call in [ "G();"; "items.ForEach(G);"; "items.ForEach(F);" ] do
+                Check.equal (commuteIn (source (call + " var n = k;")) "F" 0 1) (false, false) call
+        }
+        test "C#: what a captured local holds may change this and the other captured locals" {
+            let source around body = "A.cs", "class A { int Total; void M(int k, Order o, List<int> items) { " + around + " void F() { " + body + " } } }"
+            for around, call, read in
+                [ "Action<int> a = i => Total = i;", "items.ForEach(a);", "Total"
+                  "Action<int> a = Add;", "items.ForEach(a);", "Total"
+                  "Action a = () => k++;", "new Thread(a).Start();", "k"
+                  "var c = 0; var q = from i in items select (c = i);", "q.ToList();", "c"
+                  "var q = items.Select(i => { Total = i; return i; });", "q.ToList();", "Total"
+                  "var r = new Runner(); r.Done += () => k++;", "r.Run();", "k"
+                  "Func<Order> g = () => o;", "Change(g);", "o.Total" ] do
+                Check.equal (commuteIn (source around $"{call} var n = {read};") "F" 0 1) (false, false) $"{around} {call} {read}"
+            for first in [ "items.ForEach(k => {});"; "var q = from k in items select 1;"; "{ int k = 0; }" ] do
+                for call in [ "G();"; "items.ForEach(G);" ] do
+                    Check.equal (commuteIn (source "void G() { k++; }" $"{first} {call} var n = k;") "F" 1 2) (false, false) $"{first} {call}"
+            Check.equal (commuteIn ("A.cs", "class A { int t; void M() { void F(int k) { G(); var n = k; } void G() { t++; } } }") "F" 0 1) (true, true) "its own parameter"
+        }
+        test "C#: a base's or an interface's method handed on changes this, though a field has its name" {
+            for handed in [ "base.Go"; "((IRunner)this).Go"; "this!.Go"; "(this!).Run<int>"; "(p ?? this).Run"; "(flag ? this : p).Run"; "(true switch { _ => this }).Run" ] do
+                let source = "class A : B, IRunner { int Go; int Total; void M(Runner runner, A p, bool flag) { runner.Done += " + handed + "; runner.Run(); var n = Total; } }"
+                Check.equal (commuteIn ("A.cs", source) "M" 1 2) (false, false) handed
         }
         test "C#: a local of one switch section is the same place in the next" {
             let source = "class A { void M(int k) { Action a = null; switch (k) { case 1: int c = 0; goto case 2; case 2: c = 5; Use(c); break; } } }"
