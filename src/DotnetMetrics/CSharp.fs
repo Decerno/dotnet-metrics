@@ -192,11 +192,19 @@ let private localsOf: Locals =
       LineStart = fun n -> if n :? StatementSyntax || n :? ArrowExpressionClauseSyntax then Some n.SpanStart else None }
 
 /// Whether a name under n is a local where it stands. A setter's value and an
-/// extension block's receiver are declared out of the member's sight.
-let private isLocalAt (model: Lazy<SemanticModel>) (n: SyntaxNode) =
-    let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
-    let maybeLocal name _ = name = "value" || around.Parent :? ExtensionDeclarationSyntax
-    isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
+/// extension block's receiver are declared out of the member's sight. Each
+/// member's declarations are read once, its local functions' included.
+let private isLocalAt (model: Lazy<SemanticModel>) =
+    let members = Dictionary<SyntaxNode, string -> SyntaxNode -> bool> HashIdentity.Reference
+    fun (n: SyntaxNode) ->
+        let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
+        match members.TryGetValue around with
+        | true, isLocal -> isLocal
+        | _ ->
+            let maybeLocal name _ = name = "value" || around.Parent :? ExtensionDeclarationSyntax
+            let isLocal = isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
+            members[around] <- isLocal
+            isLocal
 
 /// Where n names fields of the type around it, and where a name is no local
 /// though n declares one of that name.
@@ -785,6 +793,7 @@ let private isNameofCall (n: SyntaxNode) =
 /// Does assigning value to target call a Deconstruct? Not where a tuple
 /// written out meets targets one by one.
 let rec private takesApart (target: SyntaxNode) (value: SyntaxNode) =
+    LargeStack.guard ()
     let parts: SyntaxNode list voption =
         match target with
         | :? TupleExpressionSyntax as t -> ValueSome [ for a in t.Arguments -> a.Expression ]
@@ -897,6 +906,7 @@ let rec private isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
 
 /// The type a path from a namespace leads to, as Ns.Cfg.Count's Ns does to Ns.Cfg.
 let rec private typeUnder (space: INamespaceSymbol) (n: SyntaxNode) =
+    LargeStack.guard ()
     match n.Parent with
     | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, n) ->
         space.GetMembers m.Name.Identifier.ValueText
@@ -945,6 +955,21 @@ let private namedIn (model: Lazy<SemanticModel>) =
         | Namespace space -> typeUnder space n |> Option.map (typed around) |> Option.defaultValue answer
         | _ -> answer
 
+/// The names of the local functions of the member around a local function, each
+/// member read once; None for any other definition.
+let private siblingsIn () =
+    let names = Dictionary<SyntaxNode, Set<string>> HashIdentity.Reference
+    function
+    | (n: SyntaxNode) when (n :? LocalFunctionStatementSyntax) ->
+        let around = n.Ancestors () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
+        match names.TryGetValue around with
+        | true, found -> Some found
+        | _ ->
+            let found = around.DescendantNodes () |> Seq.choose (function :? LocalFunctionStatementSyntax as f -> Some f.Identifier.ValueText | _ -> None) |> Set.ofSeq
+            names[around] <- found
+            Some found
+    | _ -> None
+
 /// Could the name at n be a method handed on as a delegate, going by where it
 /// stands? Not where its value is computed with, called, written or reached into.
 let private mayBeMethodGroup (n: SyntaxNode) =
@@ -964,6 +989,26 @@ let private mayBeMethodGroup (n: SyntaxNode) =
     | :? ConditionalExpressionSyntax as c -> not (is c.Condition)
     | :? StatementSyntax as s -> s :? ReturnStatementSyntax || s :? YieldStatementSyntax
     | _ -> true
+
+/// May e be this or base, whatever it is cast to?
+let rec private isInstance (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match e with
+    | :? ThisExpressionSyntax
+    | :? BaseExpressionSyntax -> true
+    | :? ParenthesizedExpressionSyntax as p -> isInstance p.Expression
+    | :? CastExpressionSyntax as c -> isInstance c.Expression
+    | :? BinaryExpressionSyntax as b -> (b.IsKind SyntaxKind.AsExpression || b.IsKind SyntaxKind.CoalesceExpression) && isInstance b.Left || b.IsKind SyntaxKind.CoalesceExpression && isInstance b.Right
+    | :? PostfixUnaryExpressionSyntax as p -> p.IsKind SyntaxKind.SuppressNullableWarningExpression && isInstance p.Operand
+    | :? ConditionalExpressionSyntax as c -> isInstance c.WhenTrue || isInstance c.WhenFalse
+    | :? SwitchExpressionSyntax as s -> s.Arms |> Seq.exists (fun a -> isInstance a.Expression)
+    | _ -> false
+
+/// Is e this, parentheses aside, whose members are those of the type around it?
+let rec private isPlainThis (e: ExpressionSyntax) =
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> isPlainThis p.Expression
+    | _ -> e :? ThisExpressionSyntax
 
 /// Is n a name other code gives the member it stands for, never a local?
 let private memberName (n: SyntaxNode) =
@@ -1082,9 +1127,11 @@ let private rewrites =
 
 /// A definition's body as a term: parentheses and this. seen through, locals
 /// as locals, local functions left to their own units.
-/// isLocal tells whether a name of locals is one where it stands, and
-/// named what any other name stands for.
-let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool) (named: SyntaxNode -> string -> int -> Named) (bodies: SyntaxNode list) =
+/// locals has the names declared in it, without an @. isLocal tells whether a
+/// name is a local where it stands, and named what any other name stands for.
+/// siblings has the names of the local functions a local function's body can
+/// see, and is None for any other body.
+let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal: string -> SyntaxNode -> bool) (named: SyntaxNode -> string -> int -> Named) (bodies: SyntaxNode list) =
     let b = Terms.Builder ()
     let leaf text (t: SyntaxToken) flags =
         let node = b.Add (t.SpanStart, t.Span.Length)
@@ -1131,18 +1178,41 @@ let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool)
         if naming = 0 && mayBeMethodGroup root then
             b.RunsLater ()
             b.Tell (Access.Mutates, Terms.Instance)
+    let targetOf text meaning =
+        match meaning with
+        | Data
+        | MaybeMethod -> Terms.Outside (Terms.label text)
+        | OwnType -> Terms.Instance
+        | OtherType full -> Terms.Outside (Terms.label full)
+        | Namespace space -> Terms.Outside (Terms.label (space.ToDisplayString ()))
     /// Tells what the code around root, a name that is no local, does to what it names.
     let outside (root: SyntaxNode) (name: SimpleNameSyntax) =
-        let place text = instance root (Terms.Outside (Terms.label text))
         let text = name.Identifier.ValueText
-        match named root text name.Arity with
-        | Data -> place text
-        | OwnType -> instance root Terms.Instance
-        | OtherType full -> place full
-        | Namespace space -> place (space.ToDisplayString ())
-        | MaybeMethod ->
-            place text
-            handedOn root
+        let meaning = named root text name.Arity
+        instance root (targetOf text meaning)
+        if meaning = MaybeMethod then handedOn root
+    let parameters =
+        bodies
+        |> List.tryPick (fun body ->
+            body.Ancestors () |> Seq.tryPick tryUnbox<LocalFunctionStatementSyntax>)
+        |> Option.map (fun f -> f.ParameterList.Parameters |> Seq.map _.Identifier.ValueText |> Set.ofSeq)
+        |> Option.defaultValue Set.empty
+    let isSibling name = siblings |> Option.exists (Set.contains name)
+    /// Tells what the code around i does to what it names, a local declared
+    /// out of the body: a setter's value, an extension block's receiver or a
+    /// local that this body, a local function's, captures.
+    let declaredAround (i: IdentifierNameSyntax) =
+        let name = i.Identifier.ValueText
+        if siblings.IsSome then
+            // other code reaches it as it does a field, and what it holds, as a
+            // delegate, may change this: so it is part of this
+            instance i (Terms.Outside (Terms.label name))
+            if naming = 0 then b.Tell (Access.Reads, Terms.Instance)
+            if isSibling name then handedOn i
+        elif naming = 0 then
+            let place = Terms.LocalNamed (Terms.label (Terms.localText name))
+            b.Tell (Access.Reads, place)
+            local i place
     let rec build (at: SyntaxNode) (n: SyntaxNode) =
         LargeStack.guard ()
         let hole = if valuePosition at then TermFlags.Hole else TermFlags.None
@@ -1157,8 +1227,12 @@ let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool)
             let name = i.Identifier.ValueText
             let node = b.Add (i.Identifier.SpanStart, i.Identifier.Span.Length)
             if not (isLocal name i) then
-                b.NamesMember (node, Terms.label name)
-                if named i name 0 = MaybeMethod then handedOn i
+                let meaning = named i name 0
+                b.NamesMember (node, targetOf name meaning)
+                if meaning = MaybeMethod then handedOn i
+            else
+                if siblings.IsSome && not (parameters.Contains name) then b.MayCapture (node, Terms.label name)
+                if isSibling name then handedOn i
             b.Finish (node, Terms.label (Terms.localText name), 0, TermFlags.Local ||| hole)
             if naming = 0 then local n (Terms.LocalAt i.Identifier.SpanStart)
         | _ ->
@@ -1187,12 +1261,12 @@ let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool)
                 if naming = 0 && not (onReceiver call) then b.Tell (Access.Mutates, Terms.Instance)
             | :? LabeledStatementSyntax -> b.Exit Exits.Entered
             | :? SimpleNameSyntax as i when not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) && not (match i with :? IdentifierNameSyntax as name -> namesOther name | _ -> false) ->
-                outside n i
-                // locals has names as declared, @ and all, which a use may leave out
-                if naming = 0 && locals.Contains ("@" + i.Identifier.ValueText) then
-                    let place = Terms.LocalNamed (Terms.label (Terms.localText i.Identifier.ValueText))
-                    b.Tell (Access.Reads, place)
-                    local n place
+                match i with
+                | :? IdentifierNameSyntax as name when isLocal name.Identifier.ValueText name -> declaredAround name
+                | _ -> outside n i
+            | :? MemberAccessExpressionSyntax as m when isInstance m.Expression ->
+                // base's or an interface's member may be a method where the type around has data of its name
+                if not (isPlainThis m.Expression) || named m m.Name.Identifier.ValueText m.Name.Arity <> Data then handedOn m
             | :? ThisExpressionSyntax
             | :? BaseExpressionSyntax -> instance n Terms.Instance
             | _ -> ()
@@ -1205,8 +1279,8 @@ let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool)
                         // whoever calls it may run its writes to this and the locals it captures
                         b.RunsLater ()
                         b.Tell (Access.Mutates, Terms.Instance)
-                        for name in child.DescendantTokens () |> Seq.filter (fun t -> t.IsKind SyntaxKind.IdentifierToken) |> Seq.map _.ValueText |> Seq.distinct do
-                            if locals.Contains name then
+                        for name, t in child.DescendantTokens () |> Seq.filter (fun t -> t.IsKind SyntaxKind.IdentifierToken) |> Seq.map (fun t -> t.ValueText, t) |> Seq.distinctBy fst do
+                            if locals.Contains name || isLocal name t.Parent then
                                 let place = Terms.LocalNamed (Terms.label (Terms.localText name))
                                 b.Tell (Access.Rebinds, place)
                                 b.Tell (Access.Mutates, place)
@@ -1272,7 +1346,7 @@ let private termOf (locals: Set<string>) (isLocal: string -> SyntaxNode -> bool)
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf model named statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -1290,7 +1364,7 @@ let private unitOf fieldsOf model named statics (marks: Set<string>) (n: SyntaxN
         |> List.filter (isNull >> not)
         |> List.collect (tokensOf helperSpans)
     let ls = locals n
-    let isLocal = isLocalAt model n
+    let isLocal = isLocalIn n
     let owner, fields = fieldsOf n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
@@ -1315,7 +1389,7 @@ let private unitOf fieldsOf model named statics (marks: Set<string>) (n: SyntaxN
       BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf isLocal fields n) (bodyCode helperSpans n)
       Forwards = forwards n
       Spellings = Map.empty
-      Term = Some (termOf ls isLocal named (bodyNodes n))
+      Term = Some (termOf (ls |> Set.map _.TrimStart('@')) (siblings n) isLocal named (bodyNodes n))
       References =
         let declared = declaredToken n |> Option.map token
         let own (t: Token) = declared |> Option.exists (fun d -> d.Line = t.Line && d.Column = t.Column)
@@ -1540,7 +1614,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) model (namedIn model) (staticsOf nodes) marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes
