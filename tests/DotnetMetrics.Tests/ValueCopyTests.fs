@@ -133,6 +133,12 @@ let tests =
             let total, summed = property "total", property "summed"
             Check.equal (repeated (analyze $"module M\ntype A(xs: int list) =\n{total}type B(xs: int list) =\n{summed}")) [ [ "M.A.total"; "M.B.summed" ] ] ""
         }
+        test "bodies that are a loop are copies whatever the loop calls its variable" {
+            let loop i = $"\n        for {i} = 0 to 10 do\n            printfn \"%%d %%d\" {i} ({i} * 2 + 1)\n            System.Console.WriteLine ({i} + 40)\n"
+            let i, j = loop "i", loop "j"
+            Check.equal (repeated (analyze $"module M\nlet a ={i}let b ={j}")) [ [ "M.a"; "M.b" ] ] "values"
+            Check.equal (repeated (analyze $"module M\ntype T () =\n    member _.A ={i}    member _.B ={j}")) [ [ "M.T.A"; "M.T.B" ] ] "properties"
+        }
         test "copied tables of constants aren't reported" {
             let rows = [ for i in 1 .. 20 -> $"    {{ Name = \"n{i}\"; Id = \"i{i}\" |> Guid.Parse; Size = {i} }}" ] |> String.concat "\n"
             let r = analyze $"module M\nlet a = [\n{rows}\n  ]\nlet b = [\n{rows}\n  ]\n"
@@ -204,6 +210,55 @@ let tests =
         test "tests made by a local wrapper named like the form are read" {
             let source = "module M\nopen Expecto\n[<Tests>]\nlet a = testList \"a\" [\n    let testCase name f = testCase name (fun () -> setup (); f ())\n    testCase \"one\" (fun () -> Expect.isTrue true \"\")\n  ]\n"
             Check.equal (analyzeWith true source).Tests.Cases.Length 1 ""
+        }
+        test "what the file declares under a form's name makes no tests" {
+            let kinds source = (fsharp source).Values |> List.map (fun v -> v.SimpleName, v.Kind)
+            let uses = "names |> List.map (fun n -> test n)"
+            for what, source, kind in
+                [ "a function of the module", $"module M\nopen Expecto\nlet test n = n + 1\nlet a = {uses}\n", "value"
+                  "a lambda of the module", $"module M\nopen Expecto\nlet test = fun n -> n + 1\nlet a = {uses}\n", "value"
+                  "one around a nested module", $"module M\nopen Expecto\nlet test n = n + 1\nmodule N =\n    let a = {uses}\n", "value"
+                  "one of a namespace's module", $"namespace S\nopen Expecto\nmodule M =\n    let test n = n + 1\n    let a = {uses}\n", "value"
+                  "one of a recursive module", $"module rec M\nopen Expecto\nlet a = {uses}\nlet test n = n + 1\n", "value"
+                  "one bound with the value", $"module M\nopen Expecto\nlet rec a = {uses}\nand test n = n + 1\n", "value"
+                  "a function of the class", $"module M\nopen Expecto\ntype T () =\n    let test n = n + 1\n    let a = {uses}\n", "value"
+                  "a parameter of the class", $"module M\nopen Expecto\ntype T (test: int -> int) =\n    let a = {uses}\n", "value"
+                  "one declared later", $"module M\nopen Expecto\nlet a = {uses}\nlet test n = n + 1\n", "test"
+                  "one of another module", $"module M\nopen Expecto\nmodule N =\n    let test n = n + 1\nlet a = {uses}\n", "test"
+                  "one the framework opened later hides", $"module M\nlet test n = n + 1\nopen Expecto\nlet a = {uses}\n", "test"
+                  "a wrapper of a form", $"module M\nopen Expecto\nlet test n = testCase n (fun () -> ())\nlet a = {uses}\n", "test"
+                  "an alias of a form", $"module M\nopen Expecto\nlet test = testCase\nlet a = {uses}\n", "test"
+                  "a wrapper of a form named by its module", $"module M\nopen Expecto\nlet test n = Tests.testCase n ignore\nlet a = {uses}\n", "test"
+                  "a composition with a form", $"module M\nopen Expecto\nlet test = prefix >> testCase\nlet a = {uses}\n", "test"
+                  "a wrapper of a test's label", $"module M\nopen Expecto\nlet test n = TestLabel (n, TestCase (Sync ignore, Normal), Normal)\nlet a = {uses}\n", "test"
+                  "a wrapper of a function that makes tests", $"module M\nopen Expecto\nlet make n = testCase n ignore\nlet test n = make n\nlet a = {uses}\n", "test"
+                  "wrappers in a recursive module", $"module rec M\nopen Expecto\nlet a = {uses}\nlet test n = testCase n ignore\nlet testCase n f = Expecto.testCase n f\n", "test"
+                  "a function that only calls itself", $"module M\nopen Expecto\nlet rec test n = if n > 0 then test (n - 1) else 0\nlet a = {uses}\n", "value"
+                  "a typed lambda in parentheses", $"module M\nopen Expecto\nlet (test: int -> int) = fun n -> n + 1\nlet a = {uses}\n", "value"
+                  "one a second framework hides", $"module M\nopen Fuchu\nlet test n = n + 1\nopen Expecto\nlet a = {uses}\n", "test"
+                  "a function under another name that makes tests", "module M\nopen Expecto\nlet make n = testCase n ignore\nlet a = names |> List.map (fun n -> make n)\n", "test"
+                  "such a function redeclared", "module M\nopen Expecto\nlet make n = testCase n ignore\nmodule N =\n    let make n = n + 1\n    let a = names |> List.map (fun n -> make n)\n", "value"
+                  "a builder of tests", $"module M\nopen Expecto\nlet test n = TestCaseBuilder (n, Normal)\nlet a = {uses}\n", "test"
+                  "a wrapper of a test's case named by its type", $"module M\nopen Expecto\nlet test n = Test.TestCase (Sync ignore, n)\nlet a = {uses}\n", "test"
+                  "a marked value's name", "module M\nopen Expecto\n[<Tests>]\nlet all = Helpers.build ()\nlet a = names |> List.map (fun n -> n, all)\n", "test"
+                  "a union case", "module M\nopen Expecto\ntype Kind = TestCase | Suite\nlet a = names |> List.map (fun n -> n, TestCase)\n", "value"
+                  "a type", "module M\nopen Expecto\ntype TestList (n: int) = class end\nlet a = names |> List.map (fun n -> TestList n)\n", "value"
+                  "a union case of a recursive module", "module rec M\nopen Expecto\nlet a = names |> List.map (fun n -> n, TestCase)\ntype Kind = TestCase | Suite\n", "value"
+                  "the label of a named argument", "module M\nopen Expecto\nlet a = names |> List.map (fun n -> Order (test = n))\n", "value"
+                  "one the form is qualified past", "module M\nopen Expecto\nlet test n = n + 1\nlet a = names |> List.map (fun n -> Expecto.test n)\n", "test" ] do
+                Check.equal (kinds source |> List.filter (fst >> (=) "a")) [ "a", kind ] what
+        }
+        test "a value whose helper makes tests is test code" {
+            let suite name = $"let {name} =\n    let make name = testCase name (fun () -> Expect.equal (name + \"x\") \"ax\" \"same\")\n    names |> List.map make |> List.rev |> List.truncate 2 |> List.append others\n"
+            let source = "module M\nopen Expecto\n" + suite "a" + suite "b"
+            Check.equal ((fsharp source).Values |> List.map _.Kind) [ "test"; "test" ] ""
+            let values r = repeated r |> List.filter (List.contains "M.a")
+            Check.isEmpty (values (analyze source)) "left out by default"
+            Check.equal (values (analyzeWith true source)) [ [ "M.a"; "M.b" ] ] "compared with IncludeTests"
+            let nested = "module M\nopen Expecto\nlet a =\n    let outer names =\n        let make name = testCase name (fun () -> ())\n        names |> List.map make\n    outer names\n"
+            Check.equal ((fsharp nested).Values |> List.map _.Kind) [ "test" ] "a helper in a helper"
+            let plain = "module M\nopen Expecto\nlet a =\n    let make test = test 1\n    names |> List.map make\n"
+            Check.equal ((fsharp plain).Values |> List.map _.Kind) [ "value" ] "a helper that calls its parameter"
         }
         test "values in test files follow IncludeTests" {
             let files = [ "tests/A.fs", $"module A\nlet version ={versionBody}"; "tests/B.fs", $"module B\nlet version ={versionBody}" ]
