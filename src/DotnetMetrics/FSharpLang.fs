@@ -328,8 +328,8 @@ let private boundName (o: obj) =
         | _ -> None
     | _ -> None
 
-/// Every name a pattern under o binds, as locals.
-let private boundNames (o: obj) = everything (fun _ -> true) o |> Seq.choose boundName |> Set.ofSeq
+/// Every name o or a pattern under it binds, as locals.
+let private boundNames (o: obj) = Seq.append [ o ] (everything (fun _ -> true) o) |> Seq.choose boundName |> Set.ofSeq
 
 /// The types a tree writes, which the traversal skips, outermost only.
 let private typesIn (tree: ParsedInput) =
@@ -986,7 +986,14 @@ type private Form =
 
 /// A test framework that writes tests as values: the module its functions
 /// sit in, the text its runner joins labels with, and its forms by name.
-type private ValueTests = { Module: string; Joiner: string; Forms: Map<string, Form> }
+type private ValueTests =
+    { Module: string
+      Joiner: string
+      Forms: Map<string, Form>
+      /// What else makes tests, though none are read from it.
+      Others: Set<string> }
+
+let private testTypes = [ "TestCase"; "TestList"; "TestLabel"; "TestCaseBuilder" ]
 
 let private expecto =
     let cases =
@@ -1004,7 +1011,15 @@ let private expecto =
               yield "testList", Group false
               yield "ftestList", Group false
               yield "ptestList", Group true
-              yield "testSequenced", Sequenced ] }
+              yield "testSequenced", Sequenced ]
+      Others =
+        set
+            [ yield! testTypes
+              yield! [ "TestAsyncBuilder"; "TestTaskBuilder"; "testFixture"; "testFixtureAsync"; "testFixtureTask"; "testParam"; "testLabel"; "testSequencedGroup" ]
+              for name in [ "testCaseWithCancel"; "testTheory"; "testTheoryAsync"; "testTheoryTask" ] do
+                  yield name
+                  yield "f" + name
+                  yield "p" + name ] }
 
 let private fuchu =
     { Module = "Fuchu"
@@ -1015,7 +1030,8 @@ let private fuchu =
               "testCase", Case (0, false, false)
               "testProperty", Case (0, true, false)
               "testPropertyWithConfig", Case (1, true, false)
-              "testList", Group false ] }
+              "testList", Group false ]
+      Others = set (testTypes @ [ "testFixture"; "testParam"; "testLabel" ]) }
 
 /// The modules and namespaces declarations open, in order, those in nested modules included.
 let rec private opened (ds: SynModuleDecl list) : string seq =
@@ -1250,7 +1266,10 @@ type private Context =
       /// The attributes on those modules and types.
       TypeAttributes: AttributeUse list
       /// The framework [<Tests>] values hold tests of, if the file opens one.
-      ValueTests: ValueTests option }
+      ValueTests: ValueTests option
+      /// Whether names the file's modules and classes declare make tests: those
+      /// that do, and those that hide one that does.
+      TestNames: Map<string, bool> }
 
 /// Where the tokens of a body name fields of the type around it, its instance,
 /// or something outside the scope of a local of that name.
@@ -1968,8 +1987,8 @@ let private label (e: SynExpr) =
     | _ -> None
 
 /// The form an expression applies and its arguments, a pipe's function applied
-/// to what it pipes. A name isLocal tells of is no form.
-let private applied isLocal (v: ValueTests) (e: SynExpr) =
+/// to what it pipes.
+let private applied (v: ValueTests) (e: SynExpr) =
     let head, args =
         match e with
         | Infix ("op_PipeLeft", f, a)
@@ -1978,7 +1997,7 @@ let private applied isLocal (v: ValueTests) (e: SynExpr) =
             head, args @ [ a ]
         | _ -> curried e
     match head with
-    | SynExpr.Ident i when not (isLocal i) -> Some i.idText
+    | SynExpr.Ident i -> Some i.idText
     | SynExpr.LongIdent (longDotId = SynLongIdent (id = [ q; i ])) when q.idText = v.Module -> Some i.idText
     | _ -> None
     |> Option.bind v.Forms.TryFind
@@ -2025,7 +2044,7 @@ let private valueCases (v: ValueTests) (root: SynExpr) =
     let rec read labels pending scope (e: SynExpr) =
         LargeStack.guard ()
         let e = stripTyped e
-        match applied (fun (_: Ident) -> false) v e with
+        match applied v e with
         | Some (Sequenced, [ inner ]) -> read labels pending scope inner
         | Some (Group p, [ name; list ]) when (label name).IsSome ->
             match items list with
@@ -2146,14 +2165,88 @@ let rec private holdsCode (e: SynExpr) =
         not lets.IsEmpty || items |> List.exists holdsCode
     | _ -> children e |> List.exists holdsCode
 
-/// Does a value make tests that aren't units: marked, or applying a form of
-/// the framework the file opens?
+/// What an expression and the helpers in it name that isn't local: names on
+/// their own, and whether a test form or its like is named by its module.
+let private outerNames (ctx: Context) (v: ValueTests) (e: SynExpr) =
+    let names = Collections.Generic.HashSet<string> ()
+    let mutable qualified = false
+    let pending = Collections.Generic.Stack<SynExpr> [ e ]
+    while pending.Count > 0 do
+        let e = pending.Pop ()
+        match e with
+        | SynExpr.Ident i ->
+            let line, column = i.idRange.StartLine, i.idRange.StartColumn + 1
+            if not (ctx.Labels.Contains (line, column)) && (boundAt ctx.Binders i.idText line column).IsNone then names.Add i.idText |> ignore
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when ids.Length > 1 ->
+            let last = ids[ids.Length - 1].idText
+            let owner = ids[ids.Length - 2].idText
+            if (owner = v.Module || owner = "Tests" || owner = "Test") && (v.Forms.ContainsKey last || v.Others.Contains last) then qualified <- true
+        | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter isHelperBinding |> List.iter (bindingExpr >> pending.Push)
+        | _ -> ()
+        children e |> List.iter pending.Push
+    names, qualified
+
+let private isTestName (ctx: Context) (v: ValueTests) name =
+    match ctx.TestNames.TryFind name with
+    | Some makes -> makes
+    | None -> v.Forms.ContainsKey name || v.Others.Contains name
+
+let private namesTests (ctx: Context) v e =
+    let names, qualified = outerNames ctx v e
+    qualified || names |> Seq.exists (isTestName ctx v)
+
+/// Does a value make tests that aren't units: marked, or naming what makes them?
 let private makesTests (ctx: Context) (b: SynBinding) =
-    let isLocal (i: Ident) = (boundAt ctx.Binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)).IsSome
     attributeNames b |> List.contains "Tests"
-    || (match ctx.ValueTests with
-        | Some v -> bindingExpr b |> gather (applied isLocal v >> Option.filter (snd >> List.isEmpty >> not) >> Option.toList) |> List.isEmpty |> not
-        | None -> false)
+    || ctx.ValueTests |> Option.exists (fun v -> namesTests ctx v (bindingExpr b))
+
+/// ctx where names make tests or don't.
+let private naming makes names (ctx: Context) =
+    match ctx.ValueTests with
+    | Some v -> { ctx with TestNames = names |> Seq.filter (fun n -> isTestName ctx v n <> makes) |> Seq.fold (fun known n -> Map.add n makes known) ctx.TestNames }
+    | None -> ctx
+
+let private declaredNames (SynBinding (headPat = head) as b) =
+    match headName head with
+    | Some name when hasArgs b -> [ name ]
+    | _ -> List.ofSeq (patternNames true head)
+
+/// ctx after bindings that see each other: those make tests that name what
+/// does, directly or through one another.
+let private namingTogether (bs: SynBinding list) (ctx: Context) =
+    match ctx.ValueTests with
+    | None -> ctx
+    | Some v ->
+        let ctx = ctx |> naming false (bs |> Seq.collect declaredNames)
+        let read = bs |> List.map (fun b -> b, outerNames ctx v (bindingExpr b))
+        let users =
+            read
+            |> Seq.collect (fun (b, (names, _)) -> names |> Seq.map (fun n -> n, b))
+            |> Seq.groupBy fst
+            |> Seq.map (fun (n, uses) -> n, uses |> Seq.map snd |> List.ofSeq)
+            |> dict
+        let making = Collections.Generic.HashSet<string> ()
+        let pending =
+            read
+            |> Seq.filter (fun (b, (names, qualified)) -> qualified || attributeNames b |> List.contains "Tests" || names |> Seq.exists (isTestName ctx v))
+            |> Seq.map fst
+            |> Collections.Generic.Stack
+        while pending.Count > 0 do
+            for name in declaredNames (pending.Pop ()) do
+                if making.Add name then
+                    match users.TryGetValue name with
+                    | true, bs -> bs |> List.iter pending.Push
+                    | _ -> ()
+        naming true making ctx
+
+/// ctx in and after a let of a module or class.
+let private declaring isRec (bs: SynBinding list) (ctx: Context) =
+    match ctx.ValueTests with
+    | None -> ctx, ctx
+    | Some _ when isRec ->
+        let after = namingTogether bs ctx
+        after, after
+    | Some _ -> ctx, bs |> List.fold (fun after b -> naming (makesTests ctx b) (declaredNames b) after) ctx
 
 /// A binding without arguments as copy search reads it, if it holds code. Not
 /// one whose tests are units already, nor a type's `do`.
@@ -2230,8 +2323,8 @@ let private memberUnits ctx container pinned (b: SynBinding) =
     unitsOf ctx container (memberKind b) (isPrivateBinding b) pinned b
 
 let rec private members ctx container (ms: SynMemberDefn list) =
-    ms
-    |> List.map (function
+    let read ctx m =
+        match m with
         | SynMemberDefn.Member (b, _) -> { empty with Units = memberUnits ctx container false b }
         | SynMemberDefn.GetSetMember (get, set, r, _) ->
             let accessors = (Option.toList get @ Option.toList set) |> List.map (memberUnits ctx container false)
@@ -2257,12 +2350,21 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                 | units -> units
                 |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine; EndColumn = r.EndColumn + 1 })
             { empty with Units = property @ (accessors |> List.collect List.tail) }
-        | SynMemberDefn.LetBindings (bindings = bs) -> letBindings ctx container true bs
         | SynMemberDefn.Interface (members = Some ms) ->
             let inner = members ctx container ms
             { inner with Units = inner.Units |> List.map (fun u -> { u with Pinned = true }) }
         | SynMemberDefn.AutoProperty (ident = ident; synExpr = e) -> topLevel ctx container [ Some ident.idText, e ]
-        | _ -> empty)
+        | _ -> empty
+    ms
+    |> List.mapFold
+        (fun ctx m ->
+            match m with
+            | SynMemberDefn.LetBindings (bindings = bs; isRecursive = isRec) ->
+                let within, after = declaring isRec bs ctx
+                letBindings within container true bs, after
+            | _ -> read ctx m, ctx)
+        ctx
+    |> fst
     |> List.fold (++) empty
 
 /// Constructor parameters and let values are reached by name, members and
@@ -2324,30 +2426,66 @@ let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typ
         | true, before -> { own with Qualified = own.Qualified + before.Qualified }
         | _ -> own
     ctx.FieldsOf[own.Owner] <- own
-    let ctx = { ctx with Fields = own }
+    let parameters =
+        match ctor with
+        | Some (SynMemberDefn.ImplicitCtor (ctorArgs = args)) -> List.ofSeq (patternNames true args)
+        | _ -> []
+    let ctx = { ctx with Fields = own } |> naming false parameters
     { members ctx inner all with Declares = [ name ] }
 
-let rec private decls ctx container (ds: SynModuleDecl list) =
-    ds
-    |> List.map (function
-        | SynModuleDecl.Let (_, bs, _) -> letBindings ctx container false bs
+/// The names a type is made by: its own and its union cases'.
+let private makerNames (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids); typeRepr = repr)) =
+    match repr with
+    | SynTypeDefnRepr.Simple (simpleRepr = SynTypeDefnSimpleRepr.Union (unionCases = cases)) -> (List.last ids).idText :: List.map caseName cases
+    | _ -> [ (List.last ids).idText ]
+
+let rec private decls ctx container isRec (ds: SynModuleDecl list) =
+    // in a recursive module, each name is in scope from the start
+    let start (ctx: Context) =
+        if isRec then
+            ctx
+            |> naming false (ds |> Seq.collect (function SynModuleDecl.Types (typeDefns = ts) -> List.collect makerNames ts | _ -> []))
+            |> namingTogether (ds |> List.collect (function SynModuleDecl.Let (bindings = bs) -> bs | _ -> []))
+        else ctx
+    let read (ctx: Context) d =
+        match d with
         | SynModuleDecl.Types (defns, _) -> defns |> List.map (typeDefn ctx container) |> List.fold (++) empty
-        | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (attributes = attrs; longId = ids); decls = inner) ->
+        | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (attributes = attrs; longId = ids); isRecursive = innerRec; decls = inner) ->
             let name = longName ids
             let full = if container = "" then name else container + "." + name
-            decls { ctx with Types = ctx.Types @ [ name ]; TypeAttributes = ctx.TypeAttributes @ attributeUses (rangeText ctx.Lines) attrs } full inner ++ { empty with Declares = [ name ]; Namespaces = [ full ] }
+            decls { ctx with Types = ctx.Types @ [ name ]; TypeAttributes = ctx.TypeAttributes @ attributeUses (rangeText ctx.Lines) attrs } full innerRec inner ++ { empty with Declares = [ name ]; Namespaces = [ full ] }
         | SynModuleDecl.Expr (e, _) -> topLevel ctx container [ None, e ]
         | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), _) -> { empty with Imports = [ longName ids ] }
         | SynModuleDecl.NamespaceFragment m -> moduleOrNamespace ctx m
-        | _ -> empty)
+        | _ -> empty
+    let isFramework (ids: Ident list) = [ expecto; fuchu ] |> List.exists (fun v -> v.Module = longName ids)
+    let withForms (ctx: Context) =
+        match ctx.ValueTests with
+        | Some v -> { ctx with TestNames = ctx.TestNames |> Map.filter (fun n _ -> not (v.Forms.ContainsKey n || v.Others.Contains n)) }
+        | None -> ctx
+    ds
+    |> List.mapFold
+        (fun ctx d ->
+            match d with
+            | SynModuleDecl.Let (isLetRec, bs, _) ->
+                let within, after = if isRec then ctx, ctx else declaring isLetRec bs ctx
+                letBindings within container false bs, after
+            | SynModuleDecl.Types (typeDefns = ts) when not isRec ->
+                let ctx = ctx |> naming false (ts |> Seq.collect makerNames)
+                read ctx d, ctx
+            | SynModuleDecl.Open (SynOpenDeclTarget.ModuleOrNamespace (SynLongIdent (id = ids), _), _) when isFramework ids ->
+                read ctx d, start (withForms ctx)
+            | _ -> read ctx d, ctx)
+        (start ctx)
+    |> fst
     |> List.fold (++) empty
 
-and private moduleOrNamespace ctx (SynModuleOrNamespace (longId = ids; kind = kind; decls = ds; attribs = attrs)) =
+and private moduleOrNamespace ctx (SynModuleOrNamespace (longId = ids; isRecursive = isRec; kind = kind; decls = ds; attribs = attrs)) =
     let full = longName ids
     let ctx =
         if kind.IsModule then { ctx with Namespace = longName (List.truncate (ids.Length - 1) ids); Types = [ (List.last ids).idText ]; TypeAttributes = attributeUses (rangeText ctx.Lines) attrs }
         else { ctx with Namespace = full; Types = []; Fields = FieldScope.empty; TypeAttributes = [] }
-    let inner = decls ctx (if kind.IsModule then full else "") ds
+    let inner = decls ctx (if kind.IsModule then full else "") isRec ds
     let declared =
         if kind.IsModule then
             { empty with Declares = [ (List.last ids).idText ]; Namespaces = [ full; longName (List.truncate (ids.Length - 1) ids) ] }
@@ -2531,7 +2669,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let labels = labelsIn resolved tree
     let binders = bindersIn tree
     let nameUses = nameUsesIn (fun i -> (boundAt binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)).IsSome) labels tree
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUses; Binders = binders; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUses; Binders = binders; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree; TestNames = Map.empty }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty
