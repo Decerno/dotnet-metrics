@@ -92,6 +92,43 @@ let tests =
         test "a parse error is reported" {
             Check.throws (fun () -> fsharp "module M\nlet x = (" |> ignore) ""
         }
+        test "a file with #elif parses" {
+            let file = fsharp "module M\n#if A\nlet a = 1\n#elif B\nlet b = 2\n#endif\nlet c x = if x then 1 else 2\n"
+            Check.equal (unitNamed "c" file).Cyclomatic 2 ""
+        }
+        test "an attribute on what a function returns pins it" {
+            let source = "module M\n[<return: MarshalAs(UnmanagedType.Bool)>]\nlet private kept (x: int) = x > 1\nlet private unused (x: int) = x > 1\n"
+            Check.equal ((fsharp source).Functions |> List.filter _.Pinned |> List.map _.SimpleName) [ "kept" ] ""
+        }
+        test "an attribute on a return type is not the function's" {
+            let source = "module M\nlet private unused (x: int) : [<MarshalAs(UnmanagedType.Bool)>] bool = x > 1\nlet f x : [<Test>] int = x + 1\n"
+            let functions = (fsharp source).Functions
+            Check.isEmpty (functions |> List.filter _.Pinned |> List.map _.SimpleName) "pinned"
+            Check.isTrue (functions |> List.forall _.TestFacts.IsNone) "a test"
+        }
+        test "a union case that let!, and! or use! takes apart is no local function" {
+            for pattern in [ "Ok x"; "Ok x : Result<int, string>"; "(Ok x : Result<int, string>)" ] do
+                let source = $"module M\nlet f work = async {{\n    let! {pattern} = if work = 1 then a else b\n    and! {pattern} = if work = 2 then a else b\n    return x\n}}\n"
+                let file = fsharp source
+                Check.equal (file.Functions |> List.map _.SimpleName) [ "f" ] pattern
+                Check.equal (unitNamed "f" file).Cyclomatic 3 pattern
+        }
+        test "a let! bound to a lambda is no local function" {
+            let file = fsharp "module M\nlet f x = reader {\n    let! g = fun y -> if y then 1 else 2\n    return g x\n}\n"
+            Check.equal (file.Functions |> List.map (fun u -> u.SimpleName, u.Cyclomatic)) [ "f", 2 ] ""
+        }
+        test "a union case that let! takes apart is not a function of the file" {
+            for pattern in [ "Foo v"; "Foo v : Other.T" ] do
+                let source =
+                    $"module A\nlet load work = async {{\n    let! {pattern} = work\n    return v\n}}\n"
+                    + "let f count n k = if n > 2 then Foo (count = n) else k (n * 3 + count - 1)\nlet g size n k = if n > 2 then Foo (size = n) else k (n * 3 + size - 1)\n"
+                Check.isEmpty (Core.analyzeFiles [ "A.fs", source ] Core.defaultOptions).RepeatedBodies pattern
+        }
+        test "names that were ML operators are names" {
+            for name in [ "land"; "lor"; "lxor"; "lsl"; "lsr"; "asr" ] do
+                let file = fsharp $"module M\nlet {name} a b = if a > b then a else b\nlet c = {name} 1 2\n"
+                Check.equal (unitNamed name file).Cyclomatic 2 name
+        }
         test "a parse error names the line and says it isn't F#" {
             let message = try fsharp "module M\nlet x = (" |> ignore; "" with e -> e.Message
             Check.isTrue (message.StartsWith "not valid F# at line ") message

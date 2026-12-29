@@ -8,6 +8,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- the tool's own, so restoring needs no network -->
-    <PackageReference Update="FSharp.Core" Version="10.0.115" />
+    <PackageReference Update="FSharp.Core" Version="10.1.403" />
   </ItemGroup>
 </Project>

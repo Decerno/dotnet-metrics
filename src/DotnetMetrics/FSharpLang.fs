@@ -22,6 +22,7 @@ open FSharpPlus
 open Microsoft.FSharp.Reflection
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Syntax
+open FSharp.Compiler.SyntaxTrivia
 open FSharp.Compiler.Text
 open FSharp.Compiler.Tokenization
 open DotnetMetrics.Syntax
@@ -31,7 +32,8 @@ open DotnetMetrics.Syntax
 let private checker = lazy (FSharpChecker.Create ())
 
 // as an application's last file, so one with no module declaration parses
-let private strict = { FSharpParsingOptions.Default with IsExe = true }
+// and in the newest language version, whichever the project sets
+let private strict = { FSharpParsingOptions.Default with IsExe = true; LangVersionText = "preview" }
 
 // What the compiler accepts behind a flag: FSharp.Core's inline IL and other
 // library-only constructs, and indentation that --strict-indentation- allows.
@@ -142,8 +144,17 @@ let rec private stripTyped =
 
 let private bindingExpr (SynBinding (expr = e)) = e
 
-let private hasArgs (SynBinding (headPat = head; expr = e)) =
+/// Is it a let!, use! or and!, whose head is a pattern and never a function's?
+let private isBangBinding (SynBinding (trivia = trivia)) =
+    match trivia.LeadingKeyword with
+    | SynLeadingKeyword.LetBang _
+    | SynLeadingKeyword.UseBang _
+    | SynLeadingKeyword.AndBang _ -> true
+    | _ -> false
+
+let private hasArgs (SynBinding (headPat = head; expr = e) as b) =
     match head with
+    | _ when isBangBinding b -> false
     | SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _)) -> true
     | _ ->
         match stripTyped e with
@@ -169,8 +180,15 @@ let private paramCount (SynBinding (headPat = head; expr = e)) =
         | SynExpr.MatchLambda _ -> 1
         | _ -> 0
 
-let private attributeNames (SynBinding (attributes = attrs)) =
-    attrs |> List.collect _.Attributes |> List.map (fun a -> attributeName (a.TypeName.LongIdent |> List.map _.idText |> String.concat "."))
+/// A binding's attributes, [<return: X>] included, which the syntax tree has
+/// among those on the type it returns.
+let private attributesOf (SynBinding (attributes = attrs; valData = SynValData (valInfo = SynValInfo (_, SynArgInfo (attributes = returned))))) =
+    let ofReturn (l: SynAttributeList) =
+        { l with Attributes = l.Attributes |> List.filter (fun a -> a.Target |> Option.exists (fun t -> t.idText = "return")) }
+    attrs @ List.map ofReturn returned
+
+let private attributeNames (b: SynBinding) =
+    attributesOf b |> List.collect _.Attributes |> List.map (fun a -> attributeName (a.TypeName.LongIdent |> List.map _.idText |> String.concat "."))
 
 let private isPrivateBinding (SynBinding (accessibility = access; headPat = head)) =
     let patternAccess =
@@ -217,7 +235,7 @@ let private bindingLead = set [ "let"; "rec"; "and"; "inline"; "private"; "inter
 let private children (e: SynExpr) =
     LargeStack.guard ()
     match e with
-    | SynExpr.LetOrUse (bindings = bs; body = body) ->
+    | SynExpr.LetOrUse { Bindings = bs; Body = body } ->
         (bs |> List.filter (isHelperBinding >> not) |> List.map bindingExpr) @ [ body ]
     | SynExpr.Lambda (parsedData = Some (_, body)) -> [ body ]
     | _ -> childExprs e
@@ -291,7 +309,7 @@ let rec private lloc (e: SynExpr) : int =
     let own =
         match e with
         | SynExpr.Sequential _ -> 1
-        | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter (isHelperBinding >> not) |> List.length
+        | SynExpr.LetOrUse { Bindings = bs } -> bs |> List.filter (isHelperBinding >> not) |> List.length
         | SynExpr.Match (clauses = cs)
         | SynExpr.MatchBang (clauses = cs)
         | SynExpr.MatchLambda (matchClauses = cs)
@@ -307,7 +325,7 @@ let rec private lloc (e: SynExpr) : int =
 let private helpersIn =
     gather (fun e ->
         match e with
-        | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter isHelperBinding
+        | SynExpr.LetOrUse { Bindings = bs } -> bs |> List.filter isHelperBinding
         | _ -> [])
 
 /// The name o binds, if it is a pattern that binds one.
@@ -600,7 +618,7 @@ let private declare (d: Declared) (o: obj) =
     match o with
     | :? SynBinding as b ->
         match b, memberKindOf b with
-        | SynBinding (headPat = SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]))), None -> d.Values.Add name.idText |> ignore
+        | SynBinding (headPat = SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]))), None when not (isBangBinding b) -> d.Values.Add name.idText |> ignore
         | SynBinding (headPat = SynPat.LongIdent (longDotId = SynLongIdent (id = [ self; _ ]))), Some _ -> d.Values.Add self.idText |> ignore
         | _ -> ()
     | :? SynMemberDefn as m ->
@@ -1207,7 +1225,7 @@ let private bindersIn (tree: ParsedInput) : Binders =
             patternNames false p |> Seq.iter (add Another [ c.Range ])
         | :? SynExpr as e ->
             match e with
-            | SynExpr.LetOrUse (isRecursive = isRec; bindings = bs; body = body) ->
+            | SynExpr.LetOrUse { IsRecursive = isRec; Bindings = bs; Body = body } ->
                 for SynBinding (headPat = head) as b in bs do
                     // one range for a recursive name: one for each binding would be quadratic
                     let ranges = if isRec then [ e.Range ] else [ head.Range; body.Range ]
@@ -1410,9 +1428,9 @@ let rec private invocations (text: range -> string) (e: SynExpr) : Invocation li
         | SynExpr.Paren (expr = inner) when outer.IsSome -> within outer inner
         | SynExpr.DoBang (expr = awaited; range = r)
         | SynExpr.YieldOrReturnFrom (expr = awaited; range = r) -> within (Some r) awaited
-        | SynExpr.LetOrUse (isBang = true; bindings = b :: ands; body = body; trivia = t) ->
+        | SynExpr.LetOrUse ({ Bindings = b :: ands; Body = body } as l) when l.IsBang ->
             let awaited = bindingExpr b
-            within (Some (Range.unionRanges t.LetOrUseKeyword awaited.Range)) awaited
+            within (Some (Range.unionRanges l.Range.StartRange awaited.Range)) awaited
             @ (ands |> List.collect (bindingExpr >> invocations text))
             @ invocations text body
         | _ -> children e |> List.collect (invocations text)
@@ -1486,6 +1504,18 @@ type private CaseInfo = { Case: string; Names: string array; Read: obj -> obj ar
 
 let private caseReaders = ConcurrentDictionary<Type, obj -> CaseInfo> ()
 
+/// A let or use, whose one field is a record, by what that record holds.
+let private letOrUse =
+    { Case = nameof SynExpr.LetOrUse
+      Names = [| "isRecursive"; "isUse"; "isFromSource"; "isBang"; "bindings"; "body" |]
+      Read =
+        function
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.LetOrUse l -> [| l.IsRecursive; l.IsUse; l.IsFromSource; l.IsBang; l.Bindings; l.Body |]
+            | _ -> [||]
+        | _ -> [||] }
+
 let private caseOf (o: obj) =
     let read =
         caseReaders.GetOrAdd (o.GetType (), Func<Type, obj -> CaseInfo> (fun t ->
@@ -1494,9 +1524,11 @@ let private caseOf (o: obj) =
                 let cases =
                     FSharpType.GetUnionCases (t, true)
                     |> Array.map (fun c ->
-                        { Case = c.Name
-                          Names = c.GetFields () |> Array.map _.Name
-                          Read = FSharpValue.PreComputeUnionReader (c, true) })
+                        if c.Name = letOrUse.Case then letOrUse
+                        else
+                            { Case = c.Name
+                              Names = c.GetFields () |> Array.map _.Name
+                              Read = FSharpValue.PreComputeUnionReader (c, true) })
                 fun o -> cases[tag o]
             elif FSharpType.IsRecord (t, true) then
                 let info = { Case = t.Name; Names = FSharpType.GetRecordFields (t, true) |> Array.map _.Name; Read = FSharpValue.PreComputeRecordReader (t, true) }
@@ -1554,7 +1586,7 @@ let private isBang (o: obj) =
     match o with
     | :? SynExpr as e ->
         match e with
-        | SynExpr.LetOrUse (isBang = true) -> true
+        | SynExpr.LetOrUse l -> l.IsBang
         | _ -> false
     | _ -> false
 
@@ -1596,7 +1628,7 @@ let rec private constText (text: range -> string) (c: SynConst) =
 /// where its scope does.
 let private movableLet (e: SynExpr) =
     match e with
-    | SynExpr.LetOrUse (isBang = false; isUse = false; bindings = [ _ ]) -> true
+    | SynExpr.LetOrUse ({ Bindings = [ _ ] } as l) -> not l.IsBang && not l.IsUse
     | _ -> false
 
 let private identifiers = Text.RegularExpressions.Regex (@"[\w']+", Text.RegularExpressions.RegexOptions.Compiled)
@@ -1895,7 +1927,8 @@ let private forwards (ctx: Context) (body: SynExpr) =
     isCall body
 
 let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit =
-    let (SynBinding (headPat = head; expr = body; attributes = attrLists)) = b
+    let (SynBinding (headPat = head; expr = body)) = b
+    let attrLists = attributesOf b
     let r = b.RangeOfBindingWithRhs
     let name = headName head |> Option.defaultValue "<binding>"
     let helperRanges = helpersIn body |> List.map _.RangeOfBindingWithRhs
@@ -2014,7 +2047,7 @@ let private statements (e: SynExpr) =
         | SynExpr.Sequential (expr1 = a; expr2 = b) ->
             pending.Push b
             pending.Push a
-        | SynExpr.LetOrUse (isBang = false; bindings = bs; body = body) ->
+        | SynExpr.LetOrUse ({ Bindings = bs; Body = body } as l) when not l.IsBang ->
             lets.AddRange bs
             pending.Push body
         | x -> found.Add x
@@ -2181,7 +2214,7 @@ let private outerNames (ctx: Context) (v: ValueTests) (e: SynExpr) =
             let last = ids[ids.Length - 1].idText
             let owner = ids[ids.Length - 2].idText
             if (owner = v.Module || owner = "Tests" || owner = "Test") && (v.Forms.ContainsKey last || v.Others.Contains last) then qualified <- true
-        | SynExpr.LetOrUse (bindings = bs) -> bs |> List.filter isHelperBinding |> List.iter (bindingExpr >> pending.Push)
+        | SynExpr.LetOrUse { Bindings = bs } -> bs |> List.filter isHelperBinding |> List.iter (bindingExpr >> pending.Push)
         | _ -> ()
         children e |> List.iter pending.Push
     names, qualified
@@ -2467,7 +2500,7 @@ let rec private decls ctx container isRec (ds: SynModuleDecl list) =
     |> List.mapFold
         (fun ctx d ->
             match d with
-            | SynModuleDecl.Let (isLetRec, bs, _) ->
+            | SynModuleDecl.Let (isRecursive = isLetRec; bindings = bs) ->
                 let within, after = if isRec then ctx, ctx else declaring isLetRec bs ctx
                 letBindings within container false bs, after
             | SynModuleDecl.Types (typeDefns = ts) when not isRec ->
@@ -2534,7 +2567,7 @@ let rec private throwsIn (e: SynExpr) : (SynExpr * bool) list =
     | SynExpr.MatchLambda _
     | SynExpr.ObjExpr _ -> []
     | SynExpr.TryWith (tryExpr = t) -> throwsIn t
-    | SynExpr.LetOrUse (bindings = bs; body = body) ->
+    | SynExpr.LetOrUse { Bindings = bs; Body = body } ->
         (bs |> List.filter (isHelperBinding >> not) |> List.collect (bindingExpr >> throwsIn)) @ throwsIn body
     | _ -> childExprs e |> List.collect throwsIn
 
