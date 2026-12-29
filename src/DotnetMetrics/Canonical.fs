@@ -121,6 +121,7 @@ let apply (r: Rewrites) (t: Term) =
     let labels = Array.copy t.Labels
     let flags = Array.copy t.Flags
     let folded = Array.copy t.Folded
+    let exits = Array.copy t.Exits
     let echoes = List<Echo> ()
     let rewritten = Dictionary<int, int array> ()
     let hashes = Array.zeroCreate<int64> n
@@ -305,7 +306,9 @@ let apply (r: Rewrites) (t: Term) =
                     let skeleton = own.ToArray ()
                     let kids = skeleton |> Array.map (fun j -> kidsOf j |> Array.map (fun k -> match into.TryGetValue k with | true, x -> x | _ -> k))
                     Array.iter2 (fun j ks -> rewritten[j] <- ks) skeleton kids
-                    for j in Array.rev skeleton do rehash j
+                    for j in Array.rev skeleton do
+                        rehash j
+                        exits[j] <- kidsOf j |> Array.fold (fun e k -> e ||| exits[k]) Exits.None
                     true
                 | None -> false
             | None -> false
@@ -336,6 +339,10 @@ let apply (r: Rewrites) (t: Term) =
         counts.Add ks.Length
         for j in ks.Length - 1 .. -1 .. 0 do todo.Push ks[j]
     let pick (xs: 'x array) = order |> Seq.map (fun i -> xs[i]) |> Array.ofSeq
+    let renumbered = Array.create n -1
+    order |> Seq.iteri (fun k i -> renumbered[i] <- k)
+    // what a dropped node's code does, its nearest kept ancestor's does
+    let rec kept i = if renumbered[i] >= 0 then renumbered[i] else kept parents.Value[i]
     { t with
         Labels = pick labels
         Children = counts.ToArray ()
@@ -343,4 +350,7 @@ let apply (r: Rewrites) (t: Term) =
         Starts = pick t.Starts
         Lengths = pick t.Lengths
         Folded = pick folded
-        Echoes = Array.append t.Echoes (echoes.ToArray ()) }
+        Echoes = Array.append t.Echoes (echoes.ToArray ())
+        Touches = t.Touches |> Array.map (fun f -> { f with Node = kept f.Node }) |> Array.sortBy _.Node
+        Unseen = t.Unseen |> Array.map kept |> Array.distinct |> Array.sort
+        Exits = pick exits }

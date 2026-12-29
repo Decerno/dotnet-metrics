@@ -1,0 +1,468 @@
+/// What statements do to the places they reach, as terms record it, and
+/// when one can move ahead of others.
+module DotnetMetrics.Tests.EffectsTests
+
+open Fuchu
+open FsCheck
+open DotnetMetrics
+open DotnetMetrics.Tests.Support
+
+let private local name = Terms.label (Terms.localText name)
+
+let private outer name = Outer (Terms.label name)
+
+let private effects (reads: Ref list) (rebinds: Ref list) (mutates: Ref list) =
+    { Effects.none with Reads = Array.ofList reads; Rebinds = Array.ofList rebinds; Mutates = Array.ofList mutates }
+
+/// Places of every kind, two of each but This, so that some overlap and some don't.
+let private places = [ Bound 1; Bound 2; Free (local "x"); Free (local "y"); This; outer "Total"; outer "Count" ]
+
+let private someOf (xs: 'a list) = Gen.subListOf xs |> Gen.map Array.ofList
+
+/// What a statement may do, as any front end could tell it.
+let private anyEffects =
+    gen {
+        let! reads = someOf places
+        let! declares = someOf [ Bound 1; Bound 2 ]
+        let! rebinds = someOf places
+        let! mutates = someOf places
+        let! exits = Gen.elements [ Exits.None; Exits.None; Exits.None; Exits.Leaves; Exits.Throws; Exits.Rethrows; Exits.MayThrow; Exits.Leaves ||| Exits.MayThrow ]
+        return { Reads = reads; Declares = declares; Rebinds = rebinds; Mutates = mutates; Exits = exits }
+    }
+
+/// What two statements do together.
+let private union (a: Effects) (b: Effects) =
+    { Reads = Array.append a.Reads b.Reads
+      Declares = Array.append a.Declares b.Declares
+      Rebinds = Array.append a.Rebinds b.Rebinds
+      Mutates = Array.append a.Mutates b.Mutates
+      Exits = a.Exits ||| b.Exits }
+
+/// A term of a scope holding the binder x, an inner scope binding x again, and uses of x around it.
+let private shadowing () =
+    let b = Terms.Builder ()
+    let leaf start flags = b.Finish (b.Add (start, 1), local "x", 0, flags)
+    let top = b.Add (0, 100)
+    leaf 0 TermFlags.Local
+    let scope = b.Add (10, 50)
+    leaf 10 (TermFlags.Local ||| TermFlags.Binder)
+    leaf 20 TermFlags.Local
+    let inner = b.Add (30, 20)
+    leaf 30 (TermFlags.Local ||| TermFlags.Binder)
+    leaf 40 TermFlags.Local
+    b.Finish (inner, Terms.label "Inner", 2, TermFlags.Scope)
+    leaf 55 TermFlags.Local
+    b.Finish (scope, Terms.label "Outer", 4, TermFlags.Scope)
+    leaf 70 TermFlags.Local
+    b.Finish (top, Terms.label "Top", 3, TermFlags.None)
+    b.Term
+
+/// Where each local leaf of a term reads, by where it starts.
+let private readsOf (t: Term) =
+    [ for touch in t.Touches do
+          if touch.Access = Access.Reads then t.Starts[touch.Node], touch.Ref ]
+
+/// A definition's term, and what each statement of its first block does.
+let private statementsIn path source name =
+    let t = (Core.analyzeSource path source |> unitNamed name).Term.Value
+    let ends = Terms.ends t
+    let kids k = [ let mutable c = k + 1 in for _ in 1 .. t.Children[k] do yield c; c <- ends[c] ]
+    t, [ for k in kids (t.Flags |> Array.findIndex (fun f -> f.HasFlag TermFlags.Sequence)) -> Terms.effects t ends k ]
+
+/// What each statement of a definition's first block does, as words: each
+/// local a body declares by its name and which binder of that name it is,
+/// as x#2, this as this, and any other name as itself.
+let private described path source name =
+    let t, effects = statementsIn path source name
+    let text label = let s = Terms.labelText label in if s.StartsWith "Local " then s.Substring 6 else s
+    let binders = t.Starts |> Array.indexed |> Array.filter (fun (i, _) -> t.Flags[i].HasFlag TermFlags.Binder)
+    let named (r: Ref) =
+        match r with
+        | Bound start ->
+            let i = binders |> Array.findIndex (fun (_, s) -> s = start)
+            let label = t.Labels[fst binders[i]]
+            let nth = binders[.. i] |> Array.filter (fun (j, _) -> t.Labels[j] = label) |> Array.length
+            $"{text label}#{nth}"
+        | Free label -> text label
+        | This -> "this"
+        | Outer label -> text label
+    [ for e in effects do
+          let words verb (refs: Ref array) = if refs.Length = 0 then [] else [ verb + " " + String.concat " " (refs |> Array.map named |> Array.sort) ]
+          let exits = if e.Exits = Exits.None then [] else [ $"exits {e.Exits}" ]
+          yield String.concat "; " (words "reads" e.Reads @ words "declares" e.Declares @ words "rebinds" e.Rebinds @ words "mutates" e.Mutates @ exits) ]
+
+/// What each statement of a C# method M does.
+let private csStatements parameters (statements: string list) =
+    described "A.cs" ("class A\n{\n    void M(" + parameters + ")\n    {\n" + String.concat "" [ for s in statements -> $"        {s}\n" ] + "    }\n}\n") "M"
+
+/// An async C# method M of a class with fields, its body these statements.
+let private csMethod parameters (statements: string list) =
+    "A.cs",
+    "class A\n{\n    object Total;\n    List<int> _items;\n    async Task M(" + parameters + ")\n    {\n"
+    + String.concat "" [ for s in statements -> $"        {s}\n" ] + "    }\n}\n"
+
+/// Can statement i of the body move ahead of statement j, or j of i?
+let private commuteIn (path, source) name i j =
+    let _, effects = statementsIn path source name
+    Effects.commutes effects[i] (effects[j]), Effects.commutes effects[j] (effects[i])
+
+/// A test that statements i and j of a body never trade places.
+let private apart label (file: string * string) name i j =
+    test label {
+        let ahead, behind = commuteIn file name i j
+        Check.isFalse ahead $"{snd file}: statement {i} ahead of {j}"
+        Check.isFalse behind $"{snd file}: statement {j} ahead of {i}"
+    }
+
+/// Unseen code that may change what the statement after it reads.
+let private csGaps =
+    let pair label (first: string) (reader: string) = apart $"C#: {label}" (csMethod "Order o, List<int> items, Log log, Task pending, Reader reader, object gate, Point point, (int, int) pair, Shape shape, int seed" [ first; reader ]) "M" 0 1
+    [ pair "a receiver's method may change what it is handed" "log.Write(items);" "var n = items.Count;"
+      pair "a method may change what it is handed through a member" "Save(o.Lines);" "var n = o.Lines.Count;"
+      pair "a constructor may change what it is handed" "var a = new Audit(items);" "var n = items.Count;"
+      pair "an await may change the task it awaits" "await pending;" "var done = pending.IsCompleted;"
+      pair "a foreach's enumerator may change what it enumerates" "foreach (var x in items) { }" "var n = items.Count;"
+      pair "a using's Dispose may change its resource" "using (reader) { }" "var closed = reader.IsClosed;"
+      pair "a lock may change what it locks" "lock (gate) { }" "var same = gate == o;"
+      pair "a query's operators may change their source" "var q = from x in items select x;" "var n = items.Count;"
+      pair "a collection expression's spread may change what it spreads" "List<int> c = [.. items];" "var n = items.Count;"
+      pair "a deconstruction's Deconstruct may change what it takes apart" "var (a, b) = point;" "var x = point.X;"
+      pair "a positional pattern's Deconstruct may change what it matches" "if (shape is Point(var x, var y)) { }" "var s = shape.Name;"
+      pair "a with expression's copy may change what it copies" "var p = point with { X = 1 };" "var x = point.X;"
+      pair "an event raised by ?. may change what its handlers are handed" "Changed?.Invoke(this, items);" "var n = items.Count;"
+      pair "a call may throw, so a write moves past it no more" "items.Add(seed);" "o.Total = 1;"
+      apart "C#: a delegate may run a lambda's writes" (csMethod "Order o" [ "var count = 0;"; "Action bump = () => count++;"; "bump();"; "var c = count;" ]) "M" 2 3
+      apart "C#: a local function may write what it captures" (csMethod "Order o" [ "var count = 0;"; "Bump();"; "var c = count;"; "void Bump() => count++;" ]) "M" 1 2 ]
+
+/// Statements that never trade places, though what parts them isn't plain to see.
+let private csApart =
+    let parameters = "Order o, Order p, List<int> items, int seed, Runner runner, bool flag, object x, Point point, int k"
+    let at i j label statements = apart $"C#: {label}" (csMethod parameters statements) "M" i j
+    let pair = at 0 1
+    [ // writes through more than a path
+      pair "a cast's member is written" [ "((Order)x).Total = 1;"; "var n = ((Order)x).Total;" ]
+      pair "an as cast's member is written" [ "(x as Order).Total = 1;"; "var n = (x as Order).Total;" ]
+      pair "either branch's member is written" [ "(flag ? o : p).Total = 1;"; "var n = p.Total;" ]
+      pair "either side of a ??'s member is written" [ "(o ?? p).Total++;"; "var n = p.Total;" ]
+      pair "any arm's member is written" [ "(k switch { 1 => o, _ => p }).Total = 1;"; "var n = p.Total;" ]
+      pair "either ref is written" [ "(flag ? ref seed : ref k) = 1;"; "var n = k;" ]
+      pair "an assigned value's member is written" [ "(o = p).Total = 1;"; "var n = p.Total;" ]
+      pair "a member past ?. and parentheses is written" [ "(o?.Inner).Total = 1;"; "var n = o.Inner.Total;" ]
+      pair "a member of an array's element is written" [ "(new[] { o, p })[0].Total = 1;"; "var n = p.Total;" ]
+      pair "a cast's member is written in a deconstruction" [ "(((Order)x).Total, seed) = (1, 2);"; "var n = ((Order)x).Total;" ]
+      at 1 2 "what a pointer refers to is written" [ "int* q = null;"; "*q = 1;"; "var n = *q;" ]
+      pair "what a worked out address refers to is written" [ "*(q + 1) = 1;"; "var n = q[1];" ]
+      pair "a member of an anonymous object's member is written" [ "new { A = o }.A.Total = 1;"; "var n = o.Total;" ]
+      pair "a member through an address is written" [ "(&point)->X = 1;"; "var n = point.X;" ]
+      pair "a generic type's static member is written" [ "Cache<int>.Count = 1;"; "var n = Cache<int>.Count;" ]
+      pair "a member is written from the root namespace" [ "global::Cfg.Count = 1;"; "var n = global::Cfg.Count;" ]
+      pair "the type's own static member is written by its name" [ "A.Total = 1;"; "var n = Total;" ]
+      // declarations that can't move
+      pair "an out variable of an if that returns" [ "if (!int.TryParse(k, out var v)) return;"; "var n = v;" ]
+      pair "a pattern's variable of an if that returns" [ "if (x is not Order ord) return;"; "var n = ord.Total;" ]
+      pair "a constant" [ "const int z = 3;"; "var n = z;" ]
+      pair "a using's variable" [ "using var r = runner;"; "var n = r.Count;" ]
+      pair "a ref local" [ "ref var r = ref items.X;"; "var n = r;" ]
+      pair "a local that a local function captures" [ "var c = 0;"; "var n = c;"; "void B() => c++;" ]
+      // code that runs later
+      at 1 2 "a delegate runs a lambda's calls" [ "Action a = () => items.Add(1);"; "a();"; "var n = items.Count;" ]
+      at 1 2 "a handler runs a lambda's calls" [ "runner.Done += () => items.Add(1);"; "runner.Run();"; "var n = items.Count;" ]
+      at 1 2 "a delegate reads what its lambda does" [ "Func<int> a = () => seed + 1;"; "var z = a();"; "seed = 2;" ]
+      at 2 3 "a query's code runs where it is enumerated" [ "var c = 0;"; "var q = from i in items select (c = i);"; "q.ToList();"; "var n = c;" ]
+      at 1 2 "a query's calls run where it is enumerated" [ "var q = from i in items where o.Take(i) select i;"; "q.ToList();"; "var n = o.Total;" ]
+      // code that reaches this
+      pair "a method handed on changes this" [ "items.ForEach(Add);"; "var n = Total;" ]
+      pair "a method handed on through this changes it" [ "items.ForEach(this.Add);"; "var n = Total;" ]
+      pair "a generic method handed on changes this" [ "runner.Run(Go<int>);"; "var n = Total;" ]
+      at 1 2 "a method that handles an event changes this" [ "runner.Done += Add;"; "runner.Run();"; "var n = Total;" ]
+      pair "a local function handed on changes this" [ "items.ForEach(Bump);"; "var n = Total;"; "void Bump(int i) { Total = i; }" ]
+      pair "whoever enumerates may change this" [ "yield return 1;"; "var n = Total;" ]
+      pair "whoever enumerates may change what is yielded" [ "yield return items;"; "var n = items.Count;" ]
+      pair "others may change this during an await" [ "await Task.Yield();"; "var n = Total;" ]
+      at 1 2 "a method added to a delegate changes this" [ "runner.H = runner.H + Add;"; "runner.Run();"; "var n = Total;" ]
+      pair "a method handed on with ! changes this" [ "items.ForEach(Add!);"; "var n = Total;" ]
+      at 1 2 "a method handed on changes this, though a local elsewhere has its name" [ "{ int Add = 0; }"; "items.ForEach(Add);"; "var n = Total;" ]
+      pair "a delegate's DynamicInvoke may change this" [ "Changed.DynamicInvoke(1);"; "var n = Total;" ]
+      pair "a delegate's Invoke may change this" [ "Changed.Invoke(1);"; "var n = Total;" ]
+      pair "an event's Invoke may change this" [ "Changed?.Invoke(1);"; "var n = Total;" ]
+      // names
+      pair "a local declared with an @ is read" [ "var @event = o;"; "var n = @event.X;" ]
+      pair "an out variable declared with an @ is read" [ "o.Get(out var @params);"; "var n = @params.X;" ]
+      pair "a local declared with an @ is written" [ "var @new = 1;"; "@new++;" ]
+      at 1 2 "a field named as a local of another block" [ "{ int Total = 0; }"; "Total = 2;"; "var n = this.Total;" ]
+      at 1 2 "a field named as a lambda's parameter" [ "items.ForEach(Total => {});"; "Total = 2;"; "var n = this.Total;" ]
+      // jumps and exceptions
+      pair "a goto may run a label's statement again" [ "seed++;"; "again: k++;" ]
+      pair "a switch expression may throw where no arm fits" [ "var n = k switch { 1 => 2 };"; "seed = 1;" ]
+      pair "checked code may throw" [ "var z = checked(seed + k);"; "o.Total = 1;" ]
+      pair "an array's size may be negative" [ "var z = new int[k];"; "seed = 1;" ]
+      pair "a nested deconstruction may change what it takes apart" [ "(seed, (k, flag)) = (1, point);"; "var n = point.X;" ] ]
+
+/// Each statement and what it does, as described has it.
+let private table (rows: (string * string) list) describe =
+    Check.equal (describe (List.map fst rows)) (List.map snd rows) ""
+
+[<Tests>]
+let tests =
+    testList "effects" [
+        test "This overlaps every Outer place, which overlap only themselves" {
+            Check.isTrue (Ref.overlaps This (outer "Total")) ""
+            Check.isTrue (Ref.overlaps (outer "Total") This) ""
+            Check.isFalse (Ref.overlaps (outer "Total") (outer "Count")) ""
+            Check.isFalse (Ref.overlaps (Bound 3) (Free (local "x"))) ""
+            Check.isFalse (Ref.overlaps (Bound 3) (Bound 4)) "two binders of one name"
+            Check.isFalse (Ref.overlaps This (Free (local "x"))) "a local is no field"
+        }
+        test "a statement moves ahead of others only if neither changes what the other reads" {
+            let items, seed, log = Free (local "items"), Free (local "seed"), Free (local "log")
+            let prior = (effects [ items; seed; log ] [] [ log ])
+            Check.isFalse (Effects.commutes (effects [ items; seed ] [] [ items ]) prior) "items.Add(seed) changes what they read"
+            Check.isTrue (Effects.commutes (effects [ Free (local "other"); seed ] [] [ Free (local "other") ]) prior) "other.Add(seed) changes nothing they read"
+            Check.isFalse (Effects.commutes (effects [ log ] [] [ log ]) prior) "log.Mark() reorders two changes of log"
+            Check.isFalse (Effects.commutes (effects [] [] [ This ]) ((effects [ outer "Total" ] [] []))) "a bare call may change a field they read"
+            Check.isTrue (Effects.commutes (effects [ outer "Clock" ] [] [ outer "Clock" ]) ((effects [ outer "Total" ] [] []))) "two names that are no locals"
+        }
+        test "a statement can't read what those before it declare or rebind" {
+            let tax = Bound 40
+            Check.isFalse (Effects.commutes (effects [ tax ] [] []) ({ Effects.none with Declares = [| tax |] })) "declared"
+            Check.isFalse (Effects.commutes (effects [ tax ] [] []) ((effects [] [ tax ] []))) "rebound"
+            Check.isTrue (Effects.commutes (effects [ tax ] [] []) ((effects [ tax ] [] []))) "only read"
+        }
+        test "a statement that may exit moves only past ones that neither exit nor write, and one that writes never past one that may exit" {
+            let x = Free (local "x")
+            Check.isTrue (Effects.commutes { Effects.none with Exits = Exits.Throws } ((effects [ x ] [] []))) "they only read"
+            Check.isFalse (Effects.commutes { Effects.none with Exits = Exits.Throws } ((effects [] [] [ x ]))) "they write"
+            Check.isFalse (Effects.commutes { Effects.none with Exits = Exits.Throws } ({ Effects.none with Exits = Exits.Leaves })) "they may exit too"
+            let leaving = { Effects.none with Exits = Exits.Leaves }
+            Check.isFalse (Effects.commutes (effects [] [] [ x ]) leaving) "it changes x"
+            Check.isTrue (Effects.commutes (effects [ x ] [] []) leaving) "it only reads"
+        }
+        testProperty "commuting is symmetric: a moves ahead of b exactly when b moves ahead of a" <| Prop.forAll (Arb.fromGen (Gen.two anyEffects)) (fun (a, b) ->
+            Effects.commutes a b = Effects.commutes b a)
+        testProperty "a statement moves ahead of several exactly when it moves ahead of each" <| Prop.forAll (Arb.fromGen (Gen.three anyEffects)) (fun (s, p, q) ->
+            Effects.commutes s (union p q) = (Effects.commutes s p && Effects.commutes s q))
+        testProperty "one that rebinds or mutates a place never commutes with one that reads, rebinds or mutates a place overlapping it" <| Prop.forAll (Arb.fromGen (Gen.zip (Gen.two (Gen.elements places)) (Gen.zip (Gen.elements [ 0; 1 ]) (Gen.elements [ 0; 1; 2 ])))) (fun ((r, other), (writeKind, useKind)) ->
+            Ref.overlaps r other ==> lazy (
+                let writer = if writeKind = 0 then effects [] [ r ] [] else effects [] [] [ r ]
+                let user = match useKind with 0 -> effects [ other ] [] [] | 1 -> effects [] [ other ] [] | _ -> effects [] [] [ other ]
+                not (Effects.commutes writer user) && not (Effects.commutes user writer)))
+        testProperty "adding effects to either side never makes a pair commute that didn't" <| Prop.forAll (Arb.fromGen (Gen.four anyEffects)) (fun (a, b, moreA, moreB) ->
+            not (Effects.commutes a b) ==> lazy (not (Effects.commutes (union a moreA) (union b moreB)) && not (Effects.commutes (union b moreB) (union a moreA))))
+        testProperty "a statement whose unseen code may throw never commutes with one that writes or may exit" <| Prop.forAll (Arb.fromGen (Gen.two anyEffects)) (fun (a, b) ->
+            (Effects.writes b || b.Exits <> Exits.None) ==> lazy (
+                let throwing = { a with Exits = a.Exits ||| Exits.MayThrow }
+                not (Effects.commutes throwing b) && not (Effects.commutes b throwing)))
+        test "a statement whose unseen code may throw commutes with one that only reads elsewhere" {
+            let call = { (effects [ Free (local "x") ] [] [ Free (local "x") ]) with Exits = Exits.MayThrow }
+            Check.isTrue (Effects.commutes call (effects [ Free (local "y") ] [] [])) "ahead"
+            Check.isTrue (Effects.commutes (effects [ Free (local "y") ] [] []) call) "behind"
+        }
+        test "a local reads the innermost binder in sight, else its label's Free" {
+            let x = local "x"
+            Check.equal (readsOf (shadowing ())) [ 0, Free x; 20, Bound 10; 40, Bound 30; 55, Bound 10; 70, Free x ] ""
+        }
+        test "what a front end tells of a node lands on it, its local resolved" {
+            let b = Terms.Builder ()
+            let top = b.Add (0, 100)
+            b.Finish (b.Add (0, 1), local "o", 0, TermFlags.Local ||| TermFlags.Binder ||| TermFlags.Outlives)
+            let call = b.Add (10, 20)
+            b.Finish (b.Add (10, 1), local "o", 0, TermFlags.Local)
+            b.Tell (Access.Mutates, Terms.LocalAt 10)
+            b.Tell (Access.Mutates, Terms.Instance)
+            b.Tell (Access.Reads, Terms.Outside (Terms.label "Total"))
+            b.Finish (call, Terms.label "Call", 1, TermFlags.None)
+            b.Finish (top, Terms.label "Top", 2, TermFlags.None)
+            let t = b.Term
+            let ends = Terms.ends t
+            let call = Terms.effects t ends 2
+            Check.equal (set call.Reads, set call.Mutates, call.Rebinds, call.Declares) (set [ Bound 0; outer "Total" ], set [ Bound 0; This ], [||], [||]) "the call"
+            Check.equal (Terms.effects t ends 1).Declares [| Bound 0 |] "the binder outlives its statement"
+        }
+        test "exits reach every node above, unless a node contains the exits" {
+            let b = Terms.Builder ()
+            let top = b.Add (0, 100)
+            let lambda = b.Add (0, 50)
+            let inner = b.Add (0, 10)
+            b.Exit Exits.Leaves
+            b.Finish (inner, Terms.label "Return", 0, TermFlags.None)
+            Check.equal b.Exiting Exits.Leaves "before it is contained"
+            b.Contain Exits.Leaves
+            b.Finish (lambda, Terms.label "Lambda", 1, TermFlags.None)
+            let thrown = b.Add (60, 10)
+            b.Exit Exits.Throws
+            b.Finish (thrown, Terms.label "Throw", 0, TermFlags.None)
+            b.Finish (top, Terms.label "Top", 2, TermFlags.None)
+            let t = b.Term
+            Check.equal t.Exits [| Exits.Throws; Exits.None; Exits.Leaves; Exits.Throws |] ""
+        }
+        test "unseen code mutates every place read under it, short of what Naming or OutOfReach keeps out" {
+            let b = Terms.Builder ()
+            let top = b.Add (0, 100)
+            let call = b.Add (0, 50)
+            b.Conduct Unseen
+            b.Finish (b.Add (2, 1), local "o", 0, TermFlags.Local)
+            let named = b.Add (10, 10)
+            b.Conduct Naming
+            b.Finish (b.Add (12, 1), local "n", 0, TermFlags.Local)
+            b.Finish (named, Terms.label "Nameof", 1, TermFlags.None)
+            let body = b.Add (30, 10)
+            b.Tell (Access.Reads, Terms.Outside (Terms.label "Total"))
+            b.Finish (body, Terms.label "Body", 0, TermFlags.None)
+            b.OutOfReach body
+            b.Finish (call, Terms.label "Call", 3, TermFlags.None)
+            b.Finish (top, Terms.label "Top", 1, TermFlags.None)
+            let t = b.Term
+            let e = Terms.effects t (Terms.ends t) 1
+            Check.equal (set e.Mutates) (set [ Free (local "o") ]) "o only"
+            Check.equal e.Exits Exits.MayThrow "it may throw"
+        }
+        test "unseen code above a lambda reaches what the lambda reads, but the lambda's own statements don't take its mutations" {
+            let b = Terms.Builder ()
+            let top = b.Add (0, 100)
+            let call = b.Add (0, 50)
+            b.Conduct Unseen
+            let lambda = b.Add (5, 40)
+            b.RunsLater ()
+            let statement = b.Add (10, 5)
+            b.Finish (b.Add (10, 1), local "o", 0, TermFlags.Local)
+            b.Finish (statement, Terms.label "Statement", 1, TermFlags.None)
+            b.Finish (lambda, Terms.label "Lambda", 1, TermFlags.None)
+            b.Finish (call, Terms.label "Call", 1, TermFlags.None)
+            b.Finish (top, Terms.label "Top", 1, TermFlags.None)
+            let t = b.Term
+            let ends = Terms.ends t
+            Check.equal (Terms.effects t ends 1).Mutates [| Free (local "o") |] "the call"
+            Check.equal (Terms.effects t ends 3).Mutates [||] "the lambda's statement"
+        }
+        test "what code run later writes outside itself, any unseen code may write" {
+            let b = Terms.Builder ()
+            let top = b.Add (0, 100)
+            b.Finish (b.Add (0, 1), local "count", 0, TermFlags.Local ||| TermFlags.Binder ||| TermFlags.Outlives)
+            let lambda = b.Add (10, 20)
+            b.RunsLater ()
+            b.Finish (b.Add (12, 1), local "y", 0, TermFlags.Local ||| TermFlags.Binder)
+            let step = b.Add (15, 10)
+            b.Finish (b.Add (15, 5), local "count", 0, TermFlags.Local)
+            b.Tell (Access.Rebinds, Terms.LocalAt 15)
+            b.Finish (b.Add (21, 1), local "y", 0, TermFlags.Local)
+            b.Tell (Access.Rebinds, Terms.LocalAt 21)
+            b.Finish (step, Terms.label "Step", 2, TermFlags.None)
+            b.Finish (lambda, Terms.label "Lambda", 2, TermFlags.Scope)
+            let call = b.Add (40, 10)
+            b.Conduct Unseen
+            b.Finish (call, Terms.label "Call", 0, TermFlags.None)
+            b.Finish (top, Terms.label "Top", 3, TermFlags.None)
+            let t = b.Term
+            Check.equal (Terms.effects t (Terms.ends t) call).Rebinds [| Bound 0 |] "count, not the lambda's own y"
+        }
+        test "a local named at a node is the one in sight there" {
+            let b = Terms.Builder ()
+            let top = b.Add (0, 100)
+            b.Finish (b.Add (0, 1), local "count", 0, TermFlags.Local ||| TermFlags.Binder)
+            let helper = b.Add (10, 20)
+            b.Tell (Access.Rebinds, Terms.LocalNamed (local "count"))
+            b.Tell (Access.Rebinds, Terms.LocalNamed (local "other"))
+            b.Finish (helper, Terms.label "Helper", 0, TermFlags.None)
+            b.Finish (top, Terms.label "Top", 2, TermFlags.Scope)
+            let t = b.Term
+            Check.equal (set (Terms.effects t (Terms.ends t) helper).Rebinds) (set [ Bound 0; Free (local "other") ]) ""
+        }
+        test "nodes are finished innermost first" {
+            let b = Terms.Builder ()
+            let outer = b.Add (0, 10)
+            b.Add (0, 5) |> ignore
+            Check.throws (fun () -> b.Finish (outer, Terms.label "Top", 1, TermFlags.None)) ""
+        }
+        test "a rewrite keeps each local's reads at its leaf" {
+            let term = (csharp "class A { void M(Order o, int a, int b) { if (!(a == b)) Hold(o); else Ship(o); } }" |> unitNamed "M").Term.Value
+            let locals =
+                term.Touches |> Array.filter (fun t -> t.Access = Access.Reads && (match t.Ref with Bound _ | Free _ -> true | _ -> false))
+            for touch in locals do
+                Check.isTrue (term.Flags[touch.Node].HasFlag TermFlags.Local) (Terms.labelText term.Labels[touch.Node])
+            Check.equal locals.Length 4 "a, b and o twice"
+        }
+        test "C#: each statement's effects, from what its syntax does to each place" {
+            table
+                [ "items.Add(seed);", "reads items seed; mutates items seed; exits MayThrow"
+                  "o.Total = 0;", "reads o; mutates o"
+                  "Normalize(items);", "reads Normalize items; mutates Normalize items this; exits MayThrow"
+                  "log.Mark();", "reads log; mutates log; exits MayThrow"
+                  "Total = seed;", "reads Total seed; mutates Total this"
+                  "this.Total++;", "reads Total; mutates Total this"
+                  "items[0] = seed;", "reads items seed; mutates items"
+                  "seed++;", "reads seed; rebinds seed"
+                  "(o.Lines[0], seed) = Split();", "reads Split o seed; rebinds seed; mutates Split o seed this; exits MayThrow"
+                  "Swap(ref seed, out var m);", "reads Swap seed; declares m#1; rebinds seed; mutates Swap seed this; exits MayThrow"
+                  "var n = o?.Lines.Count();", "reads o; declares n#1; mutates o; exits MayThrow"
+                  "n = n + 1;", "reads n#1; rebinds n#1"
+                  "Log.Write(o.Lines, seed + 1);", "reads Log o seed; mutates Log o seed; exits MayThrow"
+                  "Use(nameof(items));", "reads Use items; mutates Use this; exits MayThrow"
+                  "Run(x => { x.Save(); return; });", "reads Run x#1; declares x#1; mutates Run this x#1; exits MayThrow"
+                  "try { Work(); } catch { Log.Write(o); throw; }", "reads Log Work o; mutates Log Work o this; exits MayThrow"
+                  "if (seed > 0) return;", "reads seed; exits Leaves"
+                  "throw new Failure(o);", "reads o; mutates o; exits Throws, MayThrow" ]
+                (csStatements "Order o, List<int> items, int seed, Log log")
+        }
+        test "C#: statements that only share what neither changes trade places" {
+            for a, b in
+                [ "o.Total = 1;", "p.Total = 2;"
+                  "seed++;", "var n = o.Total;"
+                  "(seed, k) = (k, seed);", "var n = o.Total;"
+                  "items[seed] = 1;", "var n = seed;"
+                  "log.Write(o);", "var n = p.Total;"
+                  "var z = seed switch { 1 => 2, _ => 3 };", "k = 1;"
+                  "{ again: k++; }", "seed = 1;" ] do
+                let ahead, behind = commuteIn (csMethod "Order o, Order p, List<int> items, int seed, int k, Log log" [ a; b ]) "M" 0 1
+                Check.isTrue (ahead && behind) $"{a} {b}"
+        }
+        test "C#: a type's member is one place however the type is named, and one's own type is this" {
+            let source statements = "A.cs", "using C = Ns.Cfg; using static Ns.Cfg; namespace Ns { class Cfg { public static int Count; } class Base { protected static int Limit; protected int Named; }\nclass A : Base { int Total; void Add(int i) { Total = i; }\nvoid M(List<int> items) { " + statements + " } } }"
+            for a, b in [ "Ns.Cfg.Count = 1;", "var n = Cfg.Count;"; "global::Ns.Cfg.Count = 1;", "var n = Cfg.Count;"; "Base.Limit = 1;", "var n = Limit;"; "Ns.A.Total = 1;", "var n = Total;"; "Ns.Base.Limit = 1;", "var n = Limit;"; "C.Count = 1;", "var n = Cfg.Count;"; "Cfg.Count = 1;", "var n = Count;"; "items.ForEach(Add);", "var n = Total;" ] do
+                let ahead, behind = commuteIn (source (a + b)) "M" 0 1
+                Check.isFalse (ahead || behind) $"{a} {b}"
+            // a field the file declares is no method, whatever takes it
+            let ahead, behind = commuteIn (source "items.Remove(Named);var n = Total;") "M" 0 1
+            Check.isTrue (ahead && behind) "an inherited field handed on"
+        }
+        test "C#: a local of one switch section is the same place in the next" {
+            let source = "class A { void M(int k) { Action a = null; switch (k) { case 1: int c = 0; goto case 2; case 2: c = 5; Use(c); break; } } }"
+            let t = (csharp source |> unitNamed "M").Term.Value
+            let places = [ for f in t.Touches do if t.Labels[f.Node] = local "c" then f.Ref ] |> List.distinct
+            Check.equal places.Length 1 ""
+        }
+        test "C#: a field named as a pattern's variable of another switch section is the field" {
+            let source = "A.cs", "class A { int total; void M(object x) { switch (x) { case Order total: break; default: { total = 2; var n = this.total; } break; } } }"
+            let t = (Core.analyzeSource (fst source) (snd source) |> unitNamed "M").Term.Value
+            let ends = Terms.ends t
+            let writer = t.Labels |> Array.findIndex (fun l -> (Terms.labelText l).StartsWith "SimpleAssignmentExpression")
+            let reader = t.Labels |> Array.findIndexBack (fun l -> (Terms.labelText l).StartsWith "LocalDeclarationStatement")
+            Check.isFalse (Effects.commutes (Terms.effects t ends writer) (Terms.effects t ends reader)) ""
+        }
+        test "C#: a swapped else takes the exits of its new branch" {
+            let t = (csharp "class A { void M(int k, int seed) { if (k != seed) return; else seed = 1; } }" |> unitNamed "M").Term.Value
+            let at kind = t.Labels |> Array.findIndex (fun l -> (Terms.labelText l).StartsWith (kind: string))
+            Check.equal (t.Exits[at "ElseClause"], t.Exits[at "IfStatement"]) (Exits.Leaves, Exits.Leaves) ""
+        }
+        test "C#: a lambda in parentheses or a cast keeps its return from the statement around it" {
+            let term statement = (csharp $"class A {{ void M() {{ {statement} }} }}" |> unitNamed "M").Term.Value
+            let first kind (t: Term) = t.Flags[t.Labels |> Array.findIndex (fun l -> (Terms.labelText l).StartsWith (kind: string))]
+            Check.isTrue ((term "Run((() => { return 1; }));" |> first "ExpressionStatement").HasFlag TermFlags.Root) "in parentheses"
+            Check.isTrue ((term "var f = (Func<int>)(() => { return 1; }); Run(f);" |> first "LocalDeclarationStatement").HasFlag TermFlags.Declares) "cast"
+        }
+        test "what code run later does is kept once, however many calls may run it" {
+            let body n = String.concat "\n" [ for i in 1 .. n -> $"int v{i} = 0; void F{i}() => v{i}++; F{i}();" ]
+            let term n = (csharp ("class A { void M() { " + body n + " } }") |> unitNamed "M").Term.Value
+            let size n = let t = term n in t.Touches.Length + t.LaterTouches.Length
+            Check.isTrue (size 200 < 3 * size 100) $"{size 100} and {size 200}"
+        }
+        test "C#: a lambda's parameter is a place apart from the local it shadows" {
+            table
+                [ "x = 1;", "reads x; rebinds x"
+                  "Consume(x => x.Save());", "reads Consume x x#1; declares x#1; mutates Consume this x x#1; exits MayThrow" // the other lambda may run
+                  "Consume(y => x.Save());", "reads Consume x; declares y#1; mutates Consume this x; exits MayThrow" ]
+                (csStatements "Order x")
+        }
+    ]
+
+[<Tests>]
+let gaps = testList "effects of unseen code" (csGaps @ csApart)

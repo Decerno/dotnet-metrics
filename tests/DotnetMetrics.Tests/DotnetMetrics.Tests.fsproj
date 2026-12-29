@@ -14,6 +14,7 @@
     <Compile Include="ValueCopyTests.fs" />
     <Compile Include="CloneBaselineTests.fs" />
     <Compile Include="AbstractionTests.fs" />
+    <Compile Include="EffectsTests.fs" />
     <Compile Include="CSharpTests.fs" />
     <Compile Include="FSharpTests.fs" />
     <Compile Include="VisualBasicTests.fs" />
