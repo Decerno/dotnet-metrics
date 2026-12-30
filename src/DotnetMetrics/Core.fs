@@ -436,8 +436,9 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
                   | None -> () ]
         |> set
     let history = Trx.history tests runs
-    let cases = Inventory.cases (defaultArg opts.AssertionPatterns Inventory.defaultAssertionPatterns) links.Refers history TestProjects.assemblyOf files
-    let files = Inventory.withTestLints cases files
+    let patterns = defaultArg opts.AssertionPatterns Inventory.defaultAssertionPatterns
+    let cases = Inventory.cases patterns links.Refers history TestProjects.assemblyOf files
+    let files = Inventory.withTestLints patterns cases files
     let limits = Thresholds.withDefaults opts.Thresholds
     let riskOf = riskFn limits files
     let z = Thresholds.get limits "unusual" "z"

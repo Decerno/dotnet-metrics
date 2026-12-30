@@ -19,7 +19,6 @@ let rules =
       { Id = "list-append-single"; Level = "info"; Message = "xs @ [x] copies the whole list: build it in reverse, or use a ResizeArray" }
       { Id = "length-for-empty"; Level = "info"; Message = "Comparing a length to 0 walks the collection: use isEmpty" }
       { Id = "test-without-assertion"; Level = "info"; Message = "Test without an assertion: it passes whenever it doesn't throw" }
-      { Id = "assert-argument-order"; Level = "warning"; Message = "Expected and actual swapped: the literal belongs in the expected slot, or failures read backwards" }
       { Id = "vacuous-assertion"; Level = "warning"; Message = "Assertion on a constant checks nothing" }
       { Id = "empty-test"; Level = "warning"; Message = "Empty test: it checks nothing" }
       { Id = "skipped-without-reason"; Level = "info"; Message = "Skipped test without a reason: say why, or delete it" }

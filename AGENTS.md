@@ -13,6 +13,14 @@
 
 - **Deep syntax trees:** a generated table or long block nests tens of thousands of levels, and a stack overflow kills the whole run. Each file is analyzed on `LargeStack.run`'s 256 MB stack. A new recursive walker calls `LargeStack.guard ()` once per level, so a tree too deep even for that fails only its file. It also must not build a list per level, which is quadratic on a long block (see `FSharpLang.gather`).
 
+## Keep libraries out of the analysis
+
+- **No code for one assertion library.** Don't resolve a library's modules or encode its argument orders. Which calls are assertions is data: `Inventory.defaultAssertionPatterns` and the `assertionPatterns` setting.
+- **Finding the tests may know the framework**, such as `[<Fact>]` or Expecto's and Fuchu's tests written as values, since without it they aren't seen at all.
+- **A rule reports only what the code shows.** If a finding depends on something the call doesn't tell, such as which argument a library takes first, leave the finding out rather than guess: a wrong one sends an agent to change correct code.
+- **When fixes to one place keep bringing new edge cases, question the approach** before handling the next one. Reading Expecto's `Expect` through opens, abbreviations and shadowing grew into a name resolver that served two lint rules, and was removed.
+- **Use valid language constructs and library APIs in test examples.** Snippets may omit surrounding declarations and imports. Check doubtful constructs against the real library. For example, `module F = Expecto.Flip` doesn't compile because `Expecto.Flip` is a namespace.
+
 ## Running
 
 - Run the tests with `dotnet run --project tests/DotnetMetrics.Tests`. `dotnet test` exits 0 but prints no results, so a pass there proves nothing.
