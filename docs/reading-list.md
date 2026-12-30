@@ -83,7 +83,7 @@ What the paper adds that the tool doesn't use yet:
 
 ## Lint rules and test quality
 
-**What the tool does.** Beside the metrics, the language adapters flag code with a simpler or safer form, and the inventory flags tests that check less than they seem to: swapped expected and actual values, assertions on a literal `true`, empty tests, tests skipped without a reason, tests that sleep.
+**What the tool does.** Beside the metrics, the language adapters flag code with a simpler or safer form, and the inventory flags tests that check less than they seem to: assertions on a literal `true`, empty tests, tests skipped without a reason, tests that sleep.
 
 **Read.** The rule documentation of philips-software/roslyn-analyzers [Tools](references.md#tools), where several of these rules come from. Each rule's page gives the case it catches and the reasoning. Their analyzers use Roslyn's semantic model and cover C# only; dotnet-metrics re-implements the ideas from syntax, so a check that needs a type, such as whether a name is a constant, is left out.
 

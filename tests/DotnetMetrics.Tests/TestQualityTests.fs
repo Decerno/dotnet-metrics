@@ -48,89 +48,9 @@ let tests =
             let r = analyze [ "tests/T.fs", fs ]
             Check.isEmpty (findings "test-without-assertion" r) ""
             Check.equal (r.Tests.Cases |> List.map _.Assertions) [ [ "check () |> Assert.True" ]; [ "Assert.True <| check ()" ]; [ "x |> Assert.NotNull" ] ] ""
-            let fs = "module T\n[<Fact>]\nlet m () =\n    (actual, 5) |> Assert.Equal\n    (5, actual) |> Assert.Equal\n    \"m\" |> Expect.equal 5 actual\n    true |> Assert.True\n"
+            let fs = "module T\n[<Fact>]\nlet m () =\n    true |> Assert.True\n"
             let r = analyze [ "tests/T.fs", fs ]
-            Check.equal (findings "assert-argument-order" r) [ 4, 5; 6, 5 ] ""
-            Check.equal (findings "vacuous-assertion" r) [ 7, 5 ] ""
-        }
-        test "an equality assertion with a literal in its actual slot is flagged" {
-            let cs = "class C { [Fact] void M() {\n Assert.Equal(result, 5);\n Assert.Equal(5, result);\n Assert.Equal(a, b);\n Assert.Equal(actual: 5, expected: result);\n Assert.AreNotSame(x, null);\n ClassicAssert.AreEqual(x, \"s\");\n Assert.True(x, \"m\"); } }"
-            Check.equal (flagged "assert-argument-order" "tests/T.cs" cs) [ 2, 2; 6, 2; 7, 2 ] "expected first in xUnit, NUnit and MSTest; named arguments say what they are"
-            let vb = "Class C\n<TestMethod>\nSub M()\nassert.areEqual(result, -1)\nAssert.AreEqual(-1, result)\nEnd Sub\nEnd Class\n"
-            Check.equal (flagged "assert-argument-order" "tests/T.vb" vb) [ 4, 1 ] "whatever the case"
-            let fs = "module T\n[<Test>]\nlet m () =\n    Expect.equal 5 actual \"swapped\"\n    Expect.equal actual 5 \"fine\"\n    Assert.AreEqual(actual, 5)\n"
-            Check.equal (flagged "assert-argument-order" "tests/T.fs" fs) [ 4, 5; 6, 5 ] "Expecto takes actual first"
-        }
-        test "Expecto.Flip takes a message, expected, then actual" {
-            let body =
-                "[<Test>]\nlet m () =\n    actual |> Expect.equal \"right\" expected\n    actual |> Expect.equal \"right\" 5\n    5 |> Expect.equal \"swapped\" actual\n"
-                + "    Expect.notEqual \"swapped\" actual 5\n    actual |> Expect.isTrue \"fine\"\n    true |> Expect.isTrue \"constant\"\n    Expect.isFalse \"constant\" false\n"
-            let found opens rule = flagged rule "tests/T.fs" ("module T\n" + opens + "\n" + body)
-            for opens in [ "open Expecto; open Expecto.Flip"; "open Expecto; open Flip"; "open Expecto.Flip" ] do
-                Check.equal (found opens "assert-argument-order") [ 7, 5; 8, 5 ] opens
-                Check.equal (found opens "vacuous-assertion") [ 10, 5; 11, 5 ] opens
-            let opens = "open Expecto.Flip; open Expecto"
-            Check.equal (found opens "assert-argument-order") [ 5, 5; 7, 5; 8, 5 ] "the Expect opened last"
-            Check.isEmpty (found opens "vacuous-assertion") "the Expect opened last"
-        }
-        test "an open reaches only the calls after it in its module" {
-            let call name = $"    [<Test>]\n    let {name} () = Expect.equal actual expected \"plain\"\n"
-            let flipped name = $"    [<Test>]\n    let {name} () = Expect.equal \"flipped\" expected actual\n"
-            let flip, plain = "    open Expecto.Flip\n", "    open Expecto\n"
-            for source in
-                [ "module T\nmodule A =\n" + plain + call "a" + "module B =\n" + flip + flipped "b"
-                  "module T\nopen Expecto\nmodule B =\n" + flip + flipped "b" + "module C =\n" + call "c"
-                  "module T\nopen Expecto\nmodule B =\n" + flip + flipped "b" + "module C =\n" + flip + plain + call "c"
-                  "module T\nmodule A =\n" + plain + call "a" + flip + flipped "b"
-                  "namespace N\nmodule A =\n" + plain + call "a" + "namespace N.B\nopen Expecto.Flip\nmodule B =\n" + flipped "b" ] do
-                Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" source) source
-        }
-        test "a qualified Expect is Expecto's or Flip's whatever is opened" {
-            let source opens = $"module T\n{opens}\n[<Test>]\nlet m () =\n    actual |> Expecto.Flip.Expect.equal \"right\" expected\n    Expecto.Expect.equal 5 actual \"swapped\"\n    Expecto.Expect.equal actual 5 \"right\"\n"
-            for opens in [ "open Expecto"; "open Expecto.Flip"; "open global.Expecto.Flip" ] do
-                Check.equal (flagged "assert-argument-order" "tests/T.fs" (source opens)) [ 6, 5 ] opens
-            let rooted = "module T\nopen Expecto\n[<Test>]\nlet m () =\n    actual |> global.Expecto.Flip.Expect.equal \"right\" expected\n"
-            Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" rooted) "from the root"
-            let rooted = "module T\nopen global.Expecto.Flip\n[<Test>]\nlet m () =\n    actual |> Expect.equal \"right\" expected\n"
-            Check.isEmpty (flagged "assert-argument-order" "tests/T.fs" rooted) "opened from the root"
-        }
-        test "a module abbreviation of an Expect is what it stands for where it is made" {
-            let found (opens: string) body =
-                let r = analyze [ "tests/T.fs", "module T\n" + opens.Replace ("; ", "\n") + $"\n[<Test>]\nlet m () =\n    {body}\n" ]
-                findings "assert-argument-order" r, findings "vacuous-assertion" r, findings "test-without-assertion" r
-            let fine = [], [], []
-            // where two lines stand before the test
-            let swapped, vacuous = ([ 6, 5 ], [], []), ([], [ 6, 5 ], [ 4, 1 ])
-            for opens, body, expected in
-                [ "open Expecto.Flip; module Expect = Expecto.Expect", "Expect.isTrue true \"constant\"", vacuous
-                  "open Expecto.Flip; module Expect = Expecto.Expect", "Expect.equal 5 actual \"swapped\"", swapped
-                  "module Expect = Expecto.Expect; open Expecto.Flip", "actual |> Expect.equal \"right\" expected", fine
-                  "module Expect = Expecto.Expect; open Expecto.Flip", "5 |> Expect.equal \"swapped\" actual", swapped
-                  "module E = Expecto.Expect; open Expecto.Flip", "E.equal actual 5 \"right\"", fine
-                  "open Expecto.Flip; module E = Expect; open Expecto", "5 |> E.equal \"swapped\" actual", ([ 7, 5 ], [], [])
-                  "open Expecto; module E = Expecto.Flip.Expect", "5 |> E.equal \"swapped\" actual", swapped
-                  "open Expecto; module E = global.Expecto.Expect", "E.isTrue true \"constant\"", vacuous
-                  "open Expecto; module E = Expect; module F = E", "F.equal actual 5 \"right\"", fine
-                  "open Expecto; module ``my E`` = Expecto.Expect", "``my E``.equal 5 actual \"swapped\"", swapped
-                  "open Expecto; module E = Checks", "E.equal 5 actual", ([], [], [ 4, 1 ]) ] do
-                Check.equal (found opens body) expected $"{opens}: {body}"
-        }
-        test "what a module abbreviation of another module lacks is still Expecto's or a type's" {
-            let found opens body rule = flagged rule "tests/T.fs" $"module T\nopen Expecto\n{opens}\n[<Test>]\nlet m () =\n    {body}\n"
-            for opens, body, rule in
-                [ "module Expect = Checks", "Expect.equal 5 actual \"swapped\"", "assert-argument-order"
-                  "module Expect = Checks", "Expect.isTrue true \"constant\"", "vacuous-assertion"
-                  "module Assert = Checks", "Assert.True true", "vacuous-assertion"
-                  "module Async = Checks", "Async.Sleep 1", "sleep-in-test" ] do
-                Check.equal (found opens body rule) [ 6, 5 ] $"{opens}: {body}"
-        }
-        test "a member called Expect is no assertion" {
-            Check.isEmpty (only "tests/T.cs" "class C { [Fact] void M() { request.Headers.Expect.Add(v); } }").Assertions "C#"
-            Check.isEmpty (only "tests/T.fs" "module T\n[<Test>]\nlet m () = x.Expect.y 1\n").Assertions "F#"
-        }
-        test "a fully qualified Expect is an assertion" {
-            for call in [ "Expecto.Expect.equal actual 5 \"right\""; "actual |> Expecto.Flip.Expect.equal \"right\" 5"; "actual |> Flip.Expect.equal \"right\" 5"; "global.Expecto.Expect.isTrue ok \"right\"" ] do
-                Check.equal (only "tests/T.fs" $"module T\nopen Expecto\n[<Test>]\nlet m () =\n    {call}\n").Assertions [ call ] ""
+            Check.equal (findings "vacuous-assertion" r) [ 4, 5 ] ""
         }
         test "a vacuous assertion is flagged and doesn't count as one" {
             let cs = "class C { [Fact] void M() {\n Assert.True(true);\n Assert.False(false); }\n [Fact] void N() { Assert.True(ok); Assert.False(true); } }"
@@ -143,6 +63,27 @@ let tests =
             let fs = "module T\n[<Fact>]\nlet m () =\n    Assert.True true\n    Expect.isTrue (check ()) \"real\"\n"
             Check.equal (flagged "vacuous-assertion" "tests/T.fs" fs) [ 4, 5 ] ""
             Check.equal (only "tests/T.fs" fs).Assertions [ "Expect.isTrue (check ()) \"real\"" ] ""
+        }
+        test "a constant after what is checked doesn't make an assertion vacuous" {
+            let source call = $"class C {{ [Fact] void M() {{\n {call} }} }}"
+            for call in [ "Assert.IsTrue(ok, \"x {0}\", true);"; "ConfigAssert.IsTrue(settings, \"Feature\", true);"; "TextAssert.IsTrue(ok, ignoreCase: true);" ] do
+                Check.isEmpty (flagged "vacuous-assertion" "tests/T.cs" (source call)) call
+                Check.equal (only "tests/T.cs" (source call)).Assertions [ call.TrimEnd ';' ] call
+            Check.equal (flagged "vacuous-assertion" "tests/T.cs" (source "Assert.IsTrue(true, message);")) [ 2, 2 ] "first"
+        }
+        test "a constant makes an assertion vacuous whether the message comes first or last" {
+            let source call = $"module T\n[<Fact>]\nlet m () =\n    {call}\n"
+            for call in [ "Expect.isTrue true \"m\""; "Expect.isTrue \"m\" true"; "true |> Expect.isTrue \"m\""; "Expect.isFalse \"m\" false"; "MyAssert.IsTrue true" ] do
+                Check.equal (flagged "vacuous-assertion" "tests/T.fs" (source call)) [ 4, 5 ] call
+                Check.isEmpty (only "tests/T.fs" (source call)).Assertions call
+            for call in [ "Expect.isTrue ok \"true\""; "Expect.isTrue false \"m\""; "Expect.equal ok true \"m\""; "options.IsTrue true" ] do
+                Check.isEmpty (flagged "vacuous-assertion" "tests/T.fs" (source call)) call
+        }
+        test "vacuous assertions are those the configured patterns match" {
+            let source = "tests/T.fs", "module T\n[<Fact>]\nlet m () =\n    Check.isTrue true\n    Assert.True true\n"
+            let found patterns = findings "vacuous-assertion" (Core.analyzeFiles [ source ] { Core.defaultOptions with AssertionPatterns = patterns })
+            Check.equal (found None) [ 5, 5 ] "default"
+            Check.equal (found (Some [ "Check.*" ])) [ 4, 5 ] "configured"
         }
         test "skip attributes are read with their reason" {
             let skip path source = (only path source).Skip
@@ -217,12 +158,11 @@ let tests =
             let r = analyze [ "tests/T.cs", cs ]
             Check.equal (findings "test-without-assertion" r) [ 2, 2 ] "Never never runs"
             Check.isEmpty (findings "sleep-in-test" r) ""
-            Check.equal (findings "assert-argument-order" r) [ 3, 40 ] "Check runs"
             Check.equal (r.Tests.Cases |> List.map _.Assertions) [ []; [ "Assert.Equal(x, 1)" ]; [ "Assert.All(xs, x => Assert.True(x))" ] ] "a lambda's calls count"
             let fs = "module T\n[<Fact>]\nlet m () =\n    let never x = Assert.True x\n    run ()\n[<Fact>]\nlet n () =\n    let check x = Assert.Equal(x, 1)\n    [ 1; 2 ] |> List.iter check\n"
             let r = analyze [ "tests/T.fs", fs ]
             Check.equal (findings "test-without-assertion" r) [ 2, 1 ] "F# helpers too"
-            Check.equal (findings "assert-argument-order" r) [ 8, 19 ] ""
+            Check.equal (r.Tests.Cases |> List.map _.Assertions) [ []; [ "Assert.Equal(x, 1)" ] ] "List.iter calls check"
         }
         test "a local function called by its escaped name runs" {
             let r = analyze [ "tests/T.cs", "class C {\n [Fact] void M() { void @Check() { Assert.True(\"Check\" == s); } @Check(); }\n [Fact] void N() { void Check() { Assert.True(x); } Run(\"Check\"); } }" ]
@@ -234,15 +174,15 @@ let tests =
             Check.equal (flagged "sleep-in-test" "tests/T.fs" fs) [ 6, 12; 7, 13; 8, 5; 9, 5 ] ""
         }
         test "the new findings take configured levels and ignore markers, and SARIF lists their rules" {
-            let source = "tests/T.cs", "class C {\n // dotnet-metrics:ignore empty-test\n [Fact] void A() { }\n [Fact] void B() { Assert.Equal(x, 1); Thread.Sleep(1); } }"
+            let source = "tests/T.cs", "class C {\n // dotnet-metrics:ignore empty-test\n [Fact] void A() { }\n [Fact] void B() { Assert.True(true); Thread.Sleep(1); } }"
             let r = analyze [ source ]
             Check.isEmpty (findings "empty-test" r) "the marker covers it"
-            Check.equal (r.Lints |> List.filter (fun l -> l.Rule = "assert-argument-order") |> List.map _.Level) [ "warning" ] ""
-            let quiet = Core.analyzeFiles [ source ] { Core.defaultOptions with Linters = Map [ "assert-argument-order", "off"; "sleep-in-test", "error" ] }
-            Check.isEmpty (findings "assert-argument-order" quiet) "turned off"
+            Check.equal (r.Lints |> List.filter (fun l -> l.Rule = "vacuous-assertion") |> List.map _.Level) [ "warning" ] ""
+            let quiet = Core.analyzeFiles [ source ] { Core.defaultOptions with Linters = Map [ "vacuous-assertion", "off"; "sleep-in-test", "error" ] }
+            Check.isEmpty (findings "vacuous-assertion" quiet) "turned off"
             Check.equal (quiet.Lints |> List.filter (fun l -> l.Rule = "sleep-in-test") |> List.map _.Level) [ "error" ] "raised"
             let sarif = Sarif.render r
-            for rule in [ "assert-argument-order"; "vacuous-assertion"; "empty-test"; "skipped-without-reason"; "sleep-in-test" ] do
+            for rule in [ "vacuous-assertion"; "empty-test"; "skipped-without-reason"; "sleep-in-test" ] do
                 Check.stringContains sarif $"\"id\": \"{rule}\"" rule
         }
     ]

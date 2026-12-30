@@ -496,17 +496,16 @@ JSON schema version 3 added `parameterized_bodies`, counted in
 | `commented-out-code` | info | a run of whole-line comments, at least half of which read as code and not as prose, reported at its first line; doc comments left out. An ignore marker covers the code after it, not comments, so turn the rule off instead (philips-software PH2132) |
 | `bool-literal-comparison` | off | `x == true`, `x = false` |
 | `test-without-assertion` | info | a test with no call the assertion patterns match, a vacuous one aside; a local function's calls (F# `let` helper's) count when the test names it, a lambda's always. Expecto and Fuchu property tests are exempt. The other test rules read the same calls |
-| `assert-argument-order` | warning | an equality assertion with a literal in its actual slot and something else in its expected one: `Assert.Equal(result, 5)` (xUnit `Equal`, `NotEqual`, `Same`, `NotSame`, `StrictEqual`; NUnit and MSTest `AreEqual`, `AreNotEqual`, `AreSame`, `AreNotSame`), or Expecto `Expect.equal 5 result`, which takes actual first (Expecto.Flip's takes a message, expected, then actual) |
-| `vacuous-assertion` | warning | `Assert.True(true)`, `Assert.IsFalse(false)`, F# `Expect.isTrue true` and the like, which don't count as assertions |
+| `vacuous-assertion` | warning | a call the assertion patterns match, named `True`, `IsTrue` or `isTrue`, with the literal `true` first, or anywhere if every argument is a literal; or `False`, `IsFalse` or `isFalse` with `false`: `Assert.True(true)`, F# `Expect.isTrue "message" true`. It doesn't count as an assertion |
 | `empty-test` | warning | a test whose body holds no statements (F# `()`); it gets this instead of `test-without-assertion` |
 | `skipped-without-reason` | info | a test skipped by `Ignore`, `Explicit` or `Skip = ...` without saying why, or an Expecto pending test (`ptest`, `ptestList`), which can't say |
 | `sleep-in-test` | info | `Thread.Sleep`, `Async.Sleep`, or `Task.Delay` awaited or waited on (`await`, F# `do!`, `let!`, `Async.AwaitTask`, `.Wait()`, `Async.RunSynchronously`), in a test's body |
 | `missing-docstring` | off | a public C# or VB method with no XML doc comment |
 | `redundant-ignore` | info | an ignore marker that leaves nothing out |
 
-The test rules from `assert-argument-order` to `sleep-in-test` take their ideas from
+The test rules from `vacuous-assertion` to `sleep-in-test` take their ideas from
 [philips-software/roslyn-analyzers](https://github.com/philips-software/roslyn-analyzers)
-(PH2003, PH2055 and PH2056, PH2050, PH2013, PH2020; PH2012 for timeouts), read from syntax alone.
+(PH2055 and PH2056, PH2050, PH2013, PH2020; PH2012 for timeouts), read from syntax alone.
 
 #### Tests
 
@@ -556,12 +555,11 @@ object lists them:
 
 An assertion is the whole call chain around a call that matches one of
 `assertionPatterns`: `*` matches any text, and a pattern matches the invoked
-expression or its last name, regardless of case in VB. Expecto's assertions
-also match as `Expect.equal` however F# code reaches them, as
-`Expecto.Flip.Expect.equal` or as `E.equal` after `module E = Expecto.Expect`.
-The defaults are
+expression or its last name, regardless of case in VB. The defaults are
 `*Assert.*`, `*.Should*`, `should*`, `Verify*`, `Received*`, `Expect.*` and
-`test`; a config list replaces them.
+`test`; a config list replaces them. Patterns match the text of the call, so
+after `module E = Expecto.Expect`, add `E.*`, and for calls written
+`Expecto.Expect.equal`, add `Expecto.Expect.*`.
 
 The Markdown and HTML reports summarize this. The full inventory is in the JSON only.
 

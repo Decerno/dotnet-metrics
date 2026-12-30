@@ -89,7 +89,7 @@ Numbered after the rest because they were added later.
 ## Tools
 
 - philips-software/roslyn-analyzers. [github.com/philips-software/roslyn-analyzers](https://github.com/philips-software/roslyn-analyzers), MIT, Copyright 2019 Koninklijke Philips N.V. Roslyn analyzers for C#, mostly checks on MSTest tests and maintainability. dotnet-metrics takes the ideas of these rules, re-implemented on syntax alone and for C#, F# and VB; no code is copied:
-  - [PH2003](https://github.com/philips-software/roslyn-analyzers/blob/main/Documentation/Diagnostics/PH2003.md) assert argument order, PH2055 and PH2056 assertions on literal true or false: `assert-argument-order`, `vacuous-assertion`.
+  - PH2055 and PH2056 cover assertions on literal true or false (`vacuous-assertion`).
   - PH2013 avoid Ignore: skipped tests in the inventory, `skipped-without-reason`.
   - PH2050 empty test methods: `empty-test`.
   - PH2012 tests need a timeout: the inventory's `timeout_ms`.
