@@ -50,6 +50,22 @@ let tests =
             Check.isLessThan clock.Elapsed.TotalSeconds 10.0 "a list per level took 20 s"
             Check.isTrue f.Term.IsSome "a term"
         }
+        test "an F# pattern given a type thousands of times over is read in linear time" {
+            let depth = 3000
+            let nested = String.replicate depth "(" + "x" + String.replicate depth " : int)"
+            let clock = System.Diagnostics.Stopwatch.StartNew ()
+            let f = fsharp $"module M\nlet run {nested} = x\n" |> unitNamed "run"
+            Check.isLessThan clock.Elapsed.TotalSeconds 5.0 "looking for names below each type anew took 13 s"
+            Check.isTrue f.Term.IsSome "a term"
+        }
+        test "thousands of local functions on one F# line are read in linear time" {
+            let count = 1500
+            let items = [ for i in 1 .. count -> $"(let f{i} y = y + 1 in f{i} x)" ] |> String.concat "; "
+            let clock = System.Diagnostics.Stopwatch.StartNew ()
+            let f = fsharp $"module M\nlet run x = [ {items} ]\n" |> unitNamed "run"
+            Check.isLessThan clock.Elapsed.TotalSeconds 12.0 "reading the line anew for each took 29 s"
+            Check.isTrue f.Term.IsSome "a term"
+        }
         test "an F# pattern nested hundreds deep tells of each name it holds once" {
             let depth = 400
             let nested = String.replicate depth "Node (" + "n" + String.replicate depth ")"

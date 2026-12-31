@@ -772,7 +772,73 @@ let tests =
                 Check.equal (commuteIn (fsMethod parameters body) "m" 0 1) (false, false) parameters
             let source parameter = "A.fs", $"type A ({parameter}) =\n    let mutable k = 0\n    member _.M (xs: List<int>) =\n        List.iter onDone xs\n        let n = k\n        n\n"
             for parameter in [ "onDone: int -> unit"; "onDone" ] do Check.equal (commuteIn (source parameter) "M" 0 1) (false, false) parameter
-            Check.equal (commuteIn (source "onDone: Log") "M" 0 1) (true, true) "no function"
+            let path, handing = source "onDone: Log"
+            Check.equal (commuteIn (path, handing.Replace("List.iter onDone xs", "xs.Add onDone").Replace ("List<int>", "ResizeArray<Log>")) "M" 0 1) (true, true) "no function"
+        }
+        test "F#: a value handed to a function of FSharp.Core's that calls it may change the module's values" {
+            for parameters, first, call in
+                [ "(o: Order) (xs: int list)", "let f: int -> unit = o.Callback", "List.iter f xs"
+                  "(o: Order) (xs: int list)", "let f = o.Callback", "List.iter f xs"
+                  "(o: Order) (xs: int list)", "let f = o.Callback", "xs |> Seq.map string |> Seq.iter f"
+                  "(o: Order) (xs: int list)", "let f = o.Callback", "f |> List.iter <| xs"
+                  "(o: Order) (xs: int list)", "let f = o.Callback", "Option.defaultWith f None"
+                  "(o: Order) (xs: int list)", "let f = o.Callback", "let k = List.fold f 0 xs"
+                  "(o: Order) (xs: int list)", "let f = o.Callback", "lock o f"
+                  "(o: Order) (xs: int list)", "let f = add 1", "List.iter f xs"
+                  "(o: Order) (xs: int list)", "()", "List.iter o.Callback xs"
+                  "(o: Order) (xs: int list)", "()", "List.iter (o.Handler 1) xs"
+                  "(hs: (int -> unit) list) (xs: int list)", "()", "List.iter (List.head hs) xs" ] do
+                Check.equal (commuteIn (fsMethod parameters [ first; call; "let n = total"; "n" ]) "m" 1 2) (false, false) $"{first}; {call}"
+        }
+        test "F#: a parameter whose type abbreviates a function's may change the instance when FSharp.Core calls it" {
+            let source = "A.fs", "type Handler = int -> unit\ntype A (onDone: Handler) =\n    let mutable k = 0\n    member _.M (xs: List<int>) =\n        List.iter onDone xs\n        let n = k\n        n\n"
+            Check.equal (commuteIn source "M" 0 1) (false, false) ""
+        }
+        test "F#: a function made of a local may change that local when FSharp.Core calls it" {
+            let source = fsMethod "(o: Order) (xs: int list)" [ "let f = add o"; "List.iter f xs"; "let n = o.Total"; "n" ]
+            Check.equal (commuteIn source "m" 1 2) (false, false) ""
+        }
+        test "F#: a local with a function's type may change the module's values wherever it is handed" {
+            let source = fsMethod "(o: Order) (log: Log)" [ "let f: int -> unit = o.Callback"; "log.Each f"; "let n = total"; "n" ]
+            Check.equal (commuteIn source "m" 1 2) (false, false) ""
+        }
+        test "F#: what FSharp.Core's functions are handed changes nothing when the file shows that" {
+            for call in
+                [ "let k = List.map string xs"; "let k = List.map (fun x -> x + 1) xs"; "let k = List.map ((+) 1) xs"; "let k = List.map (max 1) xs"; "let k = List.map String.length ys"
+                  "let k = List.map Some xs"; "let k = List.map (List.map string) zs"; "let k = List.sum xs"; "let k = List.length xs"
+                  "let k = float seed"; "let k = List.fold (+) seed xs"; "let k = Option.defaultValue seed None" ] do
+                Check.equal (commuteIn (fsMethod "(xs: int list) (ys: string list) (zs: int list list) (seed: int)" [ call; "let n = total"; "n" ]) "m" 0 1) (true, true) call
+        }
+        test "F#: a list indexed elsewhere is no function where it is handed on" {
+            for xs, index in [ "int list", "xs[0]"; "int list", "xs.[0]"; "int[]", "xs[0]"; "Map<string list, int>", "xs[[]]" ] do
+                let source = fsMethod $"(xs: {xs}) (runner: Runner)" [ "runner.Take xs"; "let n = total"; $"{index} + n" ]
+                Check.equal (commuteIn source "m" 0 1) (true, true) $"{xs} {index}"
+            let table = fsMethod "(fs: (int -> unit) list) (runner: Runner)" [ "runner.Take fs"; "let n = total"; "fs[0] n"; "n" ]
+            Check.equal (commuteIn table "m" 0 1) (false, false) "what it holds is called"
+            for f, calls in [ "f", "f[1]"; "(f: (int -> unit) list)", "let g = f[0] in g n"; "(f: Handler list)", "let g = f[0] in g n"
+                              "(f: (int list -> unit) list)", "runner.Each f[0]"; "(f: (int list -> unit)[])", "let r = Some f[0] in runner.Go r"
+                              "(f: Map<int, int list -> unit>)", "runner.Each f[0]"; "(f: Handler)", "f[1]" ] do
+                let source = fsMethod $"{f} (runner: Runner)" [ "runner.Take f"; "let n = total"; calls; "()" ]
+                Check.equal (commuteIn source "m" 0 1) (false, false) $"{f} {calls}"
+        }
+        test "F#: a function that FSharp.Core's functions pass on or give back may change the module's values" {
+            for call in
+                [ "List.iter2 (|>) xs hs"; "List.iter2 (<|) hs xs"; "List.iter2 List.iter hs xss"; "let k = List.fold (|>) 1 fs"; "List.iter (printfn \"%t\") ts"
+                  "id f 1"; "List.head hs 1"; "(List.head hs) 1"; "1 |> List.head hs"; "Map.find 1 hm 2"; "List.reduce (>>) fs 1 |> ignore" ] do
+                let parameters = "(xs: int list) (xss: int list list) (hs: (int -> unit) list) (fs: (int -> int) list) (ts: (System.IO.TextWriter -> unit) list) (hm: Map<int, int -> unit>) (f: int -> unit)"
+                Check.equal (commuteIn (fsMethod parameters [ call; "let n = total"; "n" ]) "m" 0 1) (false, false) call
+        }
+        test "F#: a local function changes no local its own names hide" {
+            for save in
+                [ "let save (o: Order) = o.Total <- 1"; "let save = fun (o: Order) -> o.Total <- 1"; "let save q = (let o: Order = q in o.Total <- 1)"
+                  "let save q = match Some q with Some (o: Order) -> o.Total <- 1 | None -> ()"; "let save q = for (o: Order) in [ q ] do o.Total <- 1" ] do
+                Check.equal (commuteIn (fsMethod "(o: Order) (p: Order)" [ save; "save p"; "let n = o.Total"; "n" ]) "m" 1 2) (true, true) save
+        }
+        test "F#: a local function may change a local it uses beside or before one it hides it with" {
+            for save in
+                [ "let save q = o.Total <- 1"; "let save q = (o.Total <- 1; let o: Order = q in o.Total <- 2)"; "let save q = (let o = o in o.Total <- 1)"
+                  "let save q = match Some q with Some (o: Order) -> o.Total <- 1 | None -> o.Total <- 1"; "let save q = match q with By o n -> n | _ -> 0" ] do
+                Check.equal (commuteIn (fsMethod "(o: Order) (p: Order)" [ save; "save p"; "let n = o.Total"; "n" ]) "m" 1 2) (false, false) save
         }
         test "F#: a type's static member is one place, and its code may change it, however the type is written" {
             let source body = "A.fs", "module Shop\nlet mutable total = 0\ntype G<'T> () =\n    static let mutable hits = 0\n    do total <- total + 1\n    static member Hits with get () = hits and set v = hits <- v\n    static member Reset () = hits <- 0\n    static member M (o: Order) =\n" + String.concat "" [ for l in body -> $"        {l}\n" ]
