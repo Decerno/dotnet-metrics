@@ -12,6 +12,9 @@ type Body =
     { Place: Place
       /// The type whose fields it reads, apart from any other in its file.
       Container: string
+      /// The type that declares each field it names, where that is known: it
+      /// can be another than Container, or be declared in several files.
+      DeclaredIn: Map<string, string>
       Language: string
       /// This, Me and the like: what its language names the object it reaches into by.
       SelfQualifiers: Set<string>
@@ -166,7 +169,11 @@ type private Cluster = { Sites: ResizeArray<Site>; Slots: Dictionary<struct (str
 /// or shifts fields, and is different code, not a renaming.
 let private joins (cluster: Cluster) (copies: Site array) =
     let s = copies[0]
-    let slots = s.Names |> List.mapi (fun slot name -> struct (s.Body.Place.Path, s.Body.Container, name), slot)
+    let slots =
+        s.Names |> List.mapi (fun slot name ->
+            match s.Body.DeclaredIn.TryFind name with
+            | Some owner -> struct ("", owner, name), slot
+            | None -> struct (s.Body.Place.Path, s.Body.Container, name), slot)
     let agrees =
         slots |> List.forall (fun (field, slot) ->
             match cluster.Slots.TryGetValue field with

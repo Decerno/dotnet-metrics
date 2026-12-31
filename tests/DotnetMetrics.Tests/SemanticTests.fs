@@ -1,5 +1,5 @@
-/// --semantic on small projects that restore offline: the F# one needs only
-/// the FSharp.Core this repository restores, the VB ones only the SDK's packs.
+/// --semantic on small projects that restore offline: the F# ones need only
+/// the FSharp.Core this repository restores, the others only the SDK's packs.
 module DotnetMetrics.Tests.SemanticTests
 
 open System
@@ -53,9 +53,24 @@ let private overturned (r: AnalysisResult) =
 let private ifPatterns (r: AnalysisResult) =
     r.Abstractions |> Option.defaultValue [] |> List.map _.Pattern |> List.filter (fun p -> p.StartsWith "If ")
 
+/// An SDK project of net10.0 with items in it.
+let private sdkProject items = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>" + items + "</Project>"
+
+let private referencing project = $"<ItemGroup><ProjectReference Include=\"../{project}\" /></ItemGroup>"
+
+/// A new key pair as an .snk file holds it, and its public key as
+/// InternalsVisibleTo names it.
+let private signingKey () =
+    use rsa = new System.Security.Cryptography.RSACryptoServiceProvider (2048)
+    // bytes 4 to 7 say what the key is for: 0x2400 is signing
+    let forSigning (blob: byte array) = Array.concat [ blob[..3]; BitConverter.GetBytes 0x2400; blob[8..] ]
+    let blob = forSigning (rsa.ExportCspBlob false)
+    forSigning (rsa.ExportCspBlob true),
+    Array.concat [ BitConverter.GetBytes 0x2400; BitConverter.GetBytes 0x8004; BitConverter.GetBytes blob.Length; blob ]
+
 /// The project at file, evaluated, whose one reference is to project, not built.
-let private referencing project file : Projects.Evaluated =
-    { File = file; Arguments = []; References = [ { Path = Path.ChangeExtension (project, ".dll"); Project = Some project } ] }
+let private evaluatedWith project file : Projects.Evaluated =
+    { File = file; Framework = ""; HasSeveral = false; OnlyReferenced = false; Arguments = []; References = [ { Path = Path.ChangeExtension (project, ".dll"); Project = Some project; Framework = "" } ] }
 
 [<Tests>]
 let tests =
@@ -66,11 +81,11 @@ let tests =
                 let link = Path.Combine (tree.Root, "alias")
                 Directory.CreateSymbolicLink (link, Path.Combine (tree.Root, "lib")) |> ignore
                 let lib: Projects.Evaluated =
-                    { File = Path.Combine (link, "src/Lib.vbproj"); Arguments = []; References = [] }
+                    { File = Path.Combine (link, "src/Lib.vbproj"); Framework = ""; HasSeveral = false; OnlyReferenced = false; Arguments = []; References = [] }
                 let app =
                     { lib with File = Path.Combine (tree.Root, "App.vbproj")
                                References = [ { Path = Path.Combine (tree.Root, "Lib.dll")
-                                                Project = Some (Path.Combine (tree.Root, "lib/src/Lib.vbproj")) } ] }
+                                                Project = Some (Path.Combine (tree.Root, "lib/src/Lib.vbproj")); Framework = "" } ] }
                 let projects, failures = Projects.checkable [ app; lib ]
                 Check.equal failures [] "the library is checked from source"
                 Check.equal projects.Head.References.Head.Project (Some lib.File) "the checker can find the compilation"
@@ -81,7 +96,7 @@ let tests =
                 Directory.CreateSymbolicLink (at "real/links/lib", "../lib") |> ignore
                 Directory.CreateSymbolicLink (at "links", at "real/links") |> ignore
                 Directory.CreateSymbolicLink (at "alias", at "links/lib") |> ignore
-                let app = referencing (at "real/lib/Lib.vbproj") (at "App.vbproj")
+                let app = evaluatedWith (at "real/lib/Lib.vbproj") (at "App.vbproj")
                 let projects, failures = Projects.checkable [ app; { app with File = at "alias/Lib.vbproj"; References = [] } ]
                 Check.equal failures [] ""
                 Check.equal projects.Head.References.Head.Project (Some (at "alias/Lib.vbproj")) ""
@@ -92,7 +107,7 @@ let tests =
                 Directory.CreateSymbolicLink (at "jump", "real/folder") |> ignore
                 Directory.CreateSymbolicLink (at "alias", "jump/..") |> ignore
                 Directory.CreateSymbolicLink (at "whole", at "jump/..") |> ignore
-                let app = referencing (at "real/Lib.vbproj") (at "App.vbproj")
+                let app = evaluatedWith (at "real/Lib.vbproj") (at "App.vbproj")
                 for link in [ "alias/Lib.vbproj"; "whole/Lib.vbproj" ] do
                     let projects, failures = Projects.checkable [ app; { app with File = at link; References = [] } ]
                     Check.equal failures [] link
@@ -103,7 +118,7 @@ let tests =
                 let at path = Path.Combine (tree.Root, path)
                 Directory.CreateSymbolicLink (at "a", "b") |> ignore
                 Directory.CreateSymbolicLink (at "b", "a") |> ignore
-                let app = referencing (at "a/Lib.vbproj") (at "App.vbproj")
+                let app = evaluatedWith (at "a/Lib.vbproj") (at "App.vbproj")
                 let _, failures = Projects.checkable [ app; { app with File = at "real/Lib.vbproj"; References = [] } ]
                 Check.equal (failures |> List.map _.Project) [ app.File ] ""
             }
@@ -111,7 +126,7 @@ let tests =
                 use tree = new TempTree ([ "b/Lib.vbproj", ""; "a/keep", "" ])
                 let at path = Path.Combine (tree.Root, path)
                 File.CreateSymbolicLink (at "a/Lib.vbproj", at "b/Lib.vbproj") |> ignore
-                let app = referencing (at "b/Lib.vbproj") (at "App.vbproj")
+                let app = evaluatedWith (at "b/Lib.vbproj") (at "App.vbproj")
                 let _, failures = Projects.checkable [ app; { app with File = at "a/Lib.vbproj"; References = [] } ]
                 Check.equal (failures |> List.map (fun f -> f.Project, f.Stage)) [ app.File, ReferenceResolution ] "b/Lib.vbproj wasn't loaded"
             }
@@ -165,20 +180,192 @@ let tests =
             Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage)) [ "Broken/Broken.fsproj", Restore ] ""
             Check.equal (groups r) (groups (analyzed false tree)) "as without --semantic"
         }
-        test "a project referencing a C# project leaves its files to syntax and is reported until that project is built" {
-            let sdk = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>"
+        test "VB and F# projects are checked against the C# project they reference as it now reads, built or not" {
             use tree =
                 new TempTree (
-                    [ "Lib/Lib.csproj", sdk + "</Project>"
-                      "Lib/Shelf.cs", "public static class Shelf { public static void Take(ref int n) { n++; } }"
-                      "App/App.vbproj", sdk + "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>"
-                      "App/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n" ]
+                    [ "Lib/Lib.csproj", sdkProject ""
+                      "Lib/Shelf.cs", "public static class Shelf { public static void Take(ref int n) { n++; } public static bool Check(bool valid) => valid; }"
+                      "Basic/Basic.vbproj", sdkProject (referencing "Lib/Lib.csproj")
+                      "Basic/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n"
+                      "Sharp/Sharp.fsproj", sdkProject ("<ItemGroup><Compile Include=\"Use.fs\" /></ItemGroup>" + referencing "Lib/Lib.csproj")
+                      "Sharp/Use.fs", "module Use\nlet ok = true\nlet run () = Shelf.Check (valid = ok)\n" ]
+                )
+            let overturned () =
+                let s = (analyzed true tree).Semantic.Value
+                Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesWithTypeErrors) (3, [], 3, 0) ""
+                s.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path, o.Fact, o.Settled) |> List.sort
+            Check.equal (overturned ()) [ "Basic/Use.vb", ByRefArgument, true ] "never built"
+            builtIn tree [ "Lib/Lib.csproj" ] |> ignore
+            File.WriteAllText (Path.Combine (tree.Root, "Lib/Shelf.cs"), "public static class Shelf { public static void Take(int n) { } public static bool Fresh(bool valid) => valid; }")
+            File.WriteAllText (Path.Combine (tree.Root, "Sharp/Use.fs"), "module Use\nlet run () = Shelf.Fresh (valid = true)\n")
+            Check.equal (overturned ()) [] "the DLL still takes n by reference, and has no Fresh"
+        }
+        test "a C# project referencing an F# one leaves its files to syntax and is reported until that project is built" {
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.fsproj", sdkProject "<ItemGroup><Compile Include=\"Shelf.fs\" /></ItemGroup>"
+                      "Lib/Shelf.fs", "module Shelf\nlet take n = n + 1\n"
+                      "App/App.csproj", sdkProject (referencing "Lib/Lib.fsproj")
+                      "App/Use.cs", "class Use { int Run() => Shelf.take(1); }" ]
                 )
             let s = (analyzed true tree).Semantic.Value
-            Check.equal (s.Projects, s.FilesChecked, s.FilesGuessed, s.FilesWithTypeErrors) (1, 0, 1, 0) ""
-            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage, f.Reason)) [ "App/App.vbproj", ReferenceResolution, "Lib.csproj is neither built nor checked with it" ] ""
-            let built = (analyzed true (builtIn tree [ "Lib/Lib.csproj" ])).Semantic.Value
-            Check.equal (built.Failures, built.FilesChecked, built.Overturned.Length) ([], 1, 1) "once built, Shelf.Take is found to take n ByRef"
+            Check.equal (s.Projects, s.FilesChecked, s.FilesGuessed, s.FilesWithTypeErrors) (2, 1, 1, 0) ""
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage, f.Reason)) [ "App/App.csproj", ReferenceResolution, "Lib.fsproj isn't built, and only F# projects can be checked with it" ] ""
+            let built = (analyzed true (builtIn tree [ "Lib/Lib.fsproj" ])).Semantic.Value
+            Check.equal (built.Failures, built.FilesChecked) ([], 2) ""
+        }
+        test "C# methods over inherited fields, or fields of another part of the type, are copies with other fields" {
+            let copy name field = $"int {name}(int[] xs) {{ var n = {field}; foreach (var x in xs) if (x > n) n += x * {field}; return n; }}"
+            use tree =
+                new TempTree (
+                    [ "Shop/Shop.csproj", sdkProject ""
+                      "Shop/Base.cs", "class Base { protected int low = 1; protected int High { get; set; } }"
+                      "Shop/Derived.cs", "class Derived : Base { " + copy "Lows" "low" + " " + copy "Highs" "this.High" + " }"
+                      "Shop/Part1.cs", "partial class Parts { int low = 1; int high = 2; }"
+                      "Shop/Part2.cs", "partial class Parts { " + copy "Lows" "low" + " " + copy "Highs" "high" + " }" ]
+                )
+            let copies (r: AnalysisResult) = r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name |> List.sort)
+            let names = [ for t in [ "Derived"; "Parts" ] do for m in [ "Highs"; "Lows" ] -> t + "." + m ]
+            Check.equal (copies (analyzed false tree) |> List.filter (fun (m, _) -> m = FieldsRenamed)) [] "syntax sees no field"
+            let r = analyzed true tree
+            Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked) ([], 4) ""
+            Check.equal (copies r |> List.filter (fun (m, _) -> m = FieldsRenamed) |> List.collect snd |> List.sort) names ""
+        }
+        test "a C# name is its type's data only when the compiler finds it there" {
+            let body = "using System.Text;\nclass Outer {\n    static int shared = 1;\n    Encoding Encoding { get; } = null;\n    int Own() => Encoding.UTF8.GetByteCount(Encoding.ToString());\n    class Inner(int seed) {\n        event System.Action Changed;\n        int Run() { Changed?.Invoke(); return shared + seed; }\n    }\n}\n"
+            use tree = new TempTree ([ "Shop/Shop.csproj", sdkProject ""; "Shop/Outer.cs", body ])
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked) ([], 1) ""
+            Check.equal (s.Overturned |> List.map (fun o -> o.Line, o.Column, o.Settled)) [ 5, 18, false ] "the first Encoding is the type"
+        }
+        test "a C# project is checked against the VB project it references, whose constants it is compiled with" {
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.vbproj", sdkProject ""
+                      "Lib/Shelf.vb", "Public Class Shelf\n#If NET Then\n    Protected Size As Integer = 1\n#End If\nEnd Class\n"
+                      "App/App.csproj", sdkProject (referencing "Lib/Lib.vbproj")
+                      "App/Use.cs", "class Use : Lib.Shelf { int Run() => Size; }" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 2, 0) ""
+            Check.equal (s.Overturned |> List.map (fun o -> o.Fact, o.Settled)) [ OwnData, true ] "Size is Shelf's"
+        }
+        test "a project with several target frameworks is referenced for the one each project needs" {
+            let several = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks><DisableImplicitFrameworkReferences>false</DisableImplicitFrameworkReferences></PropertyGroup></Project>"
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.csproj", several
+                      "Lib/Shelf.cs", "public class Shelf {\n#if NET10_0\n    protected int size = 1;\n    public static void Take(int n) { }\n#else\n    public static void Take(ref int n) { }\n#endif\n}"
+                      "App/App.csproj", sdkProject (referencing "Lib/Lib.csproj")
+                      "App/Use.cs", "class Use : Shelf { int Run() => size; }"
+                      "Basic/Basic.vbproj", sdkProject (referencing "Lib/Lib.csproj")
+                      "Basic/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesWithTypeErrors) (3, [], 3, 0) ""
+            Check.equal (s.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path, o.Settled)) [ "App/Use.cs", true ] "Take takes n by value on net10.0"
+            let project = Path.Combine (tree.Root, "Basic/Basic.vbproj")
+            File.WriteAllText (project, File.ReadAllText(project).Replace ("Lib.csproj\"", "Lib.csproj\" SetTargetFramework=\"TargetFramework=net10.0\" SkipGetTargetFrameworkProperties=\"true\""))
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.Overturned.Length) ([], 1) "the reference sets the framework itself"
+        }
+        test "a project is reported, not checked against an old DLL, when one it references has errors in its declarations" {
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.csproj", sdkProject ""
+                      "Lib/Shelf.cs", "public static class Shelf { public static void Take(ref int n) { n++; } }"
+                      "App/App.vbproj", sdkProject (referencing "Lib/Lib.csproj")
+                      "App/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n" ]
+                )
+            builtIn tree [ "Lib/Lib.csproj" ] |> ignore
+            File.WriteAllText (Path.Combine (tree.Root, "Lib/Shelf.cs"), "public static class Shelf { public static void Take(int n) { } public static Missing Next; }")
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage, f.Reason)) [ "App/App.vbproj", ReferenceResolution, "Lib.csproj has errors in its declarations" ] ""
+            Check.equal (s.FilesChecked, s.Overturned) (0, []) ""
+        }
+        test "a C# file two projects compile keeps only what is true in both" {
+            let shared = "using static Limits;\nclass X : Base { int F() => low; int G() => high; }"
+            use tree =
+                new TempTree (
+                    [ "Shared/X.cs", shared
+                      "A/A.csproj", sdkProject "<ItemGroup><Compile Include=\"../Shared/X.cs\" /></ItemGroup>"
+                      "A/Base.cs", "class Base { protected int low = 1, high = 2; } static class Limits { }"
+                      "B/B.csproj", sdkProject "<ItemGroup><Compile Include=\"../Shared/X.cs\" /></ItemGroup>"
+                      "B/Base.cs", "class Base { protected int low = 1; } static class Limits { public const int high = 2; }" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 3, 0) ""
+            Check.equal (s.Overturned |> List.map (fun o -> o.Line, o.Column, o.Settled)) [ 2, 29, true ] "low; high is a constant of Limits in B"
+        }
+        test "C# bodies that swap the fields of a type two projects compile, or properties one of them overrides, are no copies" {
+            let body name a b = $"int {name}(int[] xs) {{ var n = {a}; foreach (var x in xs) if (x > n) n += x * {b}; return n; }}"
+            let shared = sdkProject "<ItemGroup><Compile Include=\"../Shared/*.cs\" /></ItemGroup>"
+            use tree =
+                new TempTree (
+                    [ "Shared/Range.cs", "class Range { protected int start = 1, end = 2; }"
+                      "Shared/Forward.cs", "class Forward : Range { " + body "Up" "start" "end" + " }"
+                      "A/A.csproj", shared
+                      "B/B.csproj", shared
+                      "B/Backward.cs", "class Backward : Range { " + body "Down" "end" "start" + " }"
+                      "B/Span.cs", "class Span { protected virtual int Low => 1; protected virtual int High => 2; " + body "Width" "Low" "High" + " }"
+                      "B/Wide.cs", "class Wide : Span { protected override int Low => 3; protected override int High => 4; " + body "Depth" "High" "Low" + " }" ]
+                )
+            let r = analyzed true tree
+            Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked) ([], 5) ""
+            let groups = r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name)
+            for swapped in [ [ "Backward.Down"; "Forward.Up" ]; [ "Span.Width"; "Wide.Depth" ] ] do
+                Check.isFalse (groups |> List.exists (fun g -> swapped |> List.forall (fun name -> List.contains name g))) (String.concat " and " swapped)
+        }
+        test "C# bodies that swap a type's inherited fields, or those of its other part, are no copies" {
+            let body name a b = $"int {name}(int[] xs) {{ var n = {a}; foreach (var x in xs) if (x > n) n += x * {b}; return n; }}"
+            use tree =
+                new TempTree (
+                    [ "Shop/Shop.csproj", sdkProject ""
+                      "Shop/Base.cs", "class Range { protected int start = 1, end = 2; }"
+                      "Shop/Derived.cs", "class Forward : Range { " + body "Up" "start" "end" + " } class Backward : Range { " + body "Down" "end" "start" + " }"
+                      "Shop/PartA.cs", "partial class Span { int low = 1; " + body "Width" "high" "low" + " }"
+                      "Shop/PartB.cs", "partial class Span { int high = 2; " + body "Depth" "low" "high" + " }" ]
+                )
+            let r = analyzed true tree
+            Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked) ([], 4) ""
+            let groups = r.RepeatedBodies |> List.map (fun g -> g.Definitions |> List.map _.Name |> List.sort)
+            for swapped in [ [ "Backward.Down"; "Forward.Up" ]; [ "Span.Depth"; "Span.Width" ] ] do
+                Check.isFalse (groups |> List.exists (fun g -> swapped |> List.forall (fun name -> List.contains name g))) (String.concat " and " swapped)
+        }
+        test "a C# file that relies on generated code type-checks" {
+            let razor = "<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>"
+            use tree =
+                new TempTree (
+                    [ "Shop/Shop.csproj", razor
+                      "Shop/Code.cs", "using System.Text.RegularExpressions;\npartial class Code { [GeneratedRegex(\"a+\")] private static partial Regex Pattern(); }"
+                      "Shop/Counter.razor", "@inherits Microsoft.AspNetCore.Components.ComponentBase\n<p>@count</p>\n"
+                      "Shop/Counter.razor.cs", "namespace Shop;\npublic partial class Counter { int count; void Add() { count++; StateHasChanged(); } }" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 2, 0) "Pattern's body and Counter's base class are generated"
+        }
+        test "a source generator that isn't built or doesn't load is reported for each project using it" {
+            let app = sdkProject "<ItemGroup><Analyzer Include=\"../Missing.dll\" /><Analyzer Include=\"../Broken.dll\" /></ItemGroup>"
+            use tree = new TempTree ([ "Broken.dll", "no assembly"; "A/A.csproj", app; "A/A.cs", "class A { }"; "B/B.csproj", app; "B/B.cs", "class B { }" ])
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal s.FilesChecked 2 "no file needs their code"
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage, f.Reason.Split(' ').[0])) [ for p in [ "A/A.csproj"; "B/B.csproj" ] do for dll in [ "Missing.dll"; "Broken.dll:" ] -> p, SourceGeneration, dll ] ""
+            Check.stringStarts (Program.semanticNotes s) "semantic: 2 of 2 projects type-checked" ""
+        }
+        test "a signed C# project sees the internals granted to its public key" {
+            let pair, publicKey = signingKey ()
+            let signed = "<PropertyGroup><SignAssembly>true</SignAssembly><AssemblyOriginatorKeyFile>../key.snk</AssemblyOriginatorKeyFile></PropertyGroup>"
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.csproj", sdkProject (signed + "<ItemGroup><InternalsVisibleTo Include=\"App\" Key=\"" + Convert.ToHexString publicKey + "\" /></ItemGroup>")
+                      "Lib/Shelf.cs", "class Shelf { internal int Size = 1; }"
+                      "App/App.csproj", sdkProject (signed + referencing "Lib/Lib.csproj")
+                      "App/Use.cs", "class Use : Shelf { int Run() => Size; }" ]
+                )
+            File.WriteAllBytes (Path.Combine (tree.Root, "key.snk"), pair)
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 2, 0) ""
+            Check.equal (s.Overturned |> List.map (fun o -> o.Fact, o.Settled)) [ OwnData, true ] ""
         }
         test "a VB project is checked under its AssemblyName, which InternalsVisibleTo grants Friend members to" {
             let sdk = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework>"

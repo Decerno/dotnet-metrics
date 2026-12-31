@@ -295,6 +295,7 @@ let private bodyOf line r : RepeatedBodies.Body =
     { Place = { Path = "A.cs"; Name = $"{line}"; Line = line; Column = 1; EndLine = line; EndColumn = 2 }
       Container = string r.Type
       Language = "csharp"
+      DeclaredIn = Map.empty
       SelfQualifiers = set [ "this" ]
       Spellings = Map.empty
       Tokens =

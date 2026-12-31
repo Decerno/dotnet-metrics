@@ -138,7 +138,7 @@ let private namesOther (id: IdentifierNameSyntax) =
     | _ -> SyntaxFacts.IsInTypeOnlyContext id
 
 /// An extension block stands in the type that holds its members.
-let private isType (t: TypeDeclarationSyntax) = not (t :? ExtensionDeclarationSyntax)
+let private isType (t: TypeDeclarationSyntax) = not (t :? ExtensionBlockDeclarationSyntax)
 
 let private ownerOf (t: TypeDeclarationSyntax) =
     let names (n: NameSyntax) = n.DescendantTokens () |> Seq.map _.ValueText |> String.concat ""
@@ -201,21 +201,69 @@ let private isLocalAt (model: Lazy<SemanticModel>) =
         match members.TryGetValue around with
         | true, isLocal -> isLocal
         | _ ->
-            let maybeLocal name _ = name = "value" || around.Parent :? ExtensionDeclarationSyntax
+            let maybeLocal name _ = name = "value" || around.Parent :? ExtensionBlockDeclarationSyntax
             let isLocal = isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
             members[around] <- isLocal
             isLocal
 
-/// Where n names fields of the type around it, and where a name is no local
-/// though n declares one of that name.
-let private fieldRolesOf isHidden fields (n: SyntaxNode) =
+/// A type and those it derives from, nearest first.
+let private basesOf (t: INamedTypeSymbol) = t |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
+
+let private derivesFrom (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
+    basesOf around
+    |> Seq.exists (fun b -> SymbolEqualityComparer.Default.Equals (b.OriginalDefinition, t.OriginalDefinition))
+
+/// Where n names data of the type around it, as readsData tells, and where a
+/// name is no local though n declares one of that name.
+let private fieldRolesOf isHidden readsData (n: SyntaxNode) =
     let own = locals n |> Set.map _.TrimStart('@')
     n.DescendantNodes ()
     |> Seq.choose (function
         | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText, id :> SyntaxNode, reach id)
         | :? GenericNameSyntax as g when (g.Parent :? InvocationExpressionSyntax) -> Some (g.Identifier.ValueText, g, Bare)
         | _ -> None)
-    |> fieldRoles isHidden own.Contains fields
+    |> fieldRoles isHidden own.Contains readsData
+
+/// Whether a name reads data of the type around it, as far as its file tells:
+/// data inherited or declared in another part of the type isn't seen.
+let private guessData isHidden (fields: HashSet<string>) (name: string) (id: SyntaxNode) reach =
+    fields.Contains name && (reach <> Bare || not (isHidden name id))
+
+/// The names in a file that may read data of the type around them, each with
+/// its place and the guess.
+let dataGuesses (model: SemanticModel) (root: SyntaxNode) =
+    let nodes = root.DescendantNodes () |> List.ofSeq
+    let fieldsOf = fieldsByType isType ownerOf fields nodes
+    let isLocal = isLocalAt (lazy model)
+    [ for n in nodes do
+          match n with
+          | :? IdentifierNameSyntax as id when reach id <> Elsewhere && not (isNull (id.FirstAncestorOrSelf<MemberDeclarationSyntax> ())) ->
+              let _, fields = fieldsOf id
+              id, (startLine id, startColumn id), guessData (isLocal id) fields id.Identifier.ValueText id (reach id)
+          | _ -> () ]
+
+/// The property that p overrides, if it does, where it is first declared.
+let rec private firstDeclared (p: IPropertySymbol) = if isNull p.OverriddenProperty then p else firstDeclared p.OverriddenProperty
+
+/// The type that declares what name reads, if that is a field or property of
+/// the type around it or one that type derives from, a primary constructor's
+/// parameter included, with its first file or its assembly; None where the model doesn't know the
+/// name.
+let readsData (model: SemanticModel) (name: IdentifierNameSyntax) =
+    let around = name.Ancestors () |> Seq.tryPick (function :? TypeDeclarationSyntax as t when isType t -> Some (model.GetDeclaredSymbol t) | _ -> None)
+    let declaring (s: ISymbol) =
+        around |> Option.filter (fun t -> derivesFrom s.ContainingType t || t.AllInterfaces |> Seq.exists (fun i -> SymbolEqualityComparer.Default.Equals (i.OriginalDefinition, s.ContainingType.OriginalDefinition)))
+        |> Option.map (fun _ ->
+            let s = match s with :? IPropertySymbol as p -> firstDeclared p :> ISymbol | _ -> s
+            // several projects may compile a type's files, each into an assembly of its own
+            let files = s.ContainingType.DeclaringSyntaxReferences |> Seq.map _.SyntaxTree.FilePath |> List.ofSeq
+            (if files.IsEmpty then s.ContainingAssembly.Name else List.min files) + ":" + s.ContainingType.OriginalDefinition.ToDisplayString ())
+    match model.GetSymbolInfo(name).Symbol with
+    | null -> None
+    | :? IFieldSymbol
+    | :? IPropertySymbol as s -> Some (declaring s)
+    | :? IParameterSymbol as p -> Some (if isPrimary p then declaring p else None)
+    | _ -> Some None
 
 /// Names that read as calls but are worked out by the compiler. An @ makes
 /// any name an ordinary one, so these are compared as written.
@@ -896,13 +944,6 @@ type private Named =
     /// A method, or a name the file may not tell the meaning of, which may be one.
     | MaybeMethod
 
-/// A type and those it derives from, nearest first.
-let private basesOf (t: INamedTypeSymbol) = t |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
-
-let private derivesFrom (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
-    basesOf around
-    |> Seq.exists (fun b -> SymbolEqualityComparer.Default.Equals (b.OriginalDefinition, t.OriginalDefinition))
-
 let rec private isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
     not (isNull around) && (derivesFrom t around || isOwn t around.ContainingType)
 
@@ -1404,7 +1445,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) (resolved: Resolved) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -1424,11 +1465,21 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let ls = locals n
     let isLocal = isLocalIn n
     let owner, fields = fieldsOf n
+    let place id = startLine id, startColumn id
+    let readsData name id reach = resolved |> Resolved.about OwnData (place id) (fun () -> guessData isLocal fields name id reach)
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       FieldOwner = owner
+      FieldsDeclaredIn =
+        if resolved.DeclaredIn.IsEmpty then Map.empty
+        else
+            n.DescendantNodes ()
+            |> Seq.choose (function
+                | :? IdentifierNameSyntax as id -> resolved.DeclaredIn.TryFind (place id) |> Option.map (fun owner -> id.Identifier.ValueText, owner)
+                | _ -> None)
+            |> Map.ofSeq
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n
@@ -1444,7 +1495,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf isLocal fields n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf isLocal readsData n) (bodyCode helperSpans n)
       Forwards = forwards n
       Spellings = Map.empty
       Term = Some (termOf (ls |> Set.map _.TrimStart('@')) (siblings n) isLocal named (bodyNodes n))
@@ -1632,8 +1683,9 @@ let private commentKinds =
           SyntaxKind.MultiLineDocumentationCommentTrivia
           SyntaxKind.DisabledTextTrivia ]
 
-/// The file at path; marks are the attributes that make a method a test.
-let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
+/// The file at path; marks are the attributes that make a method a test, and
+/// resolved what a type check settled.
+let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : ParsedFile =
     let tree = CSharpSyntaxTree.ParseText (source, parseOptions, path)
     let root = tree.GetRoot ()
     let allTokens = root.DescendantTokens () |> Seq.filter (fun t -> not (t.IsKind SyntaxKind.EndOfFileToken)) |> List.ofSeq
@@ -1672,7 +1724,7 @@ let parse (marks: Set<string>) (path: string) (source: string) : ParsedFile =
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes

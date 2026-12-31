@@ -1287,7 +1287,7 @@ let wrapC (x: int) = ignore x
                 let tokens name i = [| for text, role in [ name, BodyRole.Field; ".", BodyRole.Other; "Save", BodyRole.Call; "(", BodyRole.Other; "x", BodyRole.Local; ")", BodyRole.Other; "+", BodyRole.Other; string (i % 2), BodyRole.Other ] ->
                                           { Line = i; Text = text; Local = (role = BodyRole.Local); Structure = false; Role = role } |]
                 let body container name i : RepeatedBodies.Body =
-                    { Place = place "A.cs" i i; Language = "csharp"; Container = container; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
+                    { Place = place "A.cs" i i; Language = "csharp"; Container = container; DeclaredIn = Map.empty; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
                 let count = 20000
                 for kind, name in [ "one field", (fun _ -> "port"); "a field each", (fun i -> $"port{i}") ] do
                     let clock = System.Diagnostics.Stopwatch.StartNew ()
@@ -1764,7 +1764,7 @@ type Store(first: IStore) as self =
             }
             test "thousands of exact groups beside qualified ones report in near-linear time" {
                 let body container line (texts: (string * BodyRole) list) : RepeatedBodies.Body =
-                    { Place = place "A.cs" line line; Language = "csharp"; Container = container; SelfQualifiers = set [ "this" ]
+                    { Place = place "A.cs" line line; Language = "csharp"; Container = container; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
                       Tokens = [| for text, role in texts -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
                       Spellings = Map.empty }
                 let count = 10000
@@ -1781,7 +1781,7 @@ type Store(first: IStore) as self =
             }
             test "thousands of copies that swap two fields report in near-linear time" {
                 let body line first second : RepeatedBodies.Body =
-                    { Place = place "A.cs" line line; Language = "csharp"; Container = "A"; SelfQualifiers = set [ "this" ]
+                    { Place = place "A.cs" line line; Language = "csharp"; Container = "A"; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
                       Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
                       Spellings = Map.empty }
                 let count = 10000

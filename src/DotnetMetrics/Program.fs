@@ -32,9 +32,9 @@ Prints the report, or writes it to out.
                     (default includeTests in the config, else off;
                     --duplicates-in-tests is its old name)
   --no-abstractions Skip the search for abstraction opportunities and shared runs
-  --semantic        Restore and type-check the F# and VB projects, and read
-                    named arguments and ByRef arguments from the types rather
-                    than guess them from syntax (default semantic in the config,
+  --semantic        Restore and type-check the projects, and read named
+                    arguments, ByRef arguments and inherited fields from the
+                    types rather than guess them from syntax (default semantic in the config,
                     else off); writes to the projects' obj/ as an IDE does
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated
   --config FILE     The config file (default <dir>/.dotnet-metrics.json)
@@ -130,6 +130,7 @@ let private factName =
     function
     | NamedArgument -> "named argument"
     | ByRefArgument -> "ByRef argument"
+    | OwnData -> "field or property of its type"
 
 let private stageName =
     function
@@ -137,11 +138,12 @@ let private stageName =
     | DesignTimeBuild -> "design-time build"
     | ReferenceResolution -> "reference resolution"
     | TypeCheck -> "type check"
+    | SourceGeneration -> "source generator"
 
 /// What --semantic loaded and settled, for stderr.
 let semanticNotes (s: SemanticLoad) =
     let shown = 20
-    [ $"semantic: {s.Projects - s.Failures.Length} of {s.Projects} projects type-checked; {s.FilesChecked} files checked, {s.FilesGuessed} left to syntax, {s.FilesWithTypeErrors} of them because of type errors"
+    [ $"semantic: {s.Projects - (s.Failures |> List.filter (fun f -> f.Stage <> SourceGeneration) |> List.distinctBy _.Project).Length} of {s.Projects} projects type-checked; {s.FilesChecked} files checked, {s.FilesGuessed} left to syntax, {s.FilesWithTypeErrors} of them because of type errors"
       for (stage, reason), fs in s.Failures |> List.groupBy (fun f -> f.Stage, f.Reason) do
           let others = if fs.Length > 1 then $" and {fs.Length - 1} more" else ""
           $"semantic:   {fs.Head.Project}{others}: {stageName stage} failed: {reason}"
