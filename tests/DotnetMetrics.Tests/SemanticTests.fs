@@ -86,6 +86,27 @@ let tests =
                 Check.equal failures [] ""
                 Check.equal projects.Head.References.Head.Project (Some (at "alias/Lib.vbproj")) ""
             }
+            test "a .. after a link in a link's target leaves the directory that link leads to" {
+                use tree = new TempTree ([ "real/Lib.vbproj", ""; "real/folder/keep", "" ])
+                let at path = Path.Combine (tree.Root, path)
+                Directory.CreateSymbolicLink (at "jump", "real/folder") |> ignore
+                Directory.CreateSymbolicLink (at "alias", "jump/..") |> ignore
+                Directory.CreateSymbolicLink (at "whole", at "jump/..") |> ignore
+                let app = referencing (at "real/Lib.vbproj") (at "App.vbproj")
+                for link in [ "alias/Lib.vbproj"; "whole/Lib.vbproj" ] do
+                    let projects, failures = Projects.checkable [ app; { app with File = at link; References = [] } ]
+                    Check.equal failures [] link
+                    Check.equal projects.Head.References.Head.Project (Some (at link)) link
+            }
+            test "links that lead to each other leave a reference as it is" {
+                use tree = new TempTree ([ "real/Lib.vbproj", "" ])
+                let at path = Path.Combine (tree.Root, path)
+                Directory.CreateSymbolicLink (at "a", "b") |> ignore
+                Directory.CreateSymbolicLink (at "b", "a") |> ignore
+                let app = referencing (at "a/Lib.vbproj") (at "App.vbproj")
+                let _, failures = Projects.checkable [ app; { app with File = at "real/Lib.vbproj"; References = [] } ]
+                Check.equal (failures |> List.map _.Project) [ app.File ] ""
+            }
             test "a project file that is a link is another project than its target" {
                 use tree = new TempTree ([ "b/Lib.vbproj", ""; "a/keep", "" ])
                 let at path = Path.Combine (tree.Root, path)

@@ -123,18 +123,28 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
 /// paths start from its own directory.
 let private matchReferences (projects: Evaluated list) =
     let physical (file: string) =
-        // One link at a time: a target can lead through further links, and a
-        // relative one starts from where the link really is.
-        let rec follow remaining (path: string) =
-            let parent = Path.GetDirectoryName path
-            if String.IsNullOrEmpty parent then path
-            else
-                let full = Path.Combine (follow remaining parent, Path.GetFileName path)
-                match File.ResolveLinkTarget (full, false) with
-                | null -> full
-                | _ when remaining = 0 -> raise (IOException "Too many symbolic links")
-                | target -> follow (remaining - 1) (Path.GetFullPath target.FullName)
-        try Path.Combine (follow 40 (Path.GetDirectoryName file), Path.GetFileName file)
+        let namesOf (path: string) =
+            path.Substring((Path.GetPathRoot path).Length).Split (Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) |> List.ofArray
+        // One name at a time: a link's target can lead through further links,
+        // a relative one starts from where the link really is, and a .. after
+        // a link leaves the directory it leads to.
+        let rec follow links (reached: string) names =
+            match names with
+            | [] -> reached
+            | ("" | ".") :: rest -> follow links reached rest
+            | ".." :: rest -> follow links (Path.GetDirectoryName reached |> Option.ofObj |> Option.defaultValue reached) rest
+            | name :: rest ->
+                let full = Path.Combine (reached, name)
+                match FileInfo(full).LinkTarget with
+                | null
+                | "" -> follow links full rest
+                | _ when links = 0 -> raise (IOException "Too many symbolic links")
+                | target ->
+                    let start = if Path.IsPathRooted target then Path.GetPathRoot (Path.GetFullPath (target, reached)) else reached
+                    follow (links - 1) start (namesOf target @ rest)
+        try
+            let directory = Path.GetDirectoryName (Path.GetFullPath file)
+            Path.Combine (follow 40 (Path.GetPathRoot directory) (namesOf directory), Path.GetFileName file)
         with
         | :? IOException | :? UnauthorizedAccessException -> file
     let files = projects |> List.map _.File |> Set.ofList
