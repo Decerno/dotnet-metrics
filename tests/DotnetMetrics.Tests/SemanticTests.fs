@@ -56,6 +56,21 @@ let private ifPatterns (r: AnalysisResult) =
 [<Tests>]
 let tests =
     testList "semantic" [
+        if not (OperatingSystem.IsWindows ()) then
+            test "a project reference through a directory symlink uses the discovered project path" {
+                use tree = new TempTree ([ "lib/src/Lib.vbproj", "" ])
+                let link = Path.Combine (tree.Root, "alias")
+                Directory.CreateSymbolicLink (link, Path.Combine (tree.Root, "lib")) |> ignore
+                let lib: Projects.Evaluated =
+                    { File = Path.Combine (link, "src/Lib.vbproj"); Arguments = []; References = [] }
+                let app =
+                    { lib with File = Path.Combine (tree.Root, "App.vbproj")
+                               References = [ { Path = Path.Combine (tree.Root, "Lib.dll")
+                                                Project = Some (Path.Combine (tree.Root, "lib/src/Lib.vbproj")) } ] }
+                let projects, failures = Projects.checkable [ app; lib ]
+                Check.equal failures [] "the library is checked from source"
+                Check.equal projects.Head.References.Head.Project (Some lib.File) "the checker can find the compilation"
+            }
         test "without --semantic, syntax takes a comparison passed to a function of another file for a named argument" {
             Check.equal (groups syntaxOnly.Value) [ [ "Named.g"; "Named.h" ] ] ""
             Check.isNone syntaxOnly.Value.Semantic ""

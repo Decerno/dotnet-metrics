@@ -105,24 +105,42 @@ type private Placement =
     /// The locals it declares, as a Scope, stay in sight to its parent's end,
     /// as a switch section's do.
     | SharesScope = 4uy
+    /// The locals it declares, as a Scope, come in sight at its last child, as
+    /// F#'s let has them: in let x = x + 1 the second x is an earlier one.
+    | SeenLast = 8uy
 
 /// Each local leaf's place: the binder in sight where it stands, else its
 /// label's Free. A binder is in sight from itself to the end of the innermost
 /// Scope above it; the innermost binder of a name wins. So is each label asked
-/// of at a node, as LocalNamed. A Scope that SharesScope lasts to its parent's end.
+/// of at a node, as LocalNamed. A Scope that SharesScope lasts to its parent's end,
+/// and one that is SeenLast shows its binders from its last child on.
 let private resolve (labels: int array) (children: int array) (flags: TermFlags array) (starts: int array) (placements: Placement array) (asked: Dictionary<int, List<int>>) =
     let ends = endsOf children
     let has f i = flags[i] &&& f <> TermFlags.None
     let n = labels.Length
     // where each binder goes out of sight
     let scopeEnd = Array.zeroCreate n
-    let scopes = Stack<int> ()
+    // where each comes in sight
+    let seenFrom = Array.init n id
+    let lastChild node =
+        let mutable c = node + 1
+        for _ in 2 .. children[node] do c <- ends[c]
+        c
+    let scopes = Stack<struct (int * int)> ()
+    let endOf (struct (stop, _)) = stop
     let above = Stack<int> ()
     for i in 0 .. n - 1 do
         while above.Count > 0 && above.Peek () <= i do above.Pop () |> ignore
-        while scopes.Count > 0 && scopes.Peek () <= i do scopes.Pop () |> ignore
-        if has TermFlags.Binder i then scopeEnd[i] <- if scopes.Count > 0 then scopes.Peek () else n
-        if has TermFlags.Scope i then scopes.Push (if placements[i].HasFlag Placement.SharesScope && above.Count > 0 then above.Peek () else ends[i])
+        while scopes.Count > 0 && endOf (scopes.Peek ()) <= i do scopes.Pop () |> ignore
+        if has TermFlags.Binder i then
+            if scopes.Count > 0 then
+                let struct (stop, from) = scopes.Peek ()
+                scopeEnd[i] <- stop
+                seenFrom[i] <- max i from
+            else scopeEnd[i] <- n
+        if has TermFlags.Scope i then
+            let stop = if placements[i].HasFlag Placement.SharesScope && above.Count > 0 then above.Peek () else ends[i]
+            scopes.Push (struct (stop, (if placements[i].HasFlag Placement.SeenLast then lastChild i else i)))
         above.Push ends[i]
     let refs = Array.zeroCreate<Ref voption> n
     let answers = Dictionary<struct (int * int), Ref> ()
@@ -133,11 +151,21 @@ let private resolve (labels: int array) (children: int array) (flags: TermFlags 
             while stack.Count > 0 && scopeEnd[stack.Peek ()] <= i do stack.Pop () |> ignore
             if stack.Count > 0 then Bound starts[stack.Peek ()] else Free label
         | _ -> Free label
+    let show binder =
+        match inSight.TryGetValue labels[binder] with
+        | true, stack -> stack.Push binder
+        | _ -> inSight[labels[binder]] <- Stack [ binder ]
+    let waiting = Dictionary<int, List<int>> ()
     for i in 0 .. n - 1 do
+        match waiting.TryGetValue i with
+        | true, binders -> for binder in binders do show binder
+        | _ -> ()
         if has TermFlags.Binder i then
-            match inSight.TryGetValue labels[i] with
-            | true, stack -> stack.Push i
-            | _ -> inSight[labels[i]] <- Stack [ i ]
+            if seenFrom[i] = i then show i
+            else
+                match waiting.TryGetValue seenFrom[i] with
+                | true, binders -> binders.Add i
+                | _ -> waiting[seenFrom[i]] <- List [ i ]
         if has TermFlags.Local i then
             refs[i] <- ValueSome (if has TermFlags.Binder i then Bound starts[i] else placeOf i labels[i])
         match asked.TryGetValue i with
@@ -190,6 +218,8 @@ type Builder () =
     // the nodes added and not yet finished, innermost on top
     let unfinished = Stack<int> ()
     let told = List<struct (int * Access * Target)> ()
+    // the names that nodes declare anew, by label
+    let hiding = List<struct (int * int)> ()
     // each local's node, a leaf, in order, and each name's
     let locals = List<int> ()
     let named = Dictionary<int, List<int>> ()
@@ -230,6 +260,10 @@ type Builder () =
     /// The latest unfinished node's code does this to a place.
     member _.Tell (access: Access, target: Target) = told.Add (struct (unfinished.Peek (), access, target))
 
+    /// The latest unfinished node declares a local of this label: an earlier one
+    /// of its name is out of sight from there on, so code that uses that stays before it.
+    member _.Hides (label: int) = hiding.Add (struct (unfinished.Peek (), label))
+
     /// The latest unfinished node's code may leave so.
     member _.Exit (e: Exits) =
         let node = unfinished.Peek ()
@@ -255,6 +289,10 @@ type Builder () =
     /// The locals the latest unfinished node declares, a Scope, stay in sight
     /// to the end of its parent, as a switch section's do.
     member _.SharesScope () = place (unfinished.Peek ()) Placement.SharesScope
+
+    /// The locals the latest unfinished node declares, a Scope, come in sight at
+    /// its last child, as those of F#'s let do.
+    member _.SeenLast () = place (unfinished.Peek ()) Placement.SeenLast
 
     /// A leaf reads as a local but names this, or something outside the body.
     member _.NamesMember (leaf: int, target: Target) = members[leaf] <- target
@@ -305,13 +343,15 @@ type Builder () =
     member _.Term =
         let labels, children, flags, starts = labels.ToArray (), children.ToArray (), flags.ToArray (), starts.ToArray ()
         let asked = Dictionary<int, List<int>> ()
+        let ask node label =
+            match asked.TryGetValue node with
+            | true, ls -> ls.Add label
+            | _ -> asked[node] <- List [ label ]
         for struct (node, _, target) in told do
             match target with
-            | LocalNamed label ->
-                match asked.TryGetValue node with
-                | true, ls -> ls.Add label
-                | _ -> asked[node] <- List [ label ]
+            | LocalNamed label -> ask node label
             | _ -> ()
+        for struct (node, label) in hiding do ask node label
         let placements = placements.ToArray ()
         let refs, answers = resolve labels children flags starts placements asked
         let leafAt = Dictionary<int, int> ()
@@ -348,6 +388,10 @@ type Builder () =
             | Instance -> touch node access This
             | Outside name -> touch node access (Outer name)
             | LocalNamed label -> touch node access answers[struct (node, label)]
+        let used = HashSet (touches |> Seq.map _.Ref)
+        for struct (node, label) in hiding do
+            let earlier = answers[struct (node, label)]
+            if used.Contains earlier then touch node Access.Declares earlier
         let conducts = conducts.ToArray ()
         let reacher = reachers children conducts placements
         let ends = endsOf children
