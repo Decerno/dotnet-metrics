@@ -59,7 +59,8 @@
     <Compile Include="RoslynTests.fs" />
     <Compile Include="CSharp.fs" />
     <Compile Include="VisualBasic.fs" />
-    <Compile Include="VisualBasicCheck.fs" />
+    <Compile Include="SourceGenerators.fs" />
+    <Compile Include="RoslynCheck.fs" />
     <Compile Include="FSharpLang.fs" />
     <Compile Include="FSharpCheck.fs" />
     <Compile Include="Language.fs" />
@@ -88,7 +89,7 @@
     <PackageReference Include="FSharpPlus" Version="1.9.1" />
     <PackageReference Include="Fleece.SystemTextJson" Version="0.10.0" />
     <PackageReference Include="FSharp.Compiler.Service" Version="43.12.403" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
-    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="4.14.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="5.13.0" />
   </ItemGroup>
 </Project>

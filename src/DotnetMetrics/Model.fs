@@ -325,6 +325,8 @@ type ParsedUnit =
       /// The type whose fields its body reads: its namespace, the types around it
       /// and how many type parameters each takes.
       FieldOwner: string
+      /// The type that declares each field its body names, where a type check settled it.
+      FieldsDeclaredIn: Map<string, string>
       Line: int
       Column: int
       EndLine: int
@@ -367,18 +369,23 @@ type Fact =
     | NamedArgument
     /// VB: the call takes the argument ByRef.
     | ByRefArgument
+    /// C#: the name reads a field or property of the type around it, inherited ones too.
+    | OwnData
 
 /// A file's facts as its project's type check settled them, by the (line,
 /// column) of the name or argument each is about. A place it couldn't settle
 /// is left to the syntax guess.
-type Resolved = Map<Fact, Map<int * int, bool>>
+type Resolved =
+    { Facts: Map<Fact, Map<int * int, bool>>
+      /// The type that declares the field or property a name reads, and its file or assembly.
+      DeclaredIn: Map<int * int, string> }
 
 module Resolved =
-    let none: Resolved = Map.empty
+    let none: Resolved = { Facts = Map.empty; DeclaredIn = Map.empty }
 
     /// What the check settled at a place, else the guess.
     let about (fact: Fact) (at: int * int) (guess: unit -> bool) (resolved: Resolved) =
-        match resolved.TryFind fact |> Option.bind (Map.tryFind at) with
+        match resolved.Facts.TryFind fact |> Option.bind (Map.tryFind at) with
         | Some settled -> settled
         | None -> guess ()
 
@@ -405,6 +412,8 @@ type FunctionMetrics =
       Kind: string
       Container: string
       FieldOwner: string
+      /// The type that declares each field its body names, where a type check settled it.
+      FieldsDeclaredIn: Map<string, string>
       Line: int
       Column: int
       EndLine: int
@@ -733,6 +742,8 @@ type LoadStage =
     /// A ProjectReference is neither built nor checked with the project.
     | ReferenceResolution
     | TypeCheck
+    /// A source generator failed, so files that need its code have type errors; the rest is checked.
+    | SourceGeneration
 
 type ProjectFailure = { Project: string; Stage: LoadStage; Reason: string }
 

@@ -10,11 +10,18 @@ open System.IO
 open System.Text.Json
 
 /// A compiler reference, and the project file it is built from when it comes
-/// from a ProjectReference.
-type Reference = { Path: string; Project: string option }
+/// from a ProjectReference, with the target framework it is built for, "" when
+/// MSBuild doesn't say.
+type Reference = { Path: string; Project: string option; Framework: string }
 
 type Evaluated =
     { File: string
+      Framework: string
+      /// It has several target frameworks.
+      HasSeveral: bool
+      /// Evaluated for a framework other than its first, which another project
+      /// references: it is compiled for that one, and its files aren't read.
+      OnlyReferenced: bool
       /// The compiler's options, source files among them, relative paths as given.
       Arguments: string list
       References: Reference list }
@@ -81,8 +88,16 @@ let restore (project: string) : Result<string, ProjectFailure> =
         | tf -> tf)
     |> Result.mapError (fun why -> { Project = project; Stage = Restore; Reason = why })
 
+/// The target framework a reference is to: the nearest MSBuild found, or the
+/// one its ProjectReference sets.
+let private frameworkOf (reference: JsonElement) =
+    let set () =
+        metadata reference "SetTargetFramework"
+        |> Option.bind (fun s -> s.Split ';' |> Array.tryPick (fun p -> if p.Trim().StartsWith "TargetFramework=" then Some (p.Trim().Substring "TargetFramework=".Length) else None))
+    metadata reference "NearestTargetFramework" |> Option.orElseWith set |> Option.defaultValue ""
+
 let private designTimeTargets =
-    "ResolveAssemblyReferencesDesignTime;ResolveProjectReferencesDesignTime;ResolvePackageDependenciesDesignTime;CoreCompile"
+    "ResolveAssemblyReferencesDesignTime;ResolveProjectReferencesDesignTime;ResolvePackageDependenciesDesignTime;ResolveKeySource;CoreCompile"
 
 /// The compiler's command line for a restored project, read from the item its
 /// compile task leaves it in, such as FscCommandLineArgs.
@@ -100,7 +115,8 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
            // command line; an input that never exists makes it list it anyway.
            "-p:NonExistentFile=__NonExistentSubDir__/__NonExistentFile__"
            "-getItem:" + commandLineItem
-           "-getItem:ReferencePath" ]
+           "-getItem:ReferencePath"
+           "-getProperty:TargetFrameworks" ]
          @ framework)
     |> Result.bind (fun doc ->
         match items doc commandLineItem with
@@ -108,12 +124,16 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
         | args ->
             Ok
                 { File = project
+                  Framework = targetFramework
+                  HasSeveral = property doc "TargetFrameworks" <> ""
+                  OnlyReferenced = false
                   Arguments = args |> List.map (fun a -> a.GetProperty("Identity").GetString ())
                   References =
                     items doc "ReferencePath"
                     |> List.map (fun r ->
                         { Path = (metadata r "FullPath").Value
-                          Project = metadata r "MSBuildSourceProjectFile" |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference") }) })
+                          Project = metadata r "MSBuildSourceProjectFile" |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference")
+                          Framework = frameworkOf r }) })
     |> Result.mapError (fun why -> { Project = project; Stage = DesignTimeBuild; Reason = why })
 
 /// MSBuild can report a reference through a physical directory while discovery
@@ -121,7 +141,7 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
 /// for both the dependency check and the language checkers' project maps. A
 /// project file that is a link itself is a project of its own, as its relative
 /// paths start from its own directory.
-let private matchReferences (projects: Evaluated list) =
+let matchReferences (projects: Evaluated list) =
     let physical (file: string) =
         let namesOf (path: string) =
             path.Substring((Path.GetPathRoot path).Length).Split (Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) |> List.ofArray
@@ -155,57 +175,105 @@ let private matchReferences (projects: Evaluated list) =
     projects |> List.map (fun p ->
         { p with References = p.References |> List.map (fun r -> { r with Project = Option.map resolve r.Project }) })
 
+let isFSharp (p: Evaluated) = p.File.EndsWith (".fsproj", StringComparison.OrdinalIgnoreCase)
+
+/// The one among projects that a reference is to, for the framework it needs;
+/// none if that isn't known and it could be any of several.
+let referenced (projects: Evaluated list) : Reference -> Evaluated option =
+    let found = projects |> List.map (fun p -> (p.File, p.Framework), p) |> Map.ofList
+    let only = projects |> List.filter (fun p -> not p.HasSeveral) |> List.map (fun p -> p.File, p) |> Map.ofList
+    fun r -> r.Project |> Option.bind (fun file -> if r.Framework = "" then only.TryFind file else found.TryFind (file, r.Framework))
+
 /// The projects of evaluated whose ProjectReferences are each among them or
 /// built, and a failure for each other, naming a reference that is neither.
 /// A project is checked against its references' compilations or their DLLs,
-/// and without one it would find type errors in every file.
+/// and without one it would find type errors in every file. C# and VB projects
+/// need the DLL of an F# one, whose check gives them no assembly to read.
 let rec private prune (evaluated: Evaluated list) : Evaluated list * ProjectFailure list =
-    let among = evaluated |> List.map _.File |> Set.ofList
-    let unbuilt (p: Evaluated) =
-        p.References |> List.tryPick (fun r -> r.Project |> Option.filter (fun q -> not (among.Contains q) && not (File.Exists r.Path)))
-    match evaluated |> List.choose (fun p -> unbuilt p |> Option.map (fun q -> p.File, q)) with
+    let find = referenced evaluated
+    let missing (p: Evaluated) =
+        p.References
+        |> List.tryPick (fun r ->
+            match r.Project, find r with
+            | None, _ -> None
+            | _ when File.Exists r.Path -> None
+            | Some file, Some q when isFSharp q && not (isFSharp p) -> Some (Path.GetFileName file + " isn't built, and only F# projects can be checked with it")
+            | _, Some _ -> None
+            | Some file, None -> Some (Path.GetFileName file + " is neither built nor checked with it"))
+    match evaluated |> List.choose (fun p -> missing p |> Option.map (fun why -> p, why)) with
     | [] -> evaluated, []
-    | missing ->
-        let failed = missing |> List.map (fun (p, q) -> { Project = p; Stage = ReferenceResolution; Reason = $"{Path.GetFileName q} is neither built nor checked with it" })
-        let rest, more = prune (evaluated |> List.filter (fun p -> not (List.exists (fst >> (=) p.File) missing)))
+    | failing ->
+        let failed = failing |> List.map (fun (p, why) -> { Project = p.File; Stage = ReferenceResolution; Reason = why })
+        let rest, more = prune (evaluated |> List.filter (fun p -> not (failing |> List.exists (fun (q, _) -> q.File = p.File && q.Framework = p.Framework))))
         rest, failed @ more
 
 let checkable evaluated = evaluated |> matchReferences |> prune
 
-/// What a language's type checks settled in its projects' files, by full path.
+/// Raised when a project can't be compiled, or read by one referencing it.
+exception CannotLoad of LoadStage * reason: string
+
+/// What a check found at a place: whether the fact holds there, the type that
+/// declares the field named, if one, and what syntax guessed.
+type Settled = { Holds: bool; DeclaredIn: string option; Guess: bool }
+
+/// One file's facts, as one project's check settled them.
+type FileFacts = { Path: string; Fact: Fact; Places: Map<int * int, Settled> }
+
+/// What type checks settled in their projects' files, by full path.
 type Checked =
-    { Facts: Map<string, Resolved>
+    { Files: FileFacts list
       Failures: ProjectFailure list
       /// Files whose check found errors or gave up, so left to syntax unless another project checks them.
-      TypeErrors: Set<string>
-      /// Places settled where syntax guessed otherwise.
-      Overturned: Overturned list }
+      TypeErrors: Set<string> }
 
 module Checked =
-    let empty = { Facts = Map.empty; Failures = []; TypeErrors = Set.empty; Overturned = [] }
-
-    let merge (a: Checked) (b: Checked) =
-        { Facts = Map.fold (fun m k v -> if Map.containsKey k m then m else Map.add k v m) a.Facts b.Facts
-          Failures = a.Failures @ b.Failures
-          TypeErrors = a.TypeErrors + b.TypeErrors
-          Overturned = a.Overturned @ b.Overturned }
-
-    /// One file's facts: those settled, against the guesses syntax made at the same places.
-    let ofFile (path: string) (fact: Fact) (guesses: ((int * int) * bool) list) (settle: int * int -> bool option) =
-        let settled = guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun s -> at, s, guess))
-        { Facts = Map [ path, Map [ fact, settled |> List.map (fun (at, s, _) -> at, s) |> Map.ofList ] ]
-          Failures = []
-          TypeErrors = Set.empty
-          Overturned =
-            [ for (line, column), s, guess in settled do
-                  if s <> guess then { Path = path; Line = line; Column = column; Fact = fact; Settled = s } ] }
+    let empty = { Files = []; Failures = []; TypeErrors = Set.empty }
 
     /// A file whose check found errors: what it resolved may be right, but none of it is taken.
     let ofTypeErrors (path: string) = { empty with TypeErrors = Set.singleton path }
 
-/// How a language's projects are type-checked: the extension of their project
-/// files, the item their compiler's command line is in, and the check.
-type Checker =
-    { ProjectExtension: string
-      CommandLineItem: string
-      Check: Evaluated list -> Checked }
+    let ofFile (facts: FileFacts) = { empty with Files = [ facts ] }
+
+    let concat (all: Checked list) =
+        { Files = all |> List.collect _.Files
+          Failures = all |> List.collect _.Failures
+          TypeErrors = all |> List.map _.TypeErrors |> Set.unionMany }
+
+    /// What check, run for each project whose files are read, finds; a project it fails is reported.
+    let each (check: Evaluated -> Checked list) (projects: Evaluated list) =
+        let failure p stage why = { empty with Failures = [ { Project = p.File; Stage = stage; Reason = why } ] }
+        projects
+        |> List.filter (fun p -> not p.OnlyReferenced)
+        |> List.map (fun p ->
+            try Timing.timed ("semantic-check:" + Path.GetFileName p.File) (fun () -> concat (check p))
+            with
+            | CannotLoad (stage, why) -> failure p stage why
+            | e -> failure p TypeCheck e.Message)
+        |> concat
+
+    /// Each file's facts. Of a file several projects compile, only what they
+    /// agree on: a name can mean another thing in each.
+    let agreed (found: Checked) : Map<string, FileFacts> =
+        let both (a: FileFacts) (b: FileFacts) =
+            let differ = a.Places |> Map.filter (fun at s -> match b.Places.TryFind at with Some t -> t.Holds <> s.Holds | None -> false)
+            differ, { a with Places = Map.foldBack Map.add a.Places b.Places }
+        found.Files
+        |> List.groupBy _.Path
+        |> List.map (fun (path, all) ->
+            let differ, merged =
+                all.Tail |> List.fold (fun (differ, soFar) f -> let more, merged = both soFar f in Map.foldBack Map.add more differ, merged) (Map.empty, all.Head)
+            path, { merged with Places = merged.Places |> Map.filter (fun at _ -> not (differ.ContainsKey at)) })
+        |> Map.ofList
+
+    let resolved (f: FileFacts) : Resolved =
+        { Facts = Map [ f.Fact, f.Places |> Map.map (fun _ s -> s.Holds) ]
+          DeclaredIn = f.Places |> Map.toSeq |> Seq.choose (fun (at, s) -> s.DeclaredIn |> Option.map (fun t -> at, t)) |> Map.ofSeq }
+
+    /// The places settled otherwise than syntax guessed.
+    let overturned (f: FileFacts) =
+        [ for KeyValue ((line, column), s) in f.Places do
+              if s.Holds <> s.Guess then { Path = f.Path; Line = line; Column = column; Fact = f.Fact; Settled = s.Holds } ]
+
+/// The guesses settle has an answer to, with it.
+let settledPlaces (settle: int * int -> bool option) (guesses: ((int * int) * bool) list) =
+    guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun holds -> at, { Holds = holds; DeclaredIn = None; Guess = guess })) |> Map.ofList

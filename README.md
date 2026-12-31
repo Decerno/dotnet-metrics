@@ -72,7 +72,7 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
 | `--no-abstractions` | | skip the search for abstraction opportunities and shared statement runs |
-| `--semantic` | `semantic` in the config, else off | restore and type-check the F# and VB projects, and read named and ByRef arguments from the types (below) |
+| `--semantic` | `semantic` in the config, else off | restore and type-check the projects, and read named and ByRef arguments and a C# type's fields from the types (below) |
 | `--include-generated` | off | analyze generated files too, which are otherwise skipped (below) |
 | `--include-tests` | `includeTests` in the config, else off | take test code into repeated bodies, near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
@@ -384,8 +384,8 @@ It merges the parts of a partial type declared in one file, in whichever
 namespace blocks, and C#'s `extension` blocks. F#'s `type T with` in
 the type's own module or namespace sees the type's members, not its
 constructor's parameters or `let` values, as in F#; elsewhere it sees none.
-This is a syntax check. It cannot see inherited members, or members declared
-in a part of a partial type in another file.
+Syntax alone cannot show inherited members, or members declared in a part of a
+partial type in another file; for C#, `--semantic` does.
 
 Both comparisons include short and common bodies. Empty bodies are skipped,
 and so are bodies that only read, write or return one name, such as
@@ -694,9 +694,13 @@ Patterns never mix languages.
 
 ### With `--semantic`
 
-`--semantic` type-checks the F# and VB projects under the directory, and reads
-two things from the types where syntax guesses:
+`--semantic` type-checks the C#, F# and VB projects under the directory, and
+reads three things from the types where syntax guesses:
 
+- C#: whether a name, alone or after `this.`, is a field or property of the
+  type around it. Syntax sees those its file declares there, and misses the
+  inherited ones and those in another part of a partial type, so repeated
+  bodies that differ only in such fields are missed.
 - F#: whether the name in `f (name = value)` is a named argument, a parameter,
   field or settable property of what is called, or a value compared. Syntax
   goes by what the file says `f` is, and takes an argument given to a
@@ -705,16 +709,23 @@ two things from the types where syntax guesses:
 - VB: which arguments a call or `New` passes `ByRef`, for the overload the
   compiler picks, methods from referenced assemblies included.
 
-Each `.fsproj` and `.vbproj` is restored and given a design-time build with
+Each `.csproj`, `.fsproj` and `.vbproj` is restored and given a design-time build with
 `dotnet msbuild`, as an IDE does, which writes to its `obj/`. The compiler's
 command line it gives is checked with FSharp.Compiler.Service or compiled with
-Roslyn. A project that fails to restore, build or check leaves its files to
-syntax, as does a project referencing one that is neither built nor checked
-with it, such as a C# project never built, a file in no project and a call the
+Roslyn. A project is checked against the projects it references as they now
+read, so they need not be built. The exception is an F# project that a C# or VB
+one references: that needs a built DLL. A project that fails to restore, build
+or check leaves its files to syntax, as does a project referencing one that is
+neither built nor checked with it, a file in no project and a name or call the
 check couldn't resolve.
+C# and VB projects' source generators run, as in a build; one that is a project
+of its own has to be built. A project with several
+target frameworks is read for its first; one that references it is checked
+against the framework it needs. A file several projects compile keeps what they
+agree on.
 What was loaded, what failed and where the types overturned the syntax goes
 to stderr. The report itself has the same shape. Restoring needs the SDK the
-project's `global.json` names. C# needs no types for these and isn't loaded.
+project's `global.json` names.
 
 ## Not ported
 

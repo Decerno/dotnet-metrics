@@ -30,6 +30,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Kind = u.Kind
       Container = u.Container
       FieldOwner = u.FieldOwner
+      FieldsDeclaredIn = u.FieldsDeclaredIn
       Line = u.Line
       Column = u.Column
       EndLine = u.EndLine
@@ -320,6 +321,7 @@ let private repeatedBodies limits candidates =
               fn,
               { RepeatedBodies.Place = place
                 RepeatedBodies.Container = fn.FieldOwner
+                RepeatedBodies.DeclaredIn = fn.FieldsDeclaredIn
                 RepeatedBodies.Language = f.Language
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
                 RepeatedBodies.Tokens = fn.BodyTokens
@@ -572,8 +574,8 @@ let analyzeDir dir (opts: Options) =
         if opts.Semantic then
             let found, projects = Semantic.load (unignored |> List.filter (globOf >> Option.isNone))
             let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
-            let facts = found.Facts |> Map.toList |> List.choose (fun (full, r) -> fullPaths.TryFind full |> Option.map (fun p -> p, r)) |> Map.ofList
-            facts,
+            let facts = Projects.Checked.agreed found |> Map.toList |> List.choose (fun (full, f) -> fullPaths.TryFind full |> Option.map (fun p -> p, { f with Projects.FileFacts.Path = p }))
+            facts |> List.map (fun (p, f) -> p, Projects.Checked.resolved f) |> Map.ofList,
             found.TypeErrors |> Seq.choose fullPaths.TryFind |> Set.ofSeq,
             Some
                 { Projects = projects
@@ -581,14 +583,14 @@ let analyzeDir dir (opts: Options) =
                   FilesChecked = 0
                   FilesGuessed = 0
                   FilesWithTypeErrors = 0
-                  Settled = facts |> Map.toSeq |> Seq.sumBy (fun (_, r) -> r |> Map.toSeq |> Seq.sumBy (fun (_, places) -> places.Count))
+                  Settled = facts |> List.sumBy (fun (_, f) -> f.Places.Count)
                   Overturned =
-                    found.Overturned
-                    |> List.choose (fun o -> fullPaths.TryFind o.Path |> Option.map (fun p -> { o with Path = p }))
+                    facts
+                    |> List.collect (snd >> Projects.Checked.overturned)
                     |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
         else Map.empty, Set.empty, None
     let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside; Resolved = checkedFiles }
-    let checkable = result.Files |> List.filter (fun f -> Language.ofPath f.Path |> Option.exists (fun l -> l.Checker.IsSome)) |> List.map _.Path
+    let checkable = result.Files |> List.map _.Path
     let guessed = checkable |> List.filter (checkedFiles.ContainsKey >> not)
     let semantic =
         semantic

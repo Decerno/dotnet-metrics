@@ -3008,6 +3008,7 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
       Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then "test" else kind)
       Container = container
       FieldOwner = ctx.Fields.Owner
+      FieldsDeclaredIn = Map.empty
       Line = r.StartLine
       Column = r.StartColumn + 1
       EndLine = r.EndLine
@@ -3175,6 +3176,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Kind = "test"
           Container = container
           FieldOwner = ctx.Fields.Owner
+          FieldsDeclaredIn = Map.empty
           Line = r.StartLine
           Column = r.StartColumn + 1
           EndLine = r.EndLine

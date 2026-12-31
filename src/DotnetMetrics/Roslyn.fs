@@ -166,19 +166,19 @@ let isLocalIn (locals: Locals) (ask: string -> int -> bool) (maybeLocal: string 
 
 /// Where ids name fields, each with how it reaches them, and where one reads
 /// like a local, as one of that name is declared elsewhere in the body, but
-/// is none. isHidden tells whether a local hides the name there.
-let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isDeclared: string -> bool) (fields: HashSet<string>) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
+/// is none. isHidden tells whether a local hides the name there, and isField
+/// whether it names a field.
+let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isDeclared: string -> bool) (isField: string -> SyntaxNode -> Reach -> bool) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
     let roles = Syntax.FieldRoles ()
     let mark (n: SyntaxNode) role =
         let p = (lineSpan n).StartLinePosition
         roles[struct (p.Line + 1, p.Character + 1)] <- role
     for name, id, reach in ids do
-        let isField = fields.Contains name
         match reach with
-        | Through self when isField ->
+        | Through self when isField name id reach ->
             mark self BodyRole.SelfQualifier
             mark id BodyRole.Field
-        | Bare when isField -> if not (isHidden name id) then mark id BodyRole.Field
+        | Bare when isField name id reach -> mark id BodyRole.Field
         | Bare when isDeclared name && not (isHidden name id) -> mark id BodyRole.Other
         | _ -> ()
     roles

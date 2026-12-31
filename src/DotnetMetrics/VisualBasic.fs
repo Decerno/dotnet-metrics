@@ -205,7 +205,7 @@ let private fieldRolesOf (isHidden: string -> SyntaxNode -> bool) (own: Set<stri
         | :? IdentifierNameSyntax as id -> Some (lower id.Identifier.ValueText, id :> SyntaxNode, reach id)
         | :? GenericNameSyntax as g when (g.Parent :? InvocationExpressionSyntax) -> Some (lower g.Identifier.ValueText, g, Bare)
         | _ -> None)
-    |> fieldRoles isHidden own.Contains fields
+    |> fieldRoles isHidden own.Contains (fun name id reach -> fields.Contains name && (reach <> Bare || not (isHidden name id)))
 
 /// Marks each = in n that compares, as in Return Low = 0 or Case = 0.
 let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
@@ -1146,6 +1146,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       Kind = kind
       Container = containerOf n
       FieldOwner = owner
+      FieldsDeclaredIn = Map.empty
       Line = startLine n
       Column = startColumn n
       EndLine = endLine n

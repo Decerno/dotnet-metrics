@@ -2,6 +2,7 @@
 /// adapter guesses from syntax.
 module DotnetMetrics.FSharpCheck
 
+open System
 open System.Collections.Generic
 open System.IO
 open FSharp.Compiler.CodeAnalysis
@@ -35,11 +36,11 @@ let private checkedWithoutErrors (parsed: FSharpParseFileResults) (check: FSharp
     check.HasFullTypeCheckInfo
     && Array.append parsed.Diagnostics check.Diagnostics |> Array.forall (fun d -> d.Severity <> FSharpDiagnosticSeverity.Error)
 
-let private optionsOf (checker: FSharpChecker) (projects: Evaluated list) =
-    let byFile = projects |> List.map (fun p -> p.File, p) |> Map.ofList
-    let made = Dictionary<string, FSharpProjectOptions> ()
+let private optionsOf (checker: FSharpChecker) (find: Reference -> Evaluated option) (declared: Evaluated -> byte array) =
+    let made = Dictionary<struct (string * string), FSharpProjectOptions> ()
     let rec options (p: Evaluated) =
-        match made.TryGetValue p.File with
+        let key = struct (p.File, p.Framework)
+        match made.TryGetValue key with
         | true, o -> o
         | _ ->
             let dir = Path.GetDirectoryName p.File
@@ -48,35 +49,35 @@ let private optionsOf (checker: FSharpChecker) (projects: Evaluated list) =
             let flags = flags |> List.filter (fun f -> not (f.TrimStart('-').StartsWith "warnaserror"))
             let referenced =
                 p.References
-                |> List.choose (fun r -> r.Project |> Option.bind byFile.TryFind |> Option.map (fun q -> FSharpReferencedProject.FSharpReference (r.Path, options q)))
+                |> List.choose (fun r ->
+                    find r
+                    |> Option.map (fun q ->
+                        if isFSharp q then FSharpReferencedProject.FSharpReference (r.Path, options q)
+                        else
+                            let image = declared q
+                            let reader = DelayedILModuleReader (r.Path, fun _ -> Some (new MemoryStream (image)))
+                            FSharpReferencedProject.PEReference ((fun () -> DateTime.UnixEpoch), reader)))
             let o =
                 { checker.GetProjectOptionsFromCommandLineArgs (p.File, Array.ofList (flags @ (p.References |> List.map (fun r -> "-r:" + r.Path)))) with
                     SourceFiles = sources |> List.map (fun s -> Path.GetFullPath (s, dir)) |> List.filter File.Exists |> Array.ofList
                     ReferencedProjects = Array.ofList referenced }
-            made[p.File] <- o
+            made[key] <- o
             o
     options
 
-let check (projects: Evaluated list) : Checked =
+/// What checking the F# projects among projects settles. find tells the one a
+/// reference is to, and declared what a C# or VB one declares.
+let check (find: Reference -> Evaluated option) (declared: Evaluated -> byte array) (projects: Evaluated list) : Checked =
     let checker = FSharpChecker.Create ()
-    let options = optionsOf checker projects
-    let project (soFar: Checked) (p: Evaluated) =
-        let o = options p
-        o.SourceFiles
-        |> Array.filter (fun f -> not (soFar.Facts.ContainsKey f) && not (f.EndsWith ".fsi"))
-        |> Array.fold
-            (fun acc file ->
-                LargeStack.run (fun () ->
-                    let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
-                    if checkedWithoutErrors parsed check then Checked.ofFile file NamedArgument (FSharpLang.namedArgumentGuesses parsed.ParseTree) (settledIn check)
-                    else Checked.ofTypeErrors file)
-                |> Checked.merge acc)
-            soFar
+    let options = optionsOf checker find declared
     projects
-    |> List.fold
-        (fun soFar p ->
-            try Timing.timed ("semantic-check:" + Path.GetFileName p.File) (fun () -> project soFar p)
-            with e -> { soFar with Failures = soFar.Failures @ [ { Project = p.File; Stage = TypeCheck; Reason = e.Message } ] })
-        Checked.empty
-
-let checker: Checker = { ProjectExtension = "fsproj"; CommandLineItem = "FscCommandLineArgs"; Check = check }
+    |> List.filter isFSharp
+    |> Checked.each (fun p ->
+        let o = options p
+        [ for file in o.SourceFiles do
+              if not (file.EndsWith ".fsi") then
+                  LargeStack.run (fun () ->
+                      let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
+                      if checkedWithoutErrors parsed check then
+                          Checked.ofFile { Path = file; Fact = NamedArgument; Places = FSharpLang.namedArgumentGuesses parsed.ParseTree |> settledPlaces (settledIn check) }
+                      else Checked.ofTypeErrors file) ])
