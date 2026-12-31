@@ -141,7 +141,8 @@ type Ref =
     | Bound of binderStart: int
     /// A local the body doesn't declare, as a parameter, by its label.
     | Free of local: int
-    /// The current instance, by this, Me or a self identifier.
+    /// The current instance, by this, Me or a self identifier; for F#, the
+    /// module around the code too.
     | This
     /// A name that is no local, as a field, a type or a module, by its label.
     | Outer of name: int
@@ -151,7 +152,8 @@ type Ref =
 [<System.Flags>]
 type Exits =
     | None = 0uy
-    /// By return, break, continue, goto, yield or Exit.
+    /// By return, break, continue, goto, yield or Exit, or by being the last
+    /// of an F# chain, whose value it gives.
     | Leaves = 1uy
     /// By throw, or VB's Stop or End.
     | Throws = 2uy
@@ -246,7 +248,9 @@ module Effects =
     /// types the file doesn't declare, a type derived from its own or a
     /// property named like its type; and unseen code reaches only what it is handed, its
     /// own instance, and what the body's lambdas and local functions use, not
-    /// what an object it is handed was given before.
+    /// what an object it is handed was given before, nor what an F# function
+    /// it is handed was, if applying another one made it. Nor is a parameter or
+    /// local handed on taken for a function, unless the body shows that it is one.
     let commutes (a: Effects) (b: Effects) =
         let mayExit e = e.Exits <> Exits.None
         let apart (changed: Ref array) (used: Ref array) =
@@ -281,7 +285,7 @@ type Term =
       /// x = x + e: a parameter at a node goes at its copy too.
       Echoes: Echo array
       /// What each node's own code does, in order of node: of its
-      /// locals alone, by name, in VB and F# so far.
+      /// locals alone, by name, in VB so far.
       Touches: Touch array
       /// The nodes, in order, whose own code is Unseen, and what they do
       /// beside their Touches: whatever code the body leaves to run later does.

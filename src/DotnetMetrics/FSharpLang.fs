@@ -1137,6 +1137,12 @@ let private patternNames mustMatch (p: SynPat) =
             | _ -> boundName o
         | _ -> boundName o)
 
+/// The patterns of a function's parameters.
+let private parametersOf (head: SynPat) =
+    match head with
+    | SynPat.LongIdent (argPats = SynArgPats.Pats ps) -> ps
+    | _ -> []
+
 let private receiverOf (SynBinding (headPat = head)) =
     match head with
     | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> Some receiver.idText
@@ -1256,6 +1262,139 @@ let private boundAt (binders: Binders) name line column =
     | true, spans -> spans.At (line, column)
     | _ -> None
 
+/// What a name the file declares outside any body may stand for.
+[<Flags>]
+type private Meaning =
+    | Unknown = 0uy
+    /// A module or class value, or a constructor's parameter, that holds no function.
+    | Data = 1uy
+    /// A value that may hold a function.
+    | Unsure = 2uy
+    /// A function or operator bound with arguments, in a body too.
+    | Function = 4uy
+    /// A union's or an exception's, or an active pattern's of what it matches alone.
+    | Case = 8uy
+    /// A type that code of its own makes.
+    | Class = 16uy
+    /// An active pattern given more than what it matches.
+    | ActivePattern = 32uy
+
+/// What the file's declarations say of names used outside any local's scope.
+type private Known =
+    { /// Its namespaces, modules, abbreviations and types with members: what a
+      /// path through one reaches may be named without it too, once opened.
+      Owners: Set<string>
+      Meanings: Collections.Generic.IReadOnlyDictionary<string, Meaning> }
+
+    member k.Meaning name =
+        match k.Meanings.TryGetValue name with
+        | true, m -> m
+        | _ -> Meaning.Unknown
+
+    member k.IsFunction name = (k.Meaning name).HasFlag Meaning.Function
+
+    /// Does name stand for something that is no function, nor holds one?
+    member k.HoldsNoFunction name =
+        let m = k.Meaning name
+        m &&& (Meaning.Data ||| Meaning.Case) <> Meaning.Unknown && m &&& (Meaning.Unsure ||| Meaning.Function) = Meaning.Unknown
+
+    /// Is name a case's alone?
+    member k.IsCase name = k.Meaning name = Meaning.Case
+
+/// Can what e gives be told to be no function?
+let rec private isPlainValue (e: SynExpr) =
+    LargeStack.guard ()
+    match e with
+    | SynExpr.Paren (expr = e)
+    | SynExpr.Typed (expr = e) -> isPlainValue e
+    | SynExpr.Const _
+    | SynExpr.InterpolatedString _
+    | SynExpr.ObjExpr _
+    | SynExpr.Null _ -> true
+    | SynExpr.Record _
+    | SynExpr.AnonRecd _
+    | SynExpr.ArrayOrList _
+    | SynExpr.ArrayOrListComputed _
+    | SynExpr.Sequential _
+    | SynExpr.Tuple _
+    | SynExpr.New _ -> childExprs e |> Seq.forall isPlainValue
+    // a construction, as Dictionary<_, _> () is
+    | SynExpr.App (isInfix = false; funcExpr = f; argExpr = (SynExpr.Paren _ | SynExpr.Const _ as arg)) -> isTypeName f && isPlainValue arg
+    | _ -> false
+
+and private isTypeName (f: SynExpr) =
+    match f with
+    | SynExpr.TypeApp (expr = f) -> isTypeName f
+    | SynExpr.Ident i -> Char.IsUpper i.idText[0]
+    | _ -> false
+
+/// The names a pattern gives a type itself, and whether it is a function's.
+let private typedNames (p: SynPat) =
+    let rec isFunction (t: SynType) =
+        match t with
+        | SynType.Paren (innerType = t)
+        | SynType.WithGlobalConstraints (typeName = t) -> isFunction t
+        | t -> t.IsFun
+    Seq.append [ box p ] (everything (fun _ -> true) p)
+    |> Seq.collect (fun o ->
+        match o with
+        | :? SynPat as p ->
+            match p with
+            | SynPat.Typed (pat = named; targetType = t) -> patternNames true named |> Seq.map (fun name -> name, isFunction t) |> List.ofSeq
+            | _ -> []
+        | _ -> [])
+
+let private knownIn (tree: ParsedInput) : Known =
+    let owners, meanings = Collections.Generic.HashSet<string> (), Collections.Generic.Dictionary<string, Meaning> ()
+    let add (meaning: Meaning) (name: string) =
+        meanings[name] <- (match meanings.TryGetValue name with | true, m -> m ||| meaning | _ -> meaning)
+    /// (|Even|_|) n defines Even, which binds what it is given like a case, but (|DivBy|_|) d n's DivBy is given d.
+    let addPattern (SynBinding (headPat = head; expr = e)) =
+        let takesOne =
+            match head, stripTyped e with
+            | SynPat.LongIdent (argPats = SynArgPats.Pats [ _ ]), (SynExpr.Lambda _ | SynExpr.MatchLambda _) -> false
+            | SynPat.LongIdent (argPats = SynArgPats.Pats [ _ ]), _ -> true
+            | _, SynExpr.MatchLambda _ -> (match head with SynPat.LongIdent (argPats = SynArgPats.Pats (_ :: _)) -> false | _ -> true)
+            | _ -> false
+        match headName head with
+        | Some name when name.StartsWith "|" ->
+            name.Split '|' |> Seq.filter (fun case -> case <> "" && case <> "_") |> Seq.iter (add (if takesOne then Meaning.Case else Meaning.ActivePattern))
+        | _ -> ()
+    let names (ids: Ident list) = for i in ids do owners.Add i.idText |> ignore
+    let bound (SynBinding (headPat = head; expr = e) as b) =
+        addPattern b
+        if hasArgs b then headName head |> Option.iter (add Meaning.Function)
+        else patternNames true head |> Seq.iter (add (if isPlainValue e then Meaning.Data else Meaning.Unsure))
+    for o in everything (fun _ -> true) tree do
+        match o with
+        | :? SynModuleOrNamespace as m -> let (SynModuleOrNamespace (longId = ids)) = m in names ids
+        | :? SynModuleDecl as d ->
+            match d with
+            | SynModuleDecl.ModuleAbbrev (ident = i) -> names [ i ]
+            | SynModuleDecl.NestedModule (moduleInfo = SynComponentInfo (longId = ids)) -> names ids
+            | SynModuleDecl.Let (bindings = bs) -> List.iter bound bs
+            | _ -> ()
+        | :? SynTypeDefn as t ->
+            let (SynTypeDefn (typeInfo = SynComponentInfo (longId = ids); typeRepr = repr; members = ms; implicitConstructor = ctor)) = t
+            match repr with
+            | SynTypeDefnRepr.ObjectModel _ -> add Meaning.Class (List.last ids).idText
+            | _ -> ()
+            match repr with
+            | SynTypeDefnRepr.Simple (simpleRepr = (SynTypeDefnSimpleRepr.Record _ | SynTypeDefnSimpleRepr.Union _ | SynTypeDefnSimpleRepr.Enum _)) when ms.IsEmpty && ctor.IsNone -> ()
+            | _ -> names ids
+        | :? SynMemberDefn as m ->
+            match m with
+            | SynMemberDefn.LetBindings (bindings = bs) -> List.iter bound bs
+            | SynMemberDefn.ImplicitCtor (ctorArgs = args) -> typedNames args |> Seq.iter (fun (name, isFunction) -> add (if isFunction then Meaning.Unsure else Meaning.Data) name)
+            | _ -> ()
+        | :? SynUnionCase as c -> add Meaning.Case (caseName c)
+        | :? SynExpr as e ->
+            match e with
+            | SynExpr.LetOrUse { Bindings = bs } -> for SynBinding (headPat = head) as b in bs do if hasArgs b then (addPattern b; headName head |> Option.iter (add Meaning.Function))
+            | _ -> ()
+        | _ -> ()
+    { Owners = Set.ofSeq owners; Meanings = meanings }
+
 type private Context =
     { Path: string
       /// The code tokens in order, by line.
@@ -1276,6 +1415,8 @@ type private Context =
       NameUses: NameUses
       /// What hides a name, and where.
       Binders: Binders
+      /// What its declarations say of the names no local has.
+      Known: Known
       /// Where types are written.
       TypeSpans: Spans<unit>
       Fields: FieldScope
@@ -1631,7 +1772,688 @@ let private movableLet (e: SynExpr) =
     | SynExpr.LetOrUse ({ Bindings = [ _ ] } as l) -> not l.IsBang && not l.IsUse
     | _ -> false
 
-let private identifiers = Text.RegularExpressions.Regex (@"[\w']+", Text.RegularExpressions.RegexOptions.Compiled)
+let private words = Text.RegularExpressions.Regex (@"[\w']+", Text.RegularExpressions.RegexOptions.Compiled)
+let private quotedNames = Text.RegularExpressions.Regex (@"``([^`\r\n]+)``", Text.RegularExpressions.RegexOptions.Compiled)
+
+/// Every name in a text, and some words that are none.
+let private namesWithin (text: string) =
+    Seq.append (words.Matches text |> Seq.map _.Value) (quotedNames.Matches text |> Seq.map _.Groups[1].Value)
+
+
+let private failers = set [ "failwith"; "failwithf"; "invalidOp"; "invalidArg"; "nullArg" ]
+
+// --- effects --------------------------------------------------------------
+//
+// What an expression's own code does to the places it names. The parse tree
+// has no types: a function the file can't tell is pure may change what it is
+// handed and the module or instance around it.
+
+/// Functions of FSharp.Core that only hand on or make a value.
+let private pureCore = set [ "not"; "isNull"; "fst"; "snd"; "id"; "ignore"; "box"; "ref" ]
+
+/// The operators of FSharp.Core that run no function they are handed.
+let private plainOperators =
+    [ "+"; "-"; "*"; "/"; "%"; "**"; "="; "<>"; "<"; ">"; "<="; ">="; "&&"; "||"; "&"; "or"; "@"; "^"; "::"; ".."; ".. .."
+      "&&&"; "|||"; "^^^"; "<<<"; ">>>"; "~-"; "~+"; "~~~"; "!" ]
+    |> List.map PrettyNaming.CompileOpName
+    |> set
+
+let private assignsRef = PrettyNaming.CompileOpName ":="
+
+let private delegateCalls = set [ "Invoke"; "DynamicInvoke"; "BeginInvoke" ]
+
+/// What each kind of expression's own code does, of those Effector.Enter
+/// doesn't read closer; any other runs code the tool can't see.
+let private conducts =
+    let plain =
+        [ nameof SynExpr.Const; nameof SynExpr.Typed; nameof SynExpr.Tuple; nameof SynExpr.AnonRecd; nameof SynExpr.ArrayOrList
+          nameof SynExpr.Record; nameof SynExpr.For; nameof SynExpr.IndexRange; nameof SynExpr.IndexFromEnd; nameof SynExpr.Do
+          nameof SynExpr.TypeApp; nameof SynExpr.TryWith; nameof SynExpr.TryFinally; nameof SynExpr.SequentialOrImplicitYield
+          nameof SynExpr.Typar; nameof SynExpr.TypeTest; nameof SynExpr.Upcast; nameof SynExpr.InferredUpcast; nameof SynExpr.Null
+          nameof SynExpr.ImplicitZero; nameof SynExpr.Fixed; nameof SynExpr.DebugPoint ]
+    let assumed =
+        [ Getter, [ nameof SynExpr.DotIndexedGet ]
+          Conversion, [ nameof SynExpr.Downcast; nameof SynExpr.InferredDowncast; nameof SynExpr.InterpolatedString ] ]
+    readOnlyDict
+        [ for case in plain -> case, Plain
+          for a, cases in assumed do
+              for case in cases -> case, Assumed a ]
+
+/// What runs unseen code that its body or clauses are no operand of, by kind and field.
+let private outOfReach =
+    set [ nameof SynExpr.ForEach, "bodyExpr"; nameof SynExpr.MatchBang, "clauses"; nameof SynExpr.WhileBang, "doExpr" ]
+
+/// Scopes whose names their last part alone can use.
+let private seenLast (e: SynExpr) =
+    match e with
+    | SynExpr.LetOrUse l -> not l.IsRecursive
+    | SynExpr.For _
+    | SynExpr.ForEach _ -> true
+    | _ -> false
+
+/// Does p match whatever it is given? Any case may not be the only one of its union.
+let rec private alwaysMatches (p: SynPat) =
+    LargeStack.guard ()
+    match p with
+    | SynPat.Wild _
+    | SynPat.Named _
+    | SynPat.OptionalVal _
+    | SynPat.Const (constant = SynConst.Unit) -> true
+    | SynPat.Paren (pat = p)
+    | SynPat.Typed (pat = p)
+    | SynPat.Attrib (pat = p) -> alwaysMatches p
+    | SynPat.As (lhsPat = l; rhsPat = r) -> alwaysMatches l && alwaysMatches r
+    | SynPat.Tuple (elementPats = ps) -> List.forall alwaysMatches ps
+    | SynPat.LongIdent (longDotId = SynLongIdent (id = [ i ]); argPats = SynArgPats.Pats []) -> Char.IsLower i.idText[0]
+    | _ -> false
+
+/// The cases that together are all of a type every file sees.
+let private wholeTypes = [ set [ "true"; "false" ]; set [ "Some"; "None" ]; set [ "ValueSome"; "ValueNone" ]; set [ "Ok"; "Error" ]; set [ "[]"; "::" ] ]
+
+/// The name a handler's pattern gives the caught exception: ex, :? E as ex.
+let rec private caughtName =
+    function
+    | SynPat.Named (ident = SynIdent (id, _))
+    | SynPat.As (rhsPat = SynPat.Named (ident = SynIdent (id, _))) -> Some id.idText
+    | SynPat.Paren (p, _)
+    | SynPat.Typed (p, _, _) -> caughtName p
+    | _ -> None
+
+/// Do clauses take every value, as far as can be told without types? A case
+/// that isShared is one every file sees, and not one the file declares.
+let private coverAll (isShared: string -> bool) (clauses: SynMatchClause list) =
+    let taken = Collections.Generic.HashSet<string> ()
+    let pending = Collections.Generic.Stack<SynPat> ()
+    for SynMatchClause (pat = p) as c in clauses do
+        if not (clauseGuarded c) then pending.Push p
+    while pending.Count > 0 do
+        match pending.Pop () with
+        | SynPat.Paren (pat = p) -> pending.Push p
+        | SynPat.Or (lhsPat = l; rhsPat = r) ->
+            pending.Push l
+            pending.Push r
+        | SynPat.Const (constant = SynConst.Bool b) -> taken.Add (if b then "true" else "false") |> ignore
+        | SynPat.ArrayOrList (isArray = false; elementPats = []) -> taken.Add "[]" |> ignore
+        | SynPat.ListCons (lhsPat = l; rhsPat = r) when alwaysMatches l && alwaysMatches r -> taken.Add "::" |> ignore
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = ids); argPats = SynArgPats.Pats ps) when List.forall alwaysMatches ps -> taken.Add (List.last ids).idText |> ignore
+        | p when alwaysMatches p -> taken.Add "_" |> ignore
+        | _ -> ()
+    taken.Contains "_" || wholeTypes |> List.exists (Set.forall (fun case -> taken.Contains case && isShared case))
+
+/// An expression with what only groups it or gives it a type left out.
+let rec private bare (e: SynExpr) =
+    match e with
+    | SynExpr.Paren (expr = e)
+    | SynExpr.Typed (expr = e)
+    | SynExpr.TypeApp (expr = e) -> bare e
+    | e -> e
+
+let rec private withoutParens (e: SynExpr) =
+    match e with
+    | SynExpr.Paren (expr = e) -> withoutParens e
+    | e -> e
+
+/// xs[i], which reads as an application.
+let private (|Indexing|_|) (e: SynExpr) =
+    match e with
+    | SynExpr.App (flag = ExprAtomicFlag.Atomic; isInfix = false; funcExpr = f; argExpr = (SynExpr.ArrayOrListComputed _ | SynExpr.ArrayOrList _ as index)) -> Some (f, index)
+    | _ -> None
+
+let private (|Path|_|) (e: SynExpr) =
+    match e with
+    | SynExpr.Ident i -> Some [ i ]
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some ids
+    // a generic type's static member, as Cache<int>.Hits
+    | SynExpr.DotGet (expr = SynExpr.TypeApp (expr = (SynExpr.Ident _ | SynExpr.LongIdent _ as t)); longDotId = SynLongIdent (id = ids)) ->
+        match t with
+        | SynExpr.Ident i -> Some (i :: ids)
+        | SynExpr.LongIdent (longDotId = SynLongIdent (id = path)) when not path.IsEmpty -> Some (path @ ids)
+        | _ -> None
+    | _ -> None
+
+/// The path an expression reaches what it stands for from, and whether it goes
+/// further: o.Lines for o.Lines[0].Total. None where code gives its start.
+let rec private startOf (e: SynExpr) : (SynExpr * Ident list * bool) option =
+    LargeStack.guard ()
+    let further e = startOf e |> Option.map (fun (at, ids, _) -> at, ids, true)
+    match e with
+    | Path ids -> Some (e, ids, false)
+    | SynExpr.Paren (expr = e)
+    | SynExpr.Typed (expr = e)
+    | SynExpr.TypeApp (expr = e)
+    | SynExpr.Upcast (expr = e)
+    | SynExpr.Downcast (expr = e)
+    | SynExpr.InferredUpcast (expr = e)
+    | SynExpr.InferredDowncast (expr = e) -> startOf e
+    | SynExpr.DotGet (expr = e)
+    | SynExpr.DotIndexedGet (objectExpr = e)
+    | Indexing (e, _) -> further e
+    | _ -> None
+
+/// The name an expression is, casts and parentheses aside.
+let rec private castName (e: SynExpr) =
+    match e with
+    | Path [ i ] -> Some i
+    | SynExpr.Paren (expr = e)
+    | SynExpr.Typed (expr = e)
+    | SynExpr.Upcast (expr = e)
+    | SynExpr.Downcast (expr = e)
+    | SynExpr.InferredUpcast (expr = e)
+    | SynExpr.InferredDowncast (expr = e) -> castName e
+    | _ -> None
+
+/// What code does to what a path names.
+type private Purpose =
+    | Read
+    | Assign
+    /// It changes what the path's end holds.
+    | Change
+
+/// Tells a term being built what each expression of a body does. locals has the
+/// names bound in it, and offset where a position is.
+type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binders: Binders, locals: Set<string>, parameters: SynPat list, offset: pos -> int, body: SynExpr) =
+    let own = parameters |> Seq.collect (patternNames true) |> Set.ofSeq
+    let marked () = Collections.Generic.HashSet<obj> HashIdentity.Reference
+    // expressions whose value is called or computed with, so handed to no one
+    let used = marked ()
+    // where an implicit yield may stand, and where the body ends with
+    let yields, tails = marked (), marked ()
+    // what follows a chain's statement: the rest of the chain, or what it gives
+    let rests = marked ()
+    // whose value goes to what runs the code around them
+    let leaving = marked ()
+    // what _.Name starts with, a member of what the lambda is given
+    let lambdaStarts = marked ()
+    let runs, awaits = marked (), marked ()
+    let mark (set: Collections.Generic.HashSet<obj>) (e: SynExpr) = set.Add (withoutParens e) |> ignore
+    let using (e: SynExpr) = used.Add (bare e) |> ignore
+    do mark tails body
+    // the names the body calls, which hold functions, and the values that give
+    // the names each binds: a let's, an assignment's, what a match or a loop takes apart
+    let called, sources =
+        let names, sources = Collections.Generic.HashSet<string> (), ResizeArray<struct (string * SynExpr)> ()
+        let searched = marked ()
+        let rec call f =
+            match bare f with
+            | Path [ i ] -> names.Add i.idText |> ignore
+            | Indexing (table, _)
+            | SynExpr.DotIndexedGet (objectExpr = table) -> call table
+            // a member, or a lambda, which holds its own calls
+            | Path _
+            | SynExpr.DotGet _
+            | SynExpr.Lambda _
+            | SynExpr.MatchLambda _ -> ()
+            // f a in f a b, which is a call of its own
+            | SynExpr.App (isInfix = false) as f when (match f with Infix _ -> false | _ -> true) -> ()
+            // any name in it may be the function, as in (if c then f else g) x
+            | f ->
+                if searched.Add f then
+                    for o in everything (fun o -> not (o :? SynExpr) || searched.Add o) f do
+                        match o with
+                        | :? SynExpr as e -> (match e with Path [ i ] -> names.Add i.idText |> ignore | _ -> ())
+                        | _ -> ()
+        let gives value pattern = for name in patternNames true pattern do sources.Add (struct (name, value))
+        for o in Seq.append [ box body ] (everything (fun _ -> true) body) do
+            match o with
+            | :? SynExpr as e ->
+                match e with
+                | Infix (("op_PipeRight" | "op_PipeRight2" | "op_PipeRight3"), _, f)
+                | Infix (("op_PipeLeft" | "op_PipeLeft2" | "op_PipeLeft3"), f, _) -> call f
+                | Infix (op, _, _) -> names.Add op |> ignore
+                | SynExpr.App (isInfix = false; funcExpr = f) -> call f
+                | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = [ i ]); expr = value) -> sources.Add (struct (i.idText, value))
+                | SynExpr.Match (expr = x; clauses = cs)
+                | SynExpr.MatchBang (expr = x; clauses = cs) -> for SynMatchClause (pat = p) in cs do gives x p
+                | SynExpr.ForEach (pat = p; enumExpr = xs) -> gives xs p
+                | _ -> ()
+            | :? SynBinding as binding when not (hasArgs binding) ->
+                let (SynBinding (headPat = head; expr = value)) = binding
+                gives value head
+            | _ -> ()
+        names, sources
+    // the values that may be a function the body calls: what they were made
+    // of, as o in let f = add o, a call may reach. So are the values of the names in them
+    let kept =
+        let kept = marked ()
+        let valuesOf = Collections.Generic.Dictionary<string, ResizeArray<SynExpr>> ()
+        for struct (name, value) in sources do
+            match valuesOf.TryGetValue name with
+            | true, values -> values.Add value
+            | _ -> valuesOf[name] <- ResizeArray [ value ]
+        let pending = Collections.Generic.Stack<string> called
+        let read = marked ()
+        while pending.Count > 0 do
+            let name = pending.Pop ()
+            match valuesOf.TryGetValue name with
+            | true, values ->
+                valuesOf.Remove name |> ignore
+                for value in values do
+                    mark kept value
+                    if read.Add value then
+                        for o in Seq.append [ box value ] (everything (fun o -> not (o :? SynExpr) || read.Add o) value) do
+                            match o with
+                            | :? SynExpr as e -> (match e with Path (i :: _) -> pending.Push i.idText | _ -> ())
+                            | _ -> ()
+            | _ -> ()
+        kept
+    // parameters written as functions
+    let functionTyped = lazy (parameters |> List.collect (typedNames >> Seq.filter snd >> Seq.map fst >> List.ofSeq) |> Set.ofList)
+    let hasLazy = lazy (everything (fun _ -> true) body |> Seq.exists (function :? SynExpr as e -> e.IsLazy | _ -> false))
+    /// May following ids run a lazy's code of the body?
+    let runsLazy (ids: Ident list) = ids |> List.exists (fun i -> i.idText = "Value") && hasLazy.Value
+    // f (name = value) hands on value, which reads as compared
+    let named = marked ()
+    let argumentsOf (arg: SynExpr) =
+        match withoutParens arg with
+        | SynExpr.Tuple (exprs = args) -> args
+        | arg -> [ arg ]
+        |> List.iter (mark named)
+    let tell access place = b.Tell (access, place)
+    let outside (name: string) = Terms.Outside (Terms.label name)
+    let changesThis () = tell Access.Mutates Terms.Instance
+    let boundTo (i: Ident) = boundAt binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)
+    /// Is op an operator of FSharp.Core's, which neither the file nor the body binds anew?
+    let isStandard op = known.Meaning op = Meaning.Unknown && not (locals.Contains op)
+    let isCore name = fsharpCore.Value.ContainsKey name && known.Meaning name = Meaning.Unknown
+    let isCase name = known.IsCase name || isCore name && (match fsharpCore.Value[name] with UnionCase _ -> true | _ -> false)
+    let isOwner (i: Ident) = known.Owners.Contains i.idText || isGlobal i.idText
+    let isBodyOwn (i: Ident) = locals.Contains i.idText || (boundTo i).IsSome
+    /// The latest unfinished node hands on a function that may change this whenever it runs.
+    let handsOn () =
+        b.RunsLater ()
+        changesThis ()
+    /// Tells what the node does to what a path names.
+    let touch (at: SynExpr option) (ids: Ident list) (purpose: Purpose) =
+        let first, rest = List.head ids, List.tail ids
+        let name = first.idText
+        let read place =
+            tell Access.Reads place
+            if purpose <> Read then tell Access.Mutates place
+        let assigns = purpose = Assign
+        // a value handed on, which may be a function
+        let handed = purpose = Read && (at |> Option.forall (used.Contains >> not))
+        let hasLeaf = match at with Some (SynExpr.LongIdent _) -> not rest.IsEmpty | _ -> true
+        if locals.Contains name && hasLeaf then
+            // its leaf tells the read, and what else the name may stand for
+            if purpose <> Read then
+                tell (if assigns && rest.IsEmpty then Access.Rebinds else Access.Mutates) (Terms.LocalAt (offset first.idRange.Start))
+            if handed && rest.IsEmpty && own.Contains name && (called.Contains name || functionTyped.Value.Contains name) then handsOn ()
+        if not (locals.Contains name && hasLeaf && boundTo first = Some Another) then
+            match boundTo first with
+            | Some Instance ->
+                match rest with
+                | [] -> read Terms.Instance
+                | m :: further ->
+                    read (outside m.idText)
+                    if assigns && further.IsEmpty then changesThis ()
+                    if handed && further.IsEmpty && not (fields.Qualified.Contains m.idText) then handsOn ()
+            | Some Another ->
+                // a local this body captures, or one its term has no binder of:
+                // other code reaches it as it does a field
+                read (outside name)
+                tell Access.Reads Terms.Instance
+                if locals.Contains name then read (Terms.LocalNamed (Terms.label (Terms.localText name)))
+                if handed && rest.IsEmpty && known.IsFunction name then handsOn ()
+            | None when name = "base" || isOwner first && not (rest.IsEmpty && known.Meaning name <> Meaning.Unknown && known.Meaning name <> Meaning.Class) ->
+                read Terms.Instance
+                if handed && not (known.HoldsNoFunction (List.last ids).idText) then handsOn ()
+            // what a function of FSharp.Core's or a case is, no code changes
+            | None when rest.IsEmpty && purpose = Read && (isCore name || isCase name) -> ()
+            | None ->
+                read (outside name)
+                if rest.IsEmpty then
+                    if assigns then changesThis ()
+                    if handed && not (known.HoldsNoFunction name) then handsOn ()
+    /// Tells that the node assigns target, or changes what it holds. Whatever gives a target no path starts may hand on any of its operands.
+    let change (target: SynExpr) (purpose: Purpose) : Conduct =
+        match startOf target with
+        | Some (at, ids, more) when not (lambdaStarts.Contains at) ->
+            touch (Some at) ids (if more then Change else purpose)
+            Assumed Setter
+        | _ -> Unseen
+    /// What applying f to one argument does, beside what its operands do.
+    let calls (f: SynExpr) : Conduct =
+        let f = bare f
+        match f with
+        | _ when lambdaStarts.Contains f -> Unseen
+        | Path [ i ] when i.idText.StartsWith "op_" ->
+            if plainOperators.Contains i.idText && isStandard i.idText then Assumed Assumption.Operator
+            else
+                changesThis ()
+                Unseen
+        | Path [ i ] ->
+            let name = i.idText
+            let isLocal = locals.Contains name || (boundTo i).IsSome
+            if not isLocal && compileTime.Contains name && known.Meaning name = Meaning.Unknown then Naming
+            elif not isLocal && (isCase name || pureCore.Contains name && isCore name) then Plain
+            else
+                if isLocal || not (isCore name) then changesThis ()
+                if not isLocal && isCore name then
+                    if name = "raise" || failers.Contains name then b.Exit Exits.Throws
+                    elif name = "reraise" then b.Exit (Exits.Throws ||| Exits.Rethrows)
+                Unseen
+        | Path ids ->
+            if delegateCalls.Contains (List.last ids).idText || ids.Length = 2 && not (locals.Contains ids.Head.idText) && boundTo ids.Head = Some Instance then changesThis ()
+            Unseen
+        | SynExpr.DotGet (longDotId = SynLongIdent (id = ids)) ->
+            if not ids.IsEmpty && delegateCalls.Contains (List.last ids).idText then changesThis ()
+            Unseen
+        // a function a table holds
+        | Indexing _ ->
+            changesThis ()
+            Unseen
+        // the application of the first argument tells
+        | SynExpr.App _ -> Unseen
+        | _ ->
+            changesThis ()
+            Unseen
+    /// Is f in f[x] a function the file knows, or a module's by its case, given
+    /// a list? A value that may hold one is taken for a table.
+    let isFunction (f: SynExpr) =
+        match bare f with
+        | Path [ i ] ->
+            functionTyped.Value.Contains i.idText
+            || (not (isBodyOwn i) && (known.Meaning i.idText = Meaning.Function || isCore i.idText))
+        | Path ids -> not (isBodyOwn ids.Head) && Char.IsUpper ids.Head.idText[0] && not (known.HoldsNoFunction (List.last ids).idText)
+        | _ -> false
+    /// What an operator applied to its operands does.
+    let operates (e: SynExpr) (op: string) (left: SynExpr) (right: SynExpr) : Conduct =
+        if op = assignsRef && isStandard op then
+            using left
+            change left Change
+        elif plainOperators.Contains op && isStandard op then
+            using left
+            if not (op = "op_Equality" && named.Contains e) then using right
+            Assumed Assumption.Operator
+        elif op = "op_PipeLeft" && isStandard op then
+            using left
+            calls left
+        else
+            // it may call either
+            changesThis ()
+            Unseen
+    let restOf (e: SynExpr) =
+        match e with
+        | SynExpr.Sequential (expr2 = rest)
+        | SynExpr.LetOrUse { Body = rest } -> Some rest
+        | _ -> None
+    /// Where e's value goes when it is that of what holds it.
+    let results (e: SynExpr) =
+        match e with
+        | SynExpr.IfThenElse (thenExpr = t; elseExpr = f) -> t :: Option.toList f
+        | SynExpr.Match (clauses = cs)
+        | SynExpr.MatchBang (clauses = cs) -> cs |> List.map (fun (SynMatchClause (resultExpr = r)) -> r)
+        | SynExpr.LetOrUse { Body = body } -> [ body ]
+        | SynExpr.Sequential (expr2 = e) -> [ e ]
+        | _ -> []
+
+    /// Tells what e's code keeps from the code around it, its parts all built.
+    let contain (e: SynExpr) =
+        match e with
+        | SynExpr.Lambda _
+        | SynExpr.MatchLambda _
+        | SynExpr.DotLambda _
+        | SynExpr.Lazy _
+        | SynExpr.Quote _ -> b.Contain (Exits.Leaves ||| Exits.Throws ||| Exits.Rethrows ||| Exits.MayThrow)
+        | SynExpr.ObjExpr (argOptions = args) ->
+            b.Contain (Exits.Leaves ||| Exits.Throws ||| Exits.Rethrows ||| Exits.MayThrow)
+            if args.IsSome then b.Exit Exits.MayThrow
+        | SynExpr.ComputationExpr _
+        | SynExpr.ArrayOrListComputed _ -> b.Contain Exits.Leaves
+        | SynExpr.TryWith _ -> b.Contain Exits.Rethrows
+        | _ when (restOf e).IsSome && not (rests.Contains e || yields.Contains e) -> b.Contain Exits.Leaves
+        | _ -> ()
+
+    /// A name's leaf among the locals: what it stands for where it isn't the body's own.
+    member _.Leaf (node: int, i: Ident) =
+        let name = i.idText
+        match boundTo i with
+        | Some Instance -> b.NamesMember (node, Terms.Instance)
+        | Some Another -> if not (own.Contains name) then b.MayCapture (node, Terms.label name)
+        | None -> b.NamesMember (node, outside name)
+
+    /// Tells what e's own code does, its node just added.
+    member _.Enter (e: SynExpr) =
+        if yields.Contains e then
+            match e with
+            | SynExpr.TryWith (tryExpr = body; withCases = cs) -> body :: (cs |> List.map (fun (SynMatchClause (resultExpr = r)) -> r)) |> List.iter (mark yields)
+            | SynExpr.TryFinally (tryExpr = body)
+            | SynExpr.While (doExpr = body)
+            | SynExpr.WhileBang (doExpr = body)
+            | SynExpr.For (doBody = body)
+            | SynExpr.ForEach (bodyExpr = body) -> mark yields body
+            | SynExpr.Sequential (expr1 = x; expr2 = y)
+            | SynExpr.SequentialOrImplicitYield (expr1 = x; expr2 = y) ->
+                mark yields x
+                mark yields y
+            | SynExpr.LongIdentSet _ | SynExpr.DotSet _ | SynExpr.Set _ | SynExpr.DotIndexedSet _ | SynExpr.NamedIndexedPropertySet _
+            | SynExpr.DotNamedIndexedPropertySet _ | SynExpr.Do _ | SynExpr.DoBang _ | SynExpr.Const (constant = SynConst.Unit) -> ()
+            | _ ->
+                match results e with
+                | [] -> leaving.Add e |> ignore
+                | ends -> ends |> List.iter (mark yields)
+        match restOf e with
+        | Some rest -> mark rests rest
+        // the last of a chain gives its value, as a return does
+        | None -> if rests.Contains e then leaving.Add e |> ignore
+        // an operator has no leaf of its own
+        let readsOperator op = if locals.Contains op then tell Access.Reads (Terms.LocalNamed (Terms.label (Terms.localText op)))
+        match e with
+        | Infix (op, _, _) -> readsOperator op
+        | SynExpr.App (isInfix = true; funcExpr = Path [ op ]) -> readsOperator op.idText
+        | _ -> ()
+        let isTail = tails.Contains e
+        if isTail then
+            results e |> List.iter (mark tails)
+            match e with
+            | SynExpr.App (argExpr = SynExpr.ComputationExpr _ as body)
+            | SynExpr.Upcast (expr = body)
+            | SynExpr.InferredUpcast (expr = body) -> mark tails body
+            | _ -> ()
+        let conduct =
+            match e with
+            | _ when lambdaStarts.Contains e -> Plain
+            | Path ids ->
+                match e with
+                | SynExpr.DotGet (expr = t) -> using t
+                | _ -> ()
+                touch (Some e) ids Read
+                if ids.Length > 1 && runsLazy ids then Unseen else Plain
+            | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = ids)) ->
+                touch None ids Assign
+                if runsLazy ids then Unseen else Assumed Setter
+            | SynExpr.NamedIndexedPropertySet (longDotId = SynLongIdent (id = ids)) ->
+                // its path has no leaf of its own
+                if locals.Contains ids.Head.idText then
+                    let place = Terms.LocalNamed (Terms.label (Terms.localText ids.Head.idText))
+                    tell Access.Reads place
+                    tell Access.Mutates place
+                    if not (own.Contains ids.Head.idText) then
+                        tell Access.Mutates (outside ids.Head.idText)
+                        changesThis ()
+                else touch None ids Change
+                if runsLazy ids then Unseen else Assumed Setter
+            | SynExpr.DotSet (targetExpr = target; longDotId = SynLongIdent (id = ids))
+            | SynExpr.DotNamedIndexedPropertySet (targetExpr = target; longDotId = SynLongIdent (id = ids)) ->
+                using target
+                let changing = change target Change
+                if runsLazy ids then Unseen else changing
+            | SynExpr.DotIndexedSet (objectExpr = target) ->
+                using target
+                change target Change
+            | SynExpr.Set (targetExpr = target) ->
+                using target
+                change target Assign
+            | SynExpr.AddressOf (expr = target) ->
+                using target
+                change target Assign
+            | Indexing (f, _) when isFunction f ->
+                using f
+                calls f
+            | Indexing (xs, index) ->
+                using xs
+                using index
+                Assumed Getter
+            | Infix ("op_PipeRight", _, f) when isStandard "op_PipeRight" ->
+                using f
+                calls f
+            | Infix (op, left, right) -> operates e op left right
+            | SynExpr.App (isInfix = true; funcExpr = Path [ op ] as f) when plainOperators.Contains op.idText && isStandard op.idText ->
+                using f
+                Assumed Assumption.Operator
+            | SynExpr.New (targetType = t; expr = arg) ->
+                argumentsOf arg
+                if typePath t |> List.exists (fun i -> known.Owners.Contains i.idText) then changesThis ()
+                Unseen
+            | SynExpr.App (funcExpr = f; argExpr = arg) ->
+                using f
+                argumentsOf arg
+                let conduct = calls f
+                match conduct with
+                | Assumed Assumption.Operator -> using arg
+                | _ -> ()
+                conduct
+            | SynExpr.ForEach (enumExpr = xs) ->
+                using xs
+                match bare xs with
+                | SynExpr.IndexRange _ -> Plain
+                | _ -> Unseen
+            | SynExpr.IfThenElse (ifExpr = c)
+            | SynExpr.While (whileExpr = c) ->
+                using c
+                Plain
+            | SynExpr.Assert (expr = c) ->
+                using c
+                b.Exit Exits.MayThrow
+                Plain
+            | SynExpr.Match (expr = x; clauses = cs) ->
+                if not (cs |> List.exists (fun (SynMatchClause (pat = p)) -> (caughtName p).IsSome)) then using x
+                if not (coverAll (fun case -> known.Meaning case = Meaning.Unknown) cs) then b.Exit Exits.MayThrow
+                Plain
+            | SynExpr.DotGet (expr = x; longDotId = SynLongIdent (id = ids)) ->
+                // this's method, handed on through a cast of it
+                match castName x with
+                | Some i when not (used.Contains e) && boundTo i = Some Instance -> handsOn ()
+                | _ -> ()
+                using x
+                if runsLazy ids then Unseen else Assumed Getter
+            | SynExpr.Sequential (expr1 = x) ->
+                using x
+                Plain
+            | SynExpr.LetOrUse l ->
+                for binding in l.Bindings do
+                    if l.IsUse || l.IsBang then runs.Add binding |> ignore
+                    if l.IsBang then awaits.Add binding |> ignore
+                Plain
+            | SynExpr.YieldOrReturn _
+            | SynExpr.YieldOrReturnFrom _
+            | SynExpr.DoBang _
+            | SynExpr.MatchBang _
+            | SynExpr.WhileBang _ ->
+                // the builder, and whoever gets control meanwhile, may change this
+                changesThis ()
+                match e with
+                | SynExpr.YieldOrReturn _
+                | SynExpr.YieldOrReturnFrom _ -> b.Exit Exits.Leaves
+                | _ -> ()
+                Unseen
+            | SynExpr.ComputationExpr (expr = body) ->
+                mark yields body
+                // nothing of the body runs beside what it ends with
+                if not isTail then b.RunsLater ()
+                Plain
+            | SynExpr.ArrayOrListComputed (expr = body) ->
+                mark yields body
+                Plain
+            | SynExpr.DotLambda (expr = body) ->
+                let rec start (e: SynExpr) =
+                    match e with
+                    | SynExpr.App (funcExpr = e)
+                    | SynExpr.TypeApp (expr = e)
+                    | SynExpr.DotGet (expr = e)
+                    | SynExpr.DotIndexedGet (objectExpr = e) -> start e
+                    | e -> e
+                lambdaStarts.Add (start body) |> ignore
+                b.RunsLater ()
+                Plain
+            | SynExpr.ObjExpr (argOptions = args) ->
+                b.RunsLater ()
+                args |> Option.iter (fst >> argumentsOf)
+                if args.IsSome then Unseen else Plain
+            | SynExpr.Lambda _
+            | SynExpr.MatchLambda _
+            | SynExpr.Lazy _
+            | SynExpr.Quote _ ->
+                b.RunsLater ()
+                Plain
+            | _ ->
+                match conducts.TryGetValue (caseOf e).Case with
+                | true, c -> c
+                | _ -> Unseen
+        b.Conduct conduct
+        if kept.Contains e then b.RunsLater ()
+        if seenLast e then b.SeenLast ()
+
+    /// Tells how e's node may leave, its parts all built.
+    member _.Leave (e: SynExpr) =
+        contain e
+        if leaving.Contains e then b.Exit Exits.Leaves
+
+    /// Tells what a value's binding does, its node just added.
+    member _.Bind (SynBinding (headPat = head) as binding) =
+        if awaits.Contains binding then changesThis ()
+        if runs.Contains binding then b.Conduct Unseen
+        if not (alwaysMatches head) then
+            match head with
+            | SynPat.LongIdent (longDotId = SynLongIdent (id = [ _ ]); argPats = SynArgPats.Pats []) -> ()
+            | _ -> b.Exit Exits.MayThrow
+        // a capitalized name has no binder in the term
+        for name in patternNames true head do
+            if Char.IsUpper name[0] then
+                tell Access.Declares (Terms.LocalNamed (Terms.label (Terms.localText name)))
+                tell Access.Mutates (outside name)
+            elif not (hasArgs binding) && (memberKindOf binding).IsNone then b.Hides (Terms.label (Terms.localText name))
+
+    /// Tells what a pattern's own code does, its node just added: an active
+    /// pattern may be given its arguments, all but the last if not that too,
+    /// though they read as names it binds.
+    member _.Match (p: SynPat) =
+        match p with
+        | SynPat.LongIdent (longDotId = SynLongIdent (id = ids); argPats = SynArgPats.Pats (_ :: _ as args)) ->
+            let name = (List.last ids).idText
+            if name = "Lazy" && hasLazy.Value then b.Conduct Unseen
+            let isActive = args.Length > 1 || (known.Meaning name).HasFlag Meaning.ActivePattern
+            let arguments =
+                if args.Length > 1 then List.take (args.Length - 1) args
+                elif isActive || not (isCase name) then args
+                else []
+            for o in arguments |> Seq.collect (fun p -> Seq.append [ box p ] (everything (fun _ -> true) p)) do
+                match o with
+                | :? SynPat as p ->
+                    match p with
+                    | SynPat.Named (ident = SynIdent (i, _))
+                    | SynPat.LongIdent (longDotId = SynLongIdent (id = i :: _)) ->
+                        let places =
+                            [ Terms.LocalNamed (Terms.label (Terms.localText i.idText))
+                              if isActive || known.Meaning i.idText <> Meaning.Unknown then outside i.idText ]
+                        List.iter (tell Access.Reads) places
+                        if isActive then
+                            tell Access.Reads Terms.Instance
+                            List.iter (tell Access.Mutates) places
+                            changesThis ()
+                    | _ -> ()
+                | _ -> ()
+        | _ -> ()
+
+    /// Tells what calling a local function, which has a term of its own, may do:
+    /// its text has these names.
+    member _.Helper (SynBinding (headPat = head), names: string seq) =
+        b.RunsLater ()
+        changesThis ()
+        let place name = Terms.LocalNamed (Terms.label (Terms.localText name))
+        headName head |> Option.iter (fun name -> tell Access.Declares (place name))
+        for name in Seq.distinct names do
+            if locals.Contains name then tell Access.Mutates (place name)
 
 let private rewrites =
     let infix op = Terms.label (Terms.madeUp Terms.MadeUp.Infix (PrettyNaming.CompileOpName op))
@@ -1654,16 +2476,28 @@ let private rewrites =
 
 /// A definition's body as a term: parentheses and pipes seen through, locals
 /// as locals, a lambda as written rather than as the compiler desugars it.
-let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (body: SynExpr) =
+let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list) (helpers: range list) (body: SynExpr) =
     let b = Terms.Builder ()
     let offset (p: pos) =
         let line = p.Line - 1
         if line < 0 || line >= ctx.LineStarts.Length then 0 else ctx.LineStarts[line] + p.Column
     let spanOf (r: range) = offset r.Start, max 0 (offset r.End - offset r.Start)
+    let effects = Effector (b, ctx.Known, ctx.Fields, ctx.Binders, locals, parameters, offset, body)
+    /// Adds an expression's node and tells what its own code does.
+    let enter (e: SynExpr) =
+        let node = b.Add (spanOf e.Range)
+        effects.Enter e
+        node
     let leaf text (r: range) flags =
         let start, length = spanOf r
         let node = b.Add (start, length)
         b.Finish (node, Terms.label text, 0, flags)
+    /// The leaf of a name that may be a local's, which the expression e is, if it is one alone.
+    let localLeaf (e: SynExpr option) (i: Ident) flags =
+        let node = match e with Some e -> enter e | None -> b.Add (spanOf i.idRange)
+        effects.Leaf (node, i)
+        Option.iter effects.Leave e
+        b.Finish (node, Terms.label (Terms.localText i.idText), 0, TermFlags.Local ||| flags)
     let isHelper (o: obj) =
         match o with
         | :? SynBinding as h -> helpers |> List.exists (fun r -> Range.equals r h.RangeOfBindingWithRhs)
@@ -1672,8 +2506,8 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     // would look unused
     let captured =
         helpers
-        |> Seq.collect (fun r -> identifiers.Matches (rangeText ctx.Lines r))
-        |> Seq.map (fun m -> Terms.label (Terms.localText m.Value))
+        |> Seq.collect (fun r -> namesWithin (rangeText ctx.Lines r))
+        |> Seq.map (Terms.localText >> Terms.label)
         |> Set.ofSeq
     // marks the binding at node, of a let that starts at start, as one that can
     // move with the code after it: unless a helper captures what it declares, or
@@ -1700,44 +2534,44 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
             match e with
             | SynExpr.Paren (expr = inner) -> buildAt hole e.Range inner
             | SynExpr.Ident ident when locals.Contains ident.idText ->
-                leaf (Terms.localText ident.idText) e.Range (TermFlags.Local ||| holeFlag)
+                localLeaf (Some e) ident holeFlag
                 false
             | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = [ target ]); expr = value) when locals.Contains target.idText ->
                 // the local written to is no hole: a method pulled out can't assign the caller's
-                let start, length = spanOf e.Range
-                let node = b.Add (start, length)
-                leaf (Terms.localText target.idText) target.idRange TermFlags.Local
+                let node = enter e
+                localLeaf None target TermFlags.None
                 let inCe = build true value
+                effects.Leave e
                 b.Finish (node, Terms.label (string Terms.MadeUp.LocalSet), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = first :: rest); expr = value) when locals.Contains first.idText && not rest.IsEmpty ->
-                let start, length = spanOf e.Range
-                let node = b.Add (start, length)
-                leaf (Terms.localText first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
+                let node = enter e
+                localLeaf None first TermFlags.Hole
                 let inCe = build true value
+                effects.Leave e
                 b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.DotSet (rest |> List.map _.idText |> String.concat ".")), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.LongIdent (longDotId = SynLongIdent (id = first :: rest)) when locals.Contains first.idText && not rest.IsEmpty ->
-                let start, length = spanOf e.Range
-                let node = b.Add (start, length)
-                leaf (Terms.localText first.idText) first.idRange (TermFlags.Local ||| TermFlags.Hole)
+                let node = enter e
+                localLeaf None first TermFlags.Hole
+                effects.Leave e
                 b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.DotGet (rest |> List.map _.idText |> String.concat ".")), 1, holeFlag ||| (if hole then TermFlags.Root else TermFlags.None))
                 false
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = f) when isPipe op ->
-                let start, length = spanOf e.Range
-                let node = b.Add (start, length)
+                let node = enter e
                 let j1 = build false f
                 let j2 = build true x
                 let inCe = j1 || j2
+                effects.Leave e
                 b.Finish (node, Terms.label (nameof SynExpr.App), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = y) ->
                 // an operator and its operands as one node, as C# has them
-                let start, length = spanOf e.Range
-                let node = b.Add (start, length)
+                let node = enter e
                 let left = build true x
                 let right = build true y
                 let inCe = left || right
+                effects.Leave e
                 b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.Infix (operatorName op)), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | _ -> structural elements hole (Some e.Range) o
@@ -1759,6 +2593,11 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
     and structural elements hole (r: range option) (o: obj) =
         let start, length = r |> Option.map spanOf |> Option.defaultValue (0, 0)
         let node = b.Add (start, length)
+        match o with
+        | :? SynExpr as e -> effects.Enter e
+        | :? SynBinding as binding -> effects.Bind binding
+        | :? SynPat as p -> effects.Match p
+        | _ -> ()
         let info = caseOf o
         let words = Text.StringBuilder (info.Case)
         let mutable count = 0
@@ -1778,7 +2617,9 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
             | :? string as s -> words.Append(' ').Append (s) |> ignore
             | :? bool as x -> if x then words.Append(' ').Append (name) |> ignore
             | :? SynBinding as h when isHelper v ->
-                leaf (string Terms.MadeUp.Helper) h.RangeOfBindingWithRhs TermFlags.None
+                let node = b.Add (spanOf h.RangeOfBindingWithRhs)
+                effects.Helper (h, namesWithin (rangeText ctx.Lines h.RangeOfBindingWithRhs))
+                b.Finish (node, Terms.label (string Terms.MadeUp.Helper), 0, TermFlags.None)
                 count <- count + 1
             | _ ->
                 let t = v.GetType ()
@@ -1798,6 +2639,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                         let child = b.Count
                         listed <- info.Case = nameof SynExpr.ArrayOrListComputed || (elements && chain)
                         let c = build childHole v
+                        if outOfReach.Contains (info.Case, name) then b.OutOfReach child
                         match o, v with
                         | (:? SynExpr as e), (:? SynBinding as binding) when not c && movableLet e ->
                             declares child (offset e.Range.Start) binding
@@ -1812,9 +2654,17 @@ let private termOf (ctx: Context) (locals: Set<string>) (helpers: range list) (b
                 field "body" lambdaBody
             | _ -> Array.iter2 field info.Names (info.Read o)
         | _ -> Array.iter2 field info.Names (info.Read o)
+        match o with
+        | :? SynExpr as e -> effects.Leave e
+        | _ -> ()
         let root = (o :? SynExpr) && hole && not inCe
         let sequence = if chain && not elements then TermFlags.Sequence else TermFlags.None
-        let scope = if scopes.Contains info.Case then TermFlags.Scope else TermFlags.None
+        let isScope =
+            scopes.Contains info.Case
+            || (match o with
+                | :? SynBinding as binding -> (memberKindOf binding).IsSome
+                | _ -> false)
+        let scope = if isScope then TermFlags.Scope else TermFlags.None
         b.Finish (node, Terms.label (string words), count, (if hole then TermFlags.Hole else TermFlags.None) ||| (if root then TermFlags.Root else TermFlags.None) ||| sequence ||| scope)
         inCe && not (ceScopes.Contains info.Case)
     /// Does a syntax value hold only words: no expression or pattern, at any depth?
@@ -1973,7 +2823,7 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
       BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses (fieldRoles ctx code) code
       Forwards = forwards ctx body
       Spellings = Map.empty
-      Term = termOf ctx locals helperRanges body
+      Term = termOf ctx locals (parametersOf head) helperRanges body
       References = references locals referring
       TestFacts =
         if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
@@ -2141,7 +2991,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Forwards = false
           Spellings = Map.empty
           Term =
-            match c.Body |> List.choose (termOf ctx locals helperRanges) with
+            match c.Body |> List.choose (termOf ctx locals [] helperRanges) with
             | [] -> None
             | terms -> Some (List.reduce Terms.merge terms)
           References = references locals body
@@ -2527,17 +3377,6 @@ and private moduleOrNamespace ctx (SynModuleOrNamespace (longId = ids; isRecursi
 
 // --- lint -----------------------------------------------------------------
 
-/// The name a handler's pattern gives the caught exception: ex, :? E as ex.
-let rec private caughtName =
-    function
-    | SynPat.Named (ident = SynIdent (id, _))
-    | SynPat.As (rhsPat = SynPat.Named (ident = SynIdent (id, _))) -> Some id.idText
-    | SynPat.Paren (p, _)
-    | SynPat.Typed (p, _, _) -> caughtName p
-    | _ -> None
-
-let private failers = set [ "failwith"; "failwithf"; "invalidOp"; "invalidArg"; "nullArg" ]
-
 let rec private appHead =
     function
     | SynExpr.App (funcExpr = f) -> appHead f
@@ -2702,7 +3541,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let labels = labelsIn resolved tree
     let binders = bindersIn tree
     let nameUses = nameUsesIn (fun i -> (boundAt binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)).IsSome) labels tree
-    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUses; Binders = binders; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree; TestNames = Map.empty }
+    let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUses; Binders = binders; Known = knownIn tree; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree; TestNames = Map.empty }
     let collected =
         match tree with
         | ParsedInput.ImplFile file -> file.Contents |> List.map (moduleOrNamespace ctx) |> List.fold (++) empty

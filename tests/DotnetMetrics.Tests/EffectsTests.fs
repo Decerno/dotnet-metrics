@@ -67,7 +67,15 @@ let private statementsIn path source name =
     let t = (Core.analyzeSource path source |> unitNamed name).Term.Value
     let ends = Terms.ends t
     let kids k = [ let mutable c = k + 1 in for _ in 1 .. t.Children[k] do yield c; c <- ends[c] ]
-    t, [ for k in kids (t.Flags |> Array.findIndex (fun f -> f.HasFlag TermFlags.Sequence)) -> Terms.effects t ends k ]
+    /// The statements of a block, or of a chain, each of whose nodes ends with the rest of it.
+    let rec statements k =
+        match t.Statements with
+        | Listed -> kids k
+        | Chained when t.Flags[k].HasFlag TermFlags.Sequence ->
+            let parts = kids k
+            List.take (parts.Length - 1) parts @ statements (List.last parts)
+        | Chained -> [ k ]
+    t, [ for k in statements (t.Flags |> Array.findIndex (fun f -> f.HasFlag TermFlags.Sequence)) -> Terms.effects t ends k ]
 
 /// What each statement of a definition's first block does, as words: each
 /// local a body declares by its name and which binder of that name it is,
@@ -204,6 +212,130 @@ let private csApart =
       pair "checked code may throw" [ "var z = checked(seed + k);"; "o.Total = 1;" ]
       pair "an array's size may be negative" [ "var z = new int[k];"; "seed = 1;" ]
       pair "a nested deconstruction may change what it takes apart" [ "(seed, (k, flag)) = (1, point);"; "var n = point.X;" ] ]
+
+/// An F# file whose function m has these parameters and lines.
+let private fsMethod parameters (lines: string list) =
+    "A.fs",
+    "module Shop\nlet mutable total = 0\nlet items = ResizeArray<int> ()\nlet bump () = total <- total + 1\nlet bumpBy n = total <- total + n\nlet bumpAll (ns: int list) = total <- total + ns.Length\nmodule State =\n    let mutable count = 0\n    let step () = count <- count + 1\n"
+    + $"let m {parameters} =\n" + String.concat "" [ for l in lines -> $"    {l}\n" ]
+
+/// What each statement of an F# function does, as words.
+let private fsStatements parameters lines =
+    let path, source = fsMethod parameters lines
+    described path source "m"
+
+/// F# statements that never trade places.
+let private fsApart =
+    let at i j label lines = apart $"F#: {label}" (fsMethod "(o: Order) (p: Order) (xs: List<int>) (seed: int) (log: Log) f flag" lines) "m" i j
+    let pair = at 0 1
+    [ // writes
+      pair "a receiver's method may change what it is handed" [ "log.Write xs"; "let n = xs.Count"; "n" ]
+      pair "a function may change what it is handed" [ "save o"; "let n = o.Total"; "n" ]
+      pair "a function piped into may change what it is handed" [ "o |> save"; "let n = o.Total"; "n" ]
+      pair "a function applied by <| may change what it is handed" [ "save <| o"; "let n = o.Total"; "n" ]
+      pair "a member set is a write" [ "o.Total <- 1"; "let n = o.Total"; "n" ]
+      pair "a member's member set is a write" [ "o.Inner.Total <- 1"; "let n = o.Inner.Total"; "n" ]
+      pair "a cast's member set is a write" [ "(o :?> Sub).Total <- 1"; "let n = o.Total"; "n" ]
+      pair "either branch's member set is a write" [ "(if flag then o else p).Total <- 1"; "let n = p.Total"; "n" ]
+      pair "an element set is a write" [ "xs[0] <- 1"; "let n = xs[0]"; "n" ]
+      pair "an element set by .[] is a write" [ "xs.[0] <- 1"; "let n = xs.[0]"; "n" ]
+      pair "an element's member set is a write" [ "xs[0].Total <- 1"; "let n = xs[0].Total"; "n" ]
+      pair "an indexed property set is a write" [ "o.Item(1) <- 2"; "let n = o.Item(1)"; "n" ]
+      at 1 2 "a ref cell assigned by := is written" [ "let r = ref 0"; "r := 1"; "let n = r.Value"; "n" ]
+      at 1 2 "a mutable local assigned is written" [ "let mutable c = 0"; "c <- 1"; "let n = c"; "n" ]
+      at 1 2 "a local passed by address is written" [ "let mutable c = 0"; "read &c"; "let n = c"; "n" ]
+      // names
+      at 2 3 "a value's own name in it is the earlier one" [ "let mutable c = 0"; "c <- 1"; "c <- 2"; "let c = c + 1"; "c" ]
+      at 1 2 "a loop's collection is named outside the loop" [ "let mutable c = xs"; "c <- [ 1 ]"; "for c in c do printfn \"%d\" c"; "()" ]
+      pair "a capitalized local" [ "let X = seed"; "let n = X"; "n" ]
+      pair "a capitalized local of a tuple" [ "let (X, y) = pair"; "let n = X"; "n" ]
+      at 1 2 "a module's value named as a local of another scope" [ "(let total = 1 in printfn \"%d\" total)"; "total <- 2"; "let n = total"; "n" ]
+      pair "a value that hides a parameter used before it" [ "let before = o.Total"; "let o = p"; "before + o.Total" ]
+      pair "a value that hides a parameter written before it" [ "o.Total <- 5"; "let o = p"; "o.Total" ]
+      pair "a value that hides another" [ "let x = 1"; "let x = 2"; "x" ]
+      pair "a value that hides one a local function uses" [ "let g () = seed"; "let seed = 2"; "g () + seed" ]
+      pair "a value that hides the module's" [ "let n = total"; "let total = 6"; "n + total" ]
+      pair "a value that hides a function" [ "let n = not flag"; "let not = 5"; "not" ]
+      pair "a use that hides a parameter" [ "let n = o"; "use o = p"; "n" ]
+      at 0 2 "a member's parameter named as one around it" [ "let n = o.Total"; "let d = { new I with member _.F o = 1 }"; "o.Total <- 5"; "n" ]
+      // the module
+      pair "a function may change its module's values" [ "bump ()"; "let n = total"; "n" ]
+      pair "a module's function may change its values" [ "State.step ()"; "let n = State.count"; "n" ]
+      pair "a module's value is one place however it is reached" [ "State.count <- 1"; "let n = Shop.State.count"; "n" ]
+      pair "a module's value assigned" [ "total <- 1"; "let n = Shop.total"; "n" ]
+      pair "a function handed on may change its module's values" [ "List.iter (ignore >> bump) xs"; "let n = total"; "n" ]
+      at 1 2 "a function kept by an event may change its module's values" [ "o.Done.Add bump"; "o.Finish ()"; "let n = total"; "n" ]
+      at 1 2 "a qualified function kept by an event may change its module's values" [ "o.Done.Add State.step"; "o.Finish ()"; "let n = State.count"; "n" ]
+      pair "a parameter that is a function may change the module's values" [ "f ()"; "let n = total"; "n" ]
+      // code that runs later
+      at 1 2 "a lambda's writes run when it is called" [ "log.Done.Add (fun () -> o.Total <- 1)"; "log.Finish ()"; "let n = o.Total"; "n" ]
+      at 1 2 "a local function writes what it captures" [ "let add x = o.Total <- x"; "add 1"; "let n = o.Total"; "n" ]
+      pair "a local function is declared before it is called" [ "let add x = o.Total <- x"; "add 1"; "()" ]
+      at 1 2 "a local function handed on writes what it captures" [ "let add x = o.Total <- x"; "List.iter add xs"; "let n = o.Total"; "n" ]
+      at 1 2 "a function that keeps an argument changes it when called" [ "let add = addTo o"; "add 1"; "let n = o.Total"; "n" ]
+      at 1 2 "either function that keeps an argument changes it when called" [ "let add = if flag then addTo o else takeFrom o"; "add 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a matched function that keeps an argument changes it when called" [ "let add = match seed with 0 -> addTo o | _ -> takeFrom o"; "add 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a method kept as a value changes its instance when called" [ "let add = o.Add"; "add 1"; "let n = o.Total"; "n" ]
+      at 1 2 "functions of a tuple change what they keep" [ "let add, take = addTo o, takeFrom o"; "add 1"; "let n = o.Total"; "n" ]
+      at 2 3 "a function assigned changes what it keeps" [ "let mutable add = ignore"; "add <- addTo o"; "add 1"; "let n = o.Total"; "n" ]
+      at 2 3 "a function by another name changes what it keeps" [ "let add = addTo o"; "let again = add"; "again 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a function that a match binds changes what it keeps" [ "let some = Some (addTo o)"; "(match some with Some add -> add 1 | None -> ())"; "let n = o.Total"; "n" ]
+      at 1 2 "a function of a table changes what it keeps" [ "let adds = [ addTo o ]"; "adds[0] 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a function of a table read by .[] changes what it keeps" [ "let adds = [ addTo o ]"; "adds.[0] 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a function that a match gives changes what it keeps" [ "let add = addTo o"; "(match seed with 0 -> add | _ -> ignore) 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a function that a try gives changes what it keeps" [ "let add = addTo o"; "(try add with _ -> ignore) 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a composed function changes what it keeps" [ "let add = addTo o"; "(add >> ignore) 1"; "let n = o.Total"; "n" ]
+      at 1 2 "a function given two arguments by ||> changes what it keeps" [ "let add = addBoth o"; "(1, 2) ||> add"; "let n = o.Total"; "n" ]
+      at 1 2 "a prefix operator that keeps an argument changes it" [ "let (!!) = addTo o"; "!!1"; "let n = o.Total"; "n" ]
+      at 1 2 "an operator applied as a function changes what it keeps" [ "let (+.) = combine o"; "let k = (+.) 1 2"; "let n = o.Total"; "k" ]
+      at 1 2 "an operator that keeps an argument changes it" [ "let (+.) = combine o"; "let k = 1 +. 2"; "let n = o.Total"; "k" ]
+      at 1 2 "an operator bound anew may change the module's values" [ "let (+) = combine o"; "let k = 1 + 2"; "let n = total"; "k" ]
+      at 1 2 "a lambda may hand on what it captures" [ "let get = Func<Order> (fun () -> o)"; "get.Invoke().Total <- 1"; "let n = o.Total"; "n" ]
+      at 1 2 "an object expression's members run later" [ "let d = { new IDisposable with member _.Dispose () = o.Total <- 1 }"; "d.Dispose ()"; "let n = o.Total"; "n" ]
+      at 1 2 "a sequence runs where it is enumerated" [ "let s = seq { o.Total <- 1; yield 1 }"; "Seq.iter ignore s"; "let n = o.Total"; "n" ]
+      at 1 2 "a lazy's Value runs its code" [ "let l = lazy (save o)"; "let k = l.Value"; "let n = o.Total"; "k" ]
+      at 1 2 "a lazy's Value runs its code, though read further" [ "let l = lazy (string o.Total)"; "o.Total <- 500"; "let k = l.Value.Length"; "k" ]
+      at 1 2 "a lazy's Value runs its code, though assigned further" [ "let l = lazy (save o; p)"; "l.Value.Total <- 3"; "let n = o.Total"; "n" ]
+      at 1 2 "a lazy's Value runs its code, though its element is assigned" [ "let l = lazy (save o; xs)"; "l.Value[0] <- 3"; "let n = o.Total"; "n" ]
+      at 1 2 "a Lazy pattern runs the code" [ "let l = lazy (save o; 2)"; "let k = match l with Lazy v -> v"; "let n = o.Total"; "k" ]
+      at 2 3 "a local function captures a quoted name" [ "let ``my cell`` = ref 0"; "let step () = ``my cell``.Value <- 1"; "step ()"; "let n = ``my cell``.Value"; "n" ]
+      at 1 2 "a lazy's Value runs its code, whatever gives it" [ "let l = lazy o.Total"; "o.Total <- 1"; "let k = [ l ].[0].Value"; "k" ]
+      at 1 2 "a local function writes what it captures between strings of backticks" [ "let step () = (printf \"```\"; o.Total <- 1; printf \"```\")"; "step ()"; "let n = o.Total"; "n" ]
+      // functions handed on
+      at 1 2 "a function kept by an object expression may change the module's values" [ "let r = { new Runner (Callback = bump) with member _.X = 1 }"; "r.Run ()"; "let n = total"; "n" ]
+      pair "a function given by name may change the module's values" [ "o.Run (callback = bump)"; "let n = total"; "n" ]
+      at 1 2 "a function kept by a property may change the module's values" [ "let r = Runner (Callback = bump)"; "r.Run ()"; "let n = total"; "n" ]
+      pair "a function handed on, though a later local has its name" [ "xs |> List.iter bumpBy"; "let n = total"; "let bumpBy = n"; "bumpBy" ]
+      pair "a function given a list without a space" [ "let k = bumpAll[seed]"; "let n = total"; "n" ]
+      pair "a function that a table holds" [ "xs[0] ()"; "let n = total"; "n" ]
+      pair "a function that is matched on" [ "(match bumpBy with g -> List.iter g xs)"; "let n = total"; "n" ]
+      // active patterns
+      at 1 2 "an active pattern reads its arguments" [ "let mutable d = 2"; "d <- 5"; "let k = match seed with DivBy d y -> y | _ -> 0"; "k" ]
+      at 1 2 "an active pattern may be given its only argument" [ "let mutable d = 2"; "d <- 5"; "let k = match seed with MultipleOf d -> 1 | _ -> 0"; "k" ]
+      pair "an active pattern may be given a member alone" [ "o.Total <- 5"; "let k = match seed with Over o.Total -> 1 | _ -> 0"; "k" ]
+      pair "an active pattern reads a member it is given" [ "o.Total <- 5"; "let k = match seed with DivBy o.Total y -> y | _ -> 0"; "k" ]
+      pair "an active pattern reads a module's value" [ "total <- 5"; "let k = match seed with DivBy total y -> y | _ -> 0"; "k" ]
+      // exits
+      pair "a function may throw, so a write moves past it no more" [ "save p"; "o.Total <- 1"; "()" ]
+      pair "a raise" [ "if flag then raise (Failure \"\")"; "o.Total <- 1"; "()" ]
+      pair "an assert may throw" [ "assert flag"; "o.Total <- 1"; "()" ]
+      pair "a match may have no case that fits" [ "(match seed with 1 -> () | 2 -> ())"; "o.Total <- 1"; "()" ]
+      pair "a pattern may not fit" [ "let (Paid x) = p"; "o.Total <- 1"; "x" ]
+      pair "a use disposes what it holds" [ "use r = o"; "p.Total <- 1"; "()" ]
+      pair "a chain's value, which comes last" [ "save o"; "seed" ]
+      pair "a chain's value that is a function" [ "save o"; "(fun () -> seed)" ]
+      pair "a rethrow" [ "(try ignore o.Total with _ -> reraise ())"; "p.Total <- 1"; "()" ] ]
+
+/// Statements i and j of a computation expression's body that never trade places.
+let private fsCeApart =
+    let pair label builder lines = apart $"F#: {label}" (fsMethod "(o: Order) (seed: int) x" (builder + " {" :: List.map ((+) "    ") lines @ [ "}" ])) "m" 0 1
+    [ pair "an awaited value's binding" "task" [ "let! n = x"; "o.Total <- 1"; "return n" ]
+      pair "values awaited together" "task" [ "let! n = x"; "and! k = x"; "return n + k" ]
+      pair "an awaited value that is disposed" "task" [ "use! r = x"; "o.Total <- 1"; "return seed" ]
+      pair "others may change the module during an await" "task" [ "do! x"; "let n = total"; "return n" ]
+      pair "a yield" "seq" [ "yield 1"; "o.Total <- 1"; "yield 2" ]
+      pair "an implicit yield" "seq" [ "seed"; "o.Total <- 1"; "seed" ]
+      pair "an implicit yield of a branch" "seq" [ "if seed > 1 then seed"; "o.Total <- 1"; "seed" ] ]
 
 /// Each statement and what it does, as described has it.
 let private table (rows: (string * string) list) describe =
@@ -551,7 +683,110 @@ let tests =
                   "Consume(y => x.Save());", "reads Consume x; declares y#1; mutates Consume this x; exits MayThrow" ]
                 (csStatements "Order x")
         }
+        test "F#: each statement's effects, from what its syntax does to each place" {
+            for line, effects in
+                [ "let n = o.Total", "reads o; declares n#1"
+                  "let n = seed + 1", "reads seed; declares n#1"
+                  "let a, b = o, seed", "reads o seed; declares a#1 b#1"
+                  "o.Total <- seed", "reads o seed; mutates o"
+                  "total <- seed", "reads seed total; mutates this total"
+                  "log.Mark ()", "reads log; mutates log; exits MayThrow"
+                  "Log.write o", "reads Log o; mutates Log o; exits MayThrow"
+                  "let n = List.length xs", "reads List xs; declares n#1; mutates List xs; exits MayThrow"
+                  "let s = Some seed", "reads seed; declares s#1"
+                  "let b = not flag", "reads flag; declares b#1"
+                  "let n = xs[seed]", "reads seed xs; declares n#1"
+                  "for i in 1 .. seed do o.Total <- i", "reads i#1 o seed; declares i#1; mutates o"
+                  "let g = Some (fun () -> raise e)", "reads e; declares g#1; mutates e this"
+                  "let l = [ for x in 1 .. 2 -> x ]", "reads x#1; declares l#1 x#1; mutates this x#1; exits MayThrow"
+                  "let k = match s with Some v -> v | None -> 0", "reads s v#1; declares k#1 v#1" ] do
+                let got = fsStatements "(o: Order) (seed: int) (log: Log) (xs: List<int>) flag s" [ line; "()" ]
+                Check.equal got.Head effects line
+        }
+        test "F#: statements that only share what neither changes trade places" {
+            for a, b in
+                [ "o.Total <- 1", "p.Total <- 2"
+                  "let a = o.Total", "let b = o.Total"
+                  "log.Write o", "let n = p.Total"
+                  "xs[0] <- seed", "let n = seed"
+                  "let k = match flag with true -> 1 | false -> 2", "p.Total <- 1"
+                  "let g = fun x -> x + 1", "p.Total <- 1"
+                  "for i in 1 .. 3 do o.Total <- i", "p.Total <- 1"
+                  "let c = Some o", "let n = total"
+                  "bump ()", "let c = Some seed"
+                  "bump ()", "let c = not flag"
+                  "(if flag then (o.Total <- 1; o.Total <- 2))", "p.Total <- 1" ] do
+                let ahead, behind = commuteIn (fsMethod "(o: Order) (p: Order) (xs: List<int>) (seed: int) (log: Log) flag" [ a; b; "()" ]) "m" 0 1
+                Check.isTrue (ahead && behind) $"{a} | {b}"
+            let task = fsMethod "(o: Order) (p: Order) (log: Log)" [ "task {"; "    log.Write o"; "    let n = p.Total"; "    return n"; "}" ]
+            Check.equal (commuteIn task "m" 0 1) (true, true) "a body's own computation expression runs once"
+        }
+        test "F#: a member's name is its instance's, however the instance is named" {
+            let source body = "A.fs", "type A () =\n    let mutable total = 0\n    let keep = ResizeArray<int> ()\n    member val Count = 0 with get, set\n    member _.Total = total\n    member this.Add x = total <- x\n    member this.M (runner: Runner, o: Order) =\n" + String.concat "" [ for l in body -> $"        {l}\n" ]
+            for lines, i, j in
+                [ [ "this.Count <- 1"; "let n = this.Count"; "n" ], 0, 1
+                  [ "this.Add 1"; "let n = total"; "n" ], 0, 1
+                  [ "total <- 1"; "let n = this.Total"; "n" ], 0, 1
+                  [ "runner.Done.Add this.Add"; "runner.Run ()"; "let n = total"; "n" ], 1, 2
+                  [ "runner.Done.Add (this :> IA).Add"; "runner.Run ()"; "let n = total"; "n" ], 1, 2
+                  [ "save this"; "let n = total"; "n" ], 0, 1 ] do
+                Check.equal (commuteIn (source lines) "M" i j) (false, false) $"%A{lines}"
+            Check.equal (commuteIn (source [ "let n = this.Count"; "let k = total"; "n" ]) "M" 0 1) (true, true) "two reads"
+            Check.equal (commuteIn (source [ "keep.Add 1"; "let n = o.Total"; "n" ]) "M" 0 1) (true, true) "a field and a parameter"
+        }
+        test "F#: a function parameter applied to a list without a space may throw" {
+            let source = fsMethod "(f: int list -> unit) (o: int ref)" [ "f[1]"; "o.Value <- 1"; "()" ]
+            Check.equal (commuteIn source "m" 0 1) (false, false) "f[1] calls f"
+        }
+        test "F#: a function that is a parameter may change the module's values wherever it is handed" {
+            for parameters, body in [ "(f: int -> unit) (xs: List<int>)", [ "List.iter f xs"; "let n = total"; "n" ]; "f (xs: List<int>)", [ "xs |> List.iter f"; "let n = total"; "f n"; "n" ] ] do
+                Check.equal (commuteIn (fsMethod parameters body) "m" 0 1) (false, false) parameters
+            let source parameter = "A.fs", $"type A ({parameter}) =\n    let mutable k = 0\n    member _.M (xs: List<int>) =\n        List.iter onDone xs\n        let n = k\n        n\n"
+            for parameter in [ "onDone: int -> unit"; "onDone" ] do Check.equal (commuteIn (source parameter) "M" 0 1) (false, false) parameter
+            Check.equal (commuteIn (source "onDone: Log") "M" 0 1) (true, true) "no function"
+        }
+        test "F#: a type's static member is one place, and its code may change it, however the type is written" {
+            let source body = "A.fs", "module Shop\nlet mutable total = 0\ntype G<'T> () =\n    static let mutable hits = 0\n    do total <- total + 1\n    static member Hits with get () = hits and set v = hits <- v\n    static member Reset () = hits <- 0\n    static member M (o: Order) =\n" + String.concat "" [ for l in body -> $"        {l}\n" ]
+            for a, b in [ "G<'T>.Reset ()", "hits"; "G<'T>.Hits <- 1", "hits"; "G<'T>.Hits <- 1", "G<'T>.Hits"; "G.Reset ()", "hits"; "let c = new G<int> ()", "total"; "let c = G<int> ()", "total"; "o.Done.Add G<int>.Reset", "o.Total" ] do
+                Check.equal (commuteIn (source [ a; $"let n = {b}"; "n" ]) "M" 0 1) (false, false) $"{a} {b}"
+        }
+        test "F#: a pattern's names are its own unless an active pattern may be given them" {
+            let source pattern = "A.fs", $"module Shop\nlet mutable total = 0\nlet bump () = total <- 1\nlet (|Int|_|) (s: string) = parse s\nlet (|Even|Odd|) = function 0 -> Even | _ -> Odd\nlet (|DivBy|_|) d n = divide d n\nlet m x =\n    bump ()\n    let k = match x with {pattern} -> 1 | _ -> 0\n    k\n"
+            for pattern in [ "Int n"; "Even"; "Failure text"; "Paid amount" ] do Check.equal (commuteIn (source pattern) "m" 0 1) (true, true) pattern
+            for pattern in [ "DivBy total"; "DivBy total n"; "Over total" ] do Check.equal (commuteIn (source pattern) "m" 0 1) (false, false) pattern
+        }
+        test "F#: a capitalized value is a place, though a case is none" {
+            let source body = "A.fs", "module Shop\nlet mutable Count = 0\nlet Table = [| 1; 2 |]\nlet lower = Map.ofList [ 1, 2 ]\ntype Email = Email of string\nmodule Email =\n    let empty = Email \"\"\nlet m (o: Order) =\n" + String.concat "" [ for l in body -> $"    {l}\n" ] + "    n\n"
+            for a, b in [ "Count <- 1", "Count"; "Table[1] <- 2", "Table[1]"; "System.Array.Sort Table", "Table[0]" ] do
+                Check.equal (commuteIn (source [ a; $"let n = {b}" ]) "m" 0 1) (false, false) a
+            for a in [ "let n = Email \"x\""; "let n = lower[1]" ] do
+                Check.equal (commuteIn (source [ a; "o.Total <- 1" ]) "m" 0 1) (true, true) a
+        }
+        test "F#: a constructor may throw, though a case has its name" {
+            let source = "A.fs", "module Shop\ntype Event = Made of int | Gone\ntype Made (n: int) =\n    do if n < 0 then failwith \"\"\n    member _.N = n\nlet m (o: Order) n =\n    let e = Made (n)\n    o.Total <- 1\n    e\n"
+            Check.equal (commuteIn source "m" 0 1) (false, false) ""
+        }
+        test "F#: a match on cases the file declares may have none that fits" {
+            let source cases = "A.fs", $"module Shop\ntype Status = {cases}\nlet m (o: Order) (s: Status) =\n    let k = match s with Ok -> 1 | Error -> 2\n    o.Total <- 5\n    k\n"
+            Check.equal (commuteIn (source "Ok | Error | Pending") "m" 0 1) (false, false) ""
+        }
+        test "F#: an operator or sizeof the file declares runs its code" {
+            let source declared value = "A.fs", $"module Shop\nlet mutable total = 0\nlet {declared}\nlet m () =\n    let k = {value}\n    let n = total\n    k - n\n"
+            for declared, value in [ "(+) = combine", "1 + 2"; "sizeof (x: int) = (total <- x; 4)", "sizeof 3" ] do
+                Check.equal (commuteIn (source declared value) "m" 0 1) (false, false) declared
+        }
+        test "F#: a module's list of functions may change its values when handed on" {
+            let source items = "A.fs", $"module Shop\nlet mutable total = 0\nlet bump () = total <- 1\nlet steps = {items}\nlet m (r: Runner) =\n    r.RunAll steps\n    let n = total\n    n\n"
+            Check.equal (commuteIn (source "[ bump ]") "m" 0 1) (false, false) "functions"
+            Check.equal (commuteIn (source "[ 1; 2 ]") "m" 0 1) (true, true) "numbers"
+        }
+        test "F#: a local function's code reaches the values around it as it does the module's" {
+            let source body = "A.fs", "module A\nlet m (o: Order) (xs: List<int>) =\n    let cell = ref 0\n    let step () = cell.Value <- 1\n    let g (k: Order) =\n" + String.concat "" [ for l in body -> $"        {l}\n" ] + "    g o\n"
+            for call in [ "step ()"; "List.iter step xs"; "cell.Value <- 2" ] do
+                Check.equal (commuteIn (source [ call; "let n = cell.Value"; "n" ]) "g" 0 1) (false, false) call
+            Check.equal (commuteIn (source [ "let n = cell.Value"; "let j = k.Total"; "n" ]) "g" 0 1) (true, true) "two reads"
+        }
     ]
 
 [<Tests>]
-let gaps = testList "effects of unseen code" (csGaps @ csApart)
+let gaps = testList "effects of unseen code" (csGaps @ csApart @ fsApart @ fsCeApart)

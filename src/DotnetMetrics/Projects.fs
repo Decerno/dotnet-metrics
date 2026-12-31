@@ -116,11 +116,37 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
                           Project = metadata r "MSBuildSourceProjectFile" |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference") }) })
     |> Result.mapError (fun why -> { Project = project; Stage = DesignTimeBuild; Reason = why })
 
+/// MSBuild can report a reference through a physical directory while discovery
+/// went through a symlink, such as /var on macOS. Keep the discovered spelling
+/// for both the dependency check and the language checkers' project maps.
+let private matchReferences (projects: Evaluated list) =
+    let physical (file: string) =
+        // A link's absolute target can itself start with a directory link.
+        let rec follow remaining (path: string) =
+            let parent = Path.GetDirectoryName path
+            if String.IsNullOrEmpty parent then path
+            else
+                let full = Path.Combine (follow remaining parent, Path.GetFileName path)
+                match File.ResolveLinkTarget (full, true) with
+                | null -> full
+                | _ when remaining = 0 -> raise (IOException "Too many symbolic links")
+                | target -> follow (remaining - 1) (Path.GetFullPath target.FullName)
+        try follow 40 file
+        with
+        | :? IOException | :? UnauthorizedAccessException -> file
+    let files = projects |> List.map _.File |> Set.ofList
+    let aliases = lazy (files |> Seq.map (fun file -> physical file, file) |> Map.ofSeq)
+    let resolve file =
+        if files.Contains file then file
+        else aliases.Value |> Map.tryFind (physical file) |> Option.defaultValue file
+    projects |> List.map (fun p ->
+        { p with References = p.References |> List.map (fun r -> { r with Project = Option.map resolve r.Project }) })
+
 /// The projects of evaluated whose ProjectReferences are each among them or
 /// built, and a failure for each other, naming a reference that is neither.
 /// A project is checked against its references' compilations or their DLLs,
 /// and without one it would find type errors in every file.
-let rec checkable (evaluated: Evaluated list) : Evaluated list * ProjectFailure list =
+let rec private prune (evaluated: Evaluated list) : Evaluated list * ProjectFailure list =
     let among = evaluated |> List.map _.File |> Set.ofList
     let unbuilt (p: Evaluated) =
         p.References |> List.tryPick (fun r -> r.Project |> Option.filter (fun q -> not (among.Contains q) && not (File.Exists r.Path)))
@@ -128,8 +154,10 @@ let rec checkable (evaluated: Evaluated list) : Evaluated list * ProjectFailure 
     | [] -> evaluated, []
     | missing ->
         let failed = missing |> List.map (fun (p, q) -> { Project = p; Stage = ReferenceResolution; Reason = $"{Path.GetFileName q} is neither built nor checked with it" })
-        let rest, more = checkable (evaluated |> List.filter (fun p -> not (List.exists (fst >> (=) p.File) missing)))
+        let rest, more = prune (evaluated |> List.filter (fun p -> not (List.exists (fst >> (=) p.File) missing)))
         rest, failed @ more
+
+let checkable evaluated = evaluated |> matchReferences |> prune
 
 /// What a language's type checks settled in its projects' files, by full path.
 type Checked =
