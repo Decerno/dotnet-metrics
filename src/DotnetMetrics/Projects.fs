@@ -118,20 +118,23 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
 
 /// MSBuild can report a reference through a physical directory while discovery
 /// went through a symlink, such as /var on macOS. Keep the discovered spelling
-/// for both the dependency check and the language checkers' project maps.
+/// for both the dependency check and the language checkers' project maps. A
+/// project file that is a link itself is a project of its own, as its relative
+/// paths start from its own directory.
 let private matchReferences (projects: Evaluated list) =
     let physical (file: string) =
-        // A link's absolute target can itself start with a directory link.
+        // One link at a time: a target can lead through further links, and a
+        // relative one starts from where the link really is.
         let rec follow remaining (path: string) =
             let parent = Path.GetDirectoryName path
             if String.IsNullOrEmpty parent then path
             else
                 let full = Path.Combine (follow remaining parent, Path.GetFileName path)
-                match File.ResolveLinkTarget (full, true) with
+                match File.ResolveLinkTarget (full, false) with
                 | null -> full
                 | _ when remaining = 0 -> raise (IOException "Too many symbolic links")
                 | target -> follow (remaining - 1) (Path.GetFullPath target.FullName)
-        try follow 40 file
+        try Path.Combine (follow 40 (Path.GetDirectoryName file), Path.GetFileName file)
         with
         | :? IOException | :? UnauthorizedAccessException -> file
     let files = projects |> List.map _.File |> Set.ofList

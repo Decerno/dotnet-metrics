@@ -53,6 +53,10 @@ let private overturned (r: AnalysisResult) =
 let private ifPatterns (r: AnalysisResult) =
     r.Abstractions |> Option.defaultValue [] |> List.map _.Pattern |> List.filter (fun p -> p.StartsWith "If ")
 
+/// The project at file, evaluated, whose one reference is to project, not built.
+let private referencing project file : Projects.Evaluated =
+    { File = file; Arguments = []; References = [ { Path = Path.ChangeExtension (project, ".dll"); Project = Some project } ] }
+
 [<Tests>]
 let tests =
     testList "semantic" [
@@ -70,6 +74,25 @@ let tests =
                 let projects, failures = Projects.checkable [ app; lib ]
                 Check.equal failures [] "the library is checked from source"
                 Check.equal projects.Head.References.Head.Project (Some lib.File) "the checker can find the compilation"
+            }
+            test "a project reference is followed through one directory link after another" {
+                use tree = new TempTree ([ "real/lib/Lib.vbproj", ""; "real/links/keep", "" ])
+                let at path = Path.Combine (tree.Root, path)
+                Directory.CreateSymbolicLink (at "real/links/lib", "../lib") |> ignore
+                Directory.CreateSymbolicLink (at "links", at "real/links") |> ignore
+                Directory.CreateSymbolicLink (at "alias", at "links/lib") |> ignore
+                let app = referencing (at "real/lib/Lib.vbproj") (at "App.vbproj")
+                let projects, failures = Projects.checkable [ app; { app with File = at "alias/Lib.vbproj"; References = [] } ]
+                Check.equal failures [] ""
+                Check.equal projects.Head.References.Head.Project (Some (at "alias/Lib.vbproj")) ""
+            }
+            test "a project file that is a link is another project than its target" {
+                use tree = new TempTree ([ "b/Lib.vbproj", ""; "a/keep", "" ])
+                let at path = Path.Combine (tree.Root, path)
+                File.CreateSymbolicLink (at "a/Lib.vbproj", at "b/Lib.vbproj") |> ignore
+                let app = referencing (at "b/Lib.vbproj") (at "App.vbproj")
+                let _, failures = Projects.checkable [ app; { app with File = at "a/Lib.vbproj"; References = [] } ]
+                Check.equal (failures |> List.map (fun f -> f.Project, f.Stage)) [ app.File, ReferenceResolution ] "b/Lib.vbproj wasn't loaded"
             }
         test "without --semantic, syntax takes a comparison passed to a function of another file for a named argument" {
             Check.equal (groups syntaxOnly.Value) [ [ "Named.g"; "Named.h" ] ] ""

@@ -1090,6 +1090,7 @@ type private Bound =
     /// The instance of the type around it.
     | Instance
     | Another
+    | LocalFunction
 
 /// What stands at a place, by the innermost of the ranges around it, of two
 /// alike the later. Each range knows the nearest one before it that may still
@@ -1193,9 +1194,37 @@ let private queryNames (query: SynExpr) =
               | _ -> ()
           | _ -> () ]
 
+let rec private isFunctionType (t: SynType) =
+    match t with
+    | SynType.Paren (innerType = t)
+    | SynType.WithGlobalConstraints (typeName = t) -> isFunctionType t
+    | t -> t.IsFun
+
+/// The names a pattern gives a type itself, and whether it is a function's.
+let private typedNames (p: SynPat) =
+    Seq.append [ box p ] (everything (fun _ -> true) p)
+    |> Seq.collect (fun o ->
+        match o with
+        | :? SynPat as p ->
+            match p with
+            | SynPat.Typed (pat = named; targetType = t) -> patternNames true named |> Seq.map (fun name -> name, isFunctionType t) |> List.ofSeq
+            | _ -> []
+        | _ -> [])
+
+let private functionBinding (b: SynBinding) =
+    hasArgs b ||
+    match bindingExpr b with
+    | SynExpr.Typed (targetType = t) -> isFunctionType t
+    | _ -> false
+
 let private bindersIn (tree: ParsedInput) : Binders =
     let found = ResizeArray<string * (range * Bound)> ()
     let add bound (ranges: range list) (name: string) = for r in ranges do found.Add (name, (r, bound))
+    let addPattern mustMatch ranges p =
+        patternNames mustMatch p |> Seq.iter (add Another ranges)
+        // For equal ranges Spans selects the later entry.
+        for name, isFunction in typedNames p do
+            if isFunction then add LocalFunction ranges name
     let receivers bound (bs: SynBinding seq) =
         for SynBinding (headPat = head) as b in bs do receiverOf b |> Option.iter (add bound [ head.Range; (bindingExpr b).Range ])
     let rec memberBindings (ms: SynMemberDefn list) =
@@ -1223,12 +1252,12 @@ let private bindersIn (tree: ParsedInput) : Binders =
             match b with
             | SynBinding (headPat = SynPat.LongIdent (argPats = args) as head; expr = e) ->
                 match args with
-                | SynArgPats.Pats ps -> ps |> Seq.collect (patternNames true) |> Seq.iter (add Another [ head.Range; e.Range ])
+                | SynArgPats.Pats ps -> ps |> List.iter (addPattern true [ head.Range; e.Range ])
                 | args -> boundNames args |> Set.iter (add Another [ head.Range; e.Range ])
             | _ -> ()
         | :? SynMatchClause as c ->
             let (SynMatchClause (pat = p)) = c
-            patternNames false p |> Seq.iter (add Another [ c.Range ])
+            addPattern false [ c.Range ] p
         | :? SynExpr as e ->
             match e with
             | SynExpr.LetOrUse { IsRecursive = isRec; Bindings = bs; Body = body } ->
@@ -1237,11 +1266,12 @@ let private bindersIn (tree: ParsedInput) : Binders =
                     let ranges = if isRec then [ e.Range ] else [ head.Range; body.Range ]
                     match head with
                     | SynPat.LongIdent (longDotId = SynLongIdent (id = [ name ]); argPats = SynArgPats.Pats args) when args.IsEmpty || Char.IsLower name.idText[0] || hasArgs b ->
-                        add Another ranges name.idText
-                    | _ -> patternNames true head |> Seq.iter (add Another ranges)
-            | SynExpr.Lambda (parsedData = Some (ps, _)) -> ps |> Seq.collect (patternNames true) |> Seq.iter (add Another [ e.Range ])
+                        add (if functionBinding b then LocalFunction else Another) ranges name.idText
+                    | _ when functionBinding b -> patternNames true head |> Seq.iter (add LocalFunction ranges)
+                    | _ -> addPattern true ranges head
+            | SynExpr.Lambda (parsedData = Some (ps, _)) -> ps |> List.iter (addPattern true [ e.Range ])
             | SynExpr.For (ident = i; doBody = body) -> add Another [ i.idRange; body.Range ] i.idText
-            | SynExpr.ForEach (pat = p; bodyExpr = body) -> patternNames true p |> Seq.iter (add Another [ p.Range; body.Range ])
+            | SynExpr.ForEach (pat = p; bodyExpr = body) -> addPattern true [ p.Range; body.Range ] p
             | Query body -> for name, seen in queryNames body do add Another seen name
             | SynExpr.ObjExpr (bindings = bs; members = ms; extraImpls = impls) ->
                 receivers Another bs
@@ -1291,8 +1321,6 @@ type private Known =
         | true, m -> m
         | _ -> Meaning.Unknown
 
-    member k.IsFunction name = (k.Meaning name).HasFlag Meaning.Function
-
     /// Does name stand for something that is no function, nor holds one?
     member k.HoldsNoFunction name =
         let m = k.Meaning name
@@ -1328,22 +1356,6 @@ and private isTypeName (f: SynExpr) =
     | SynExpr.Ident i -> Char.IsUpper i.idText[0]
     | _ -> false
 
-/// The names a pattern gives a type itself, and whether it is a function's.
-let private typedNames (p: SynPat) =
-    let rec isFunction (t: SynType) =
-        match t with
-        | SynType.Paren (innerType = t)
-        | SynType.WithGlobalConstraints (typeName = t) -> isFunction t
-        | t -> t.IsFun
-    Seq.append [ box p ] (everything (fun _ -> true) p)
-    |> Seq.collect (fun o ->
-        match o with
-        | :? SynPat as p ->
-            match p with
-            | SynPat.Typed (pat = named; targetType = t) -> patternNames true named |> Seq.map (fun name -> name, isFunction t) |> List.ofSeq
-            | _ -> []
-        | _ -> [])
-
 let private knownIn (tree: ParsedInput) : Known =
     let owners, meanings = Collections.Generic.HashSet<string> (), Collections.Generic.Dictionary<string, Meaning> ()
     let add (meaning: Meaning) (name: string) =
@@ -1363,7 +1375,7 @@ let private knownIn (tree: ParsedInput) : Known =
     let names (ids: Ident list) = for i in ids do owners.Add i.idText |> ignore
     let bound (SynBinding (headPat = head; expr = e) as b) =
         addPattern b
-        if hasArgs b then headName head |> Option.iter (add Meaning.Function)
+        if functionBinding b then headName head |> Option.iter (add Meaning.Function)
         else patternNames true head |> Seq.iter (add (if isPlainValue e then Meaning.Data else Meaning.Unsure))
     for o in everything (fun _ -> true) tree do
         match o with
@@ -1390,7 +1402,7 @@ let private knownIn (tree: ParsedInput) : Known =
         | :? SynUnionCase as c -> add Meaning.Case (caseName c)
         | :? SynExpr as e ->
             match e with
-            | SynExpr.LetOrUse { Bindings = bs } -> for SynBinding (headPat = head) as b in bs do if hasArgs b then (addPattern b; headName head |> Option.iter (add Meaning.Function))
+            | SynExpr.LetOrUse { Bindings = bs } -> for b in bs do if hasArgs b then addPattern b
             | _ -> ()
         | _ -> ()
     { Owners = Set.ofSeq owners; Meanings = meanings }
@@ -1445,7 +1457,7 @@ let private fieldRoles (ctx: Context) (tokens: Token list) : FieldRoles =
             let name = nameOf t
             if not (qualified i) then
                 match boundAt ctx.Binders name t.Line t.Column with
-                | Some Another -> ()
+                | Some (Another | LocalFunction) -> ()
                 | Some Instance -> mark i BodyRole.Self
                 | None ->
                     if ctx.Fields.Bare.Contains name && (ctx.TypeSpans.At (t.Line, t.Column)).IsNone then mark i BodyRole.Field
@@ -2043,6 +2055,8 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
     let runsLazy (ids: Ident list) = ids |> List.exists (fun i -> i.idText = "Value") && hasLazy.Value
     // f (name = value) hands on value, which reads as compared
     let named = marked ()
+    // patterns Match has told of within an enclosing one, those given to an active pattern apart: it tells more of them
+    let givenActive, givenOther, givenLazy = marked (), marked (), marked ()
     let argumentsOf (arg: SynExpr) =
         match withoutParens arg with
         | SynExpr.Tuple (exprs = args) -> args
@@ -2078,32 +2092,32 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
             if purpose <> Read then
                 tell (if assigns && rest.IsEmpty then Access.Rebinds else Access.Mutates) (Terms.LocalAt (offset first.idRange.Start))
             if handed && rest.IsEmpty && own.Contains name && (called.Contains name || functionTyped.Value.Contains name) then handsOn ()
-        if not (locals.Contains name && hasLeaf && boundTo first = Some Another) then
-            match boundTo first with
-            | Some Instance ->
-                match rest with
-                | [] -> read Terms.Instance
-                | m :: further ->
-                    read (outside m.idText)
-                    if assigns && further.IsEmpty then changesThis ()
-                    if handed && further.IsEmpty && not (fields.Qualified.Contains m.idText) then handsOn ()
-            | Some Another ->
-                // a local this body captures, or one its term has no binder of:
-                // other code reaches it as it does a field
-                read (outside name)
-                tell Access.Reads Terms.Instance
-                if locals.Contains name then read (Terms.LocalNamed (Terms.label (Terms.localText name)))
-                if handed && rest.IsEmpty && known.IsFunction name then handsOn ()
-            | None when name = "base" || isOwner first && not (rest.IsEmpty && known.Meaning name <> Meaning.Unknown && known.Meaning name <> Meaning.Class) ->
-                read Terms.Instance
-                if handed && not (known.HoldsNoFunction (List.last ids).idText) then handsOn ()
-            // what a function of FSharp.Core's or a case is, no code changes
-            | None when rest.IsEmpty && purpose = Read && (isCore name || isCase name) -> ()
-            | None ->
-                read (outside name)
-                if rest.IsEmpty then
-                    if assigns then changesThis ()
-                    if handed && not (known.HoldsNoFunction name) then handsOn ()
+        match boundTo first with
+        | Some Instance ->
+            match rest with
+            | [] -> read Terms.Instance
+            | m :: further ->
+                read (outside m.idText)
+                if assigns && further.IsEmpty then changesThis ()
+                if handed && further.IsEmpty && not (fields.Qualified.Contains m.idText) then handsOn ()
+        | Some (Another | LocalFunction) when locals.Contains name && hasLeaf -> ()
+        | Some (Another | LocalFunction as bound) ->
+            // a local this body captures, or one its term has no binder of:
+            // other code reaches it as it does a field
+            read (outside name)
+            tell Access.Reads Terms.Instance
+            if locals.Contains name then read (Terms.LocalNamed (Terms.label (Terms.localText name)))
+            if handed && rest.IsEmpty && bound = LocalFunction then handsOn ()
+        | None when name = "base" || isOwner first && not (rest.IsEmpty && known.Meaning name <> Meaning.Unknown && known.Meaning name <> Meaning.Class) ->
+            read Terms.Instance
+            if handed && not (known.HoldsNoFunction (List.last ids).idText) then handsOn ()
+        // what a function of FSharp.Core's or a case is, no code changes
+        | None when rest.IsEmpty && purpose = Read && (isCore name || isCase name) -> ()
+        | None ->
+            read (outside name)
+            if rest.IsEmpty then
+                if assigns then changesThis ()
+                if handed && not (known.HoldsNoFunction name) then handsOn ()
     /// Tells that the node assigns target, or changes what it holds. Whatever gives a target no path starts may hand on any of its operands.
     let change (target: SynExpr) (purpose: Purpose) : Conduct =
         match startOf target with
@@ -2152,7 +2166,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
     let isFunction (f: SynExpr) =
         match bare f with
         | Path [ i ] ->
-            functionTyped.Value.Contains i.idText
+            boundTo i = Some LocalFunction
             || (not (isBodyOwn i) && (known.Meaning i.idText = Meaning.Function || isCore i.idText))
         | Path ids -> not (isBodyOwn ids.Head) && Char.IsUpper ids.Head.idText[0] && not (known.HoldsNoFunction (List.last ids).idText)
         | _ -> false
@@ -2209,7 +2223,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
         let name = i.idText
         match boundTo i with
         | Some Instance -> b.NamesMember (node, Terms.Instance)
-        | Some Another -> if not (own.Contains name) then b.MayCapture (node, Terms.label name)
+        | Some (Another | LocalFunction) -> if not (own.Contains name) then b.MayCapture (node, Terms.label name)
         | None -> b.NamesMember (node, outside name)
 
     /// Tells what e's own code does, its node just added.
@@ -2421,13 +2435,21 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
         match p with
         | SynPat.LongIdent (longDotId = SynLongIdent (id = ids); argPats = SynArgPats.Pats (_ :: _ as args)) ->
             let name = (List.last ids).idText
-            if name = "Lazy" && hasLazy.Value then b.Conduct Unseen
+            let forces = name = "Lazy" && hasLazy.Value
+            if forces then b.Conduct Unseen
             let isActive = args.Length > 1 || (known.Meaning name).HasFlag Meaning.ActivePattern
             let arguments =
                 if args.Length > 1 then List.take (args.Length - 1) args
                 elif isActive || not (isCase name) then args
                 else []
-            for o in arguments |> Seq.collect (fun p -> Seq.append [ box p ] (everything (fun _ -> true) p)) do
+            // A forced lazy needs reads below its Unseen node. An enclosing
+            // force already covers nested forces, but not active-pattern writes.
+            let isNew (o: obj) =
+                if not (o :? SynPat) then true
+                elif isActive then givenActive.Add o
+                elif forces then givenLazy.Add o
+                else not (givenActive.Contains o) && givenOther.Add o
+            for o in arguments |> Seq.filter isNew |> Seq.collect (fun p -> Seq.append [ box p ] (everything isNew p)) do
                 match o with
                 | :? SynPat as p ->
                     match p with

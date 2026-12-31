@@ -50,6 +50,18 @@ let tests =
             Check.isLessThan clock.Elapsed.TotalSeconds 10.0 "a list per level took 20 s"
             Check.isTrue f.Term.IsSome "a term"
         }
+        test "an F# pattern nested hundreds deep tells of each name it holds once" {
+            let depth = 400
+            let nested = String.replicate depth "Node (" + "n" + String.replicate depth ")"
+            let f = fsharp $"module M\nlet run x =\n    match x with\n    | {nested} -> n\n    | _ -> 0\n" |> unitNamed "run"
+            Check.isLessThan f.Term.Value.Touches.Length (4 * depth) "telling of all below at each level took 80,204"
+        }
+        test "nested Lazy patterns record a linear number of touches even when forcing is possible" {
+            let depth = 400
+            let nested = String.replicate depth "Lazy (" + "n" + String.replicate depth ")"
+            let f = fsharp $"module M\nlet run x =\n    let z = lazy 0\n    match x with\n    | {nested} -> n\n    | _ -> z.Value\n" |> unitNamed "run"
+            Check.isLessThan f.Term.Value.Touches.Length (8 * depth) "nested forces"
+        }
         test "an Expecto list of thousands of tests is read to its end" {
             let count = n / 10
             let items = [ for i in 0 .. count - 1 -> $"        test \"t{i}\" {{ Expect.equal {i} {i} \"same\" }}" ] |> String.concat "\n"

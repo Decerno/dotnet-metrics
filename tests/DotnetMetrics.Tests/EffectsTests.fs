@@ -738,6 +738,35 @@ let tests =
             let source = fsMethod "(f: int list -> unit) (o: int ref)" [ "f[1]"; "o.Value <- 1"; "()" ]
             Check.equal (commuteIn source "m" 0 1) (false, false) "f[1] calls f"
         }
+        test "F#: a local function applied to a list without a space may change what it uses" {
+            for g in [ "let g (ns: int list) = o.Value <- ns.Length"; "let g = fun (ns: int list) -> o.Value <- ns.Length" ] do
+                Check.equal (commuteIn (fsMethod "(o: int ref)" [ g; "g[1]"; "let n = o.Value"; "n" ]) "m" 1 2) (false, false) g
+            Check.equal (commuteIn (fsMethod "(xs: int list) (o: int ref)" [ "let ys = xs"; "let k = ys[0]"; "let n = o.Value"; "k + n" ]) "m" 1 2) (true, true) "ys is a list"
+        }
+        test "F#: a list can shadow a function with the same name" {
+            let source = fsMethod "(bumpAll: int list) (o: int ref)" [ "let k = bumpAll[0]"; "let n = o.Value"; "k + n" ]
+            Check.equal (commuteIn source "m" 0 1) (true, true) "parameter shadows module function"
+            let inner = fsMethod "(xs: int list) (o: int ref)" [ "let g ns = ignore ns"; "let g = xs"; "let k = g[0]"; "let n = o.Value"; "k + n" ]
+            Check.equal (commuteIn inner "m" 2 3) (true, true) "local shadows helper"
+        }
+        test "F#: a lambda's function parameter applied to a list without a space may throw" {
+            let path, _ = fsMethod "" []
+            let lambda = "module Shop\nlet m = fun (f: int list -> unit) (o: int ref) ->\n    f[1]\n    o.Value <- 1\n    ()\n"
+            Check.equal (commuteIn (path, lambda) "m" 0 1) (false, false) "the definition's own lambda"
+            let inner = fsMethod "(o: int ref)" [ "let run = fun (f: int list -> unit) ->"; "    f[1]"; "    o.Value <- 1"; "    ()"; "run ignore" ]
+            Check.equal (commuteIn inner "run" 0 1) (false, false) "a local one's"
+        }
+        test "F#: a function of the code around it, applied to a list without a space, may change what it uses" {
+            for step in [ "let step (ns: int list) = o.Value <- 1"; "let step = fun (ns: int list) -> o.Value <- 1"; "let step: int list -> unit = pick o" ] do
+                let source = fsMethod "(o: int ref) (pick: int ref -> int list -> unit)" [ step; "let go (k: int) ="; "    step[k]"; "    let n = o.Value"; "    n"; "go 1" ]
+                Check.equal (commuteIn source "go" 0 1) (false, false) step
+            let recursive = fsMethod "(o: int ref)" [ "let rec step (ns: int list) = o.Value <- 1"; "and go (k: int) ="; "    step[k]"; "    let n = o.Value"; "    n"; "go 1" ]
+            Check.equal (commuteIn recursive "go" 0 1) (false, false) "let rec"
+        }
+        test "F#: what a lazy value's pattern hands an active pattern may change when it is forced" {
+            let source = fsMethod "l" [ "let z = lazy 1"; "let k = match l with Foo (Lazy (Bar total)) -> 1 | _ -> z.Value"; "let n = total"; "k + n" ]
+            Check.equal (commuteIn source "m" 1 2) (false, false) ""
+        }
         test "F#: a function that is a parameter may change the module's values wherever it is handed" {
             for parameters, body in [ "(f: int -> unit) (xs: List<int>)", [ "List.iter f xs"; "let n = total"; "n" ]; "f (xs: List<int>)", [ "xs |> List.iter f"; "let n = total"; "f n"; "n" ] ] do
                 Check.equal (commuteIn (fsMethod parameters body) "m" 0 1) (false, false) parameters
