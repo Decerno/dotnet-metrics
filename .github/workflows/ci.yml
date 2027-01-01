@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, design-lints]
   pull_request:
 
 permissions:
@@ -29,6 +29,21 @@ jobs:
 
       - name: Test
         run: dotnet run --project tests/DotnetMetrics.Tests --configuration Release --no-build
+
+      - name: Check design lints
+        shell: bash
+        run: |
+          dotnet run --project src/DotnetMetrics --configuration Release --no-build -- \
+            . "$RUNNER_TEMP/metrics.json" --config .github/design-lints.json --no-git --no-abstractions
+          bash .github/design-lints.sh "$RUNNER_TEMP/metrics.json" "$RUNNER_TEMP/design-lints.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: design-lints
+          path: ${{ runner.temp }}/design-lints.json
+          if-no-files-found: ignore
 
       - name: Pack
         run: dotnet pack src/DotnetMetrics/DotnetMetrics.fsproj --configuration Release --no-build --output artifacts

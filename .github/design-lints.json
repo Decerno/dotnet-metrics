@@ -1,0 +1,16 @@
+{
+  "includeTests": true,
+  "exclude": ["tests/DotnetMetrics.Tests/Fixtures/**"],
+  "linters": {
+    "positional-boolean": "info",
+    "interchangeable-parameters": "info",
+    "duplicate-predicate": "info",
+    "overlapping-literal-sets": "info",
+    "inconsistent-boundary": "warning",
+    "repeated-discriminator": "info",
+    "sentinel-value": "info",
+    "correlated-booleans": "info",
+    "dependent-optionals": "info",
+    "redundant-resolution": "info"
+  }
+}

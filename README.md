@@ -756,6 +756,18 @@ They run as a console program rather than under `dotnet test`; pass `/m` to run
 them in parallel. Assertions are Fuchu's `Assert.Equal` and `failtestf`,
 wrapped in a small `Check` module in `tests/DotnetMetrics.Tests/Support.fs`.
 
+CI checks the ten rules in [.github/design-lints.json](.github/design-lints.json)
+on this repository, including tests and excluding copied fixtures. The job summary
+shows each count. Download the `design-lints` artifact for file and line numbers
+and any read errors. Informational findings are advisory. An analyzer failure,
+unreadable file, empty scan or `inconsistent-boundary` warning fails the check.
+To reproduce it after building, run from the repository root with `jq` installed:
+
+```console
+dotnet run --project src/DotnetMetrics --no-build -- . /tmp/metrics.json --config .github/design-lints.json --no-git --no-abstractions
+bash .github/design-lints.sh /tmp/metrics.json /tmp/design-lints.json
+```
+
 The project uses [FSharpPlus](https://github.com/fsprojects/FSharpPlus) where it
 fits, for example in config validation, which accumulates every error with
 `traverse` and `zapp`.
