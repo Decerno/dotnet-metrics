@@ -151,7 +151,8 @@ let private riskFn (limits: Limits) (files: FileMetrics list) =
     let maxComplexity = code |> List.map _.Cyclomatic |> List.fold max (int limits.ComplexityFloor)
     fun (f: FileMetrics) ->
         match f.Context.Changes with
-        | Some c when not f.Context.Test && float c >= limits.MinChanges -> Some (Hotspot.risk maxChanges maxComplexity c f.Cyclomatic)
+        | Some c when not f.Context.Test && float c >= limits.MinChanges ->
+            Some { Path = f.Path; Changes = c; Complexity = f.Cyclomatic; Risk = Hotspot.risk maxChanges maxComplexity c f.Cyclomatic }
         | _ -> None
 
 /// Directories named test or tests, ending in Test or Tests (My.Lib.Tests,
@@ -462,7 +463,10 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
     let cleanup =
         { UnusedPrivate = Cleanup.unusedPrivate files
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
-    let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
+    let (queue, cleanup, lints), hotspots =
+        timed "queue" (fun () ->
+            let entries, hotspots = Queue.build limits files riskOf
+            Ignore.reviewed entries cleanup files opts.Linters, hotspots)
     let candidates = copyCandidates opts.IncludeTests files
     let repeated = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
@@ -508,7 +512,7 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
       Summary = summarize files errors copies tests lints
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
-      Hotspots = Queue.hotspots limits files riskOf
+      Hotspots = hotspots
       UnusualChanges = opts.History |> Option.map (fun h -> { Examined = h.Length; Unusual = Entropy.unusualChanges h z })
       UnusualFiles =
         let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Context.Test = test) |> List.map (fun f -> f.Path, f.Context.Surprisal, f.Words)) z

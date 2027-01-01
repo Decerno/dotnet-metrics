@@ -1449,9 +1449,8 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let ts = tokensOf helperSpans n
     let name, kind = nameAndKind n
     let attrs = attributes n
-    let testAttributes = if kind = DefinitionKind.Method then List.filter (isTestAttribute marks SourceLanguage.CSharp) attrs else []
-    let kind = if testAttributes.IsEmpty then kind else DefinitionKind.Test
     let parameters = paramCount n
+    let kind, test = RoslynTests.classify tests marks n attrs kind parameters (fun () -> declaredToken n |> Option.map _.ValueText |> Option.defaultValue name)
     let code =
         match n with
         | :? BaseMethodDeclarationSyntax as m -> [ m.ParameterList :> SyntaxNode; m.Body; m.ExpressionBody ]
@@ -1501,7 +1500,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
         let declared = declaredToken n |> Option.map token
         let own (t: Token) = declared |> Option.exists (fun d -> d.Line = t.Line && d.Column = t.Column)
         references ls (ts |> List.filter (own >> not))
-      TestFacts = if kind = DefinitionKind.Test then Some (RoslynTests.facts tests marks n testAttributes (declaredToken n |> Option.map _.ValueText |> Option.defaultValue name) (TestKind.FromParameters parameters)) else None }
+      TestFacts = test }
 
 // --- lint -----------------------------------------------------------------
 
