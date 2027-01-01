@@ -325,16 +325,6 @@ let private lineAt (starts: int array) offset =
     let i = System.Array.BinarySearch (starts, offset)
     (if i >= 0 then i else ~~~i - 1) + 1
 
-let private remembered (f: 'a -> 'b) =
-    let seen = Dictionary<'a, 'b> (HashIdentity.Structural)
-    fun x ->
-        match seen.TryGetValue x with
-        | true, y -> y
-        | _ ->
-            let y = f x
-            seen[x] <- y
-            y
-
 /// A run as a class: its statements' classes, and where it occurs.
 type private RunClass =
     { Id: int
@@ -386,16 +376,16 @@ let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, i
                 r
         if r.Occurrences.Add (struct (u, nodes[0])) then r.Units.Add u
         r.Id
-    let starts = remembered (read >> lineStarts)
-    let runs =
-        remembered (fun (struct (u, lines)) ->
+    let starts: string -> int array = FSharpPlus.Memoization.memoizeN (read >> lineStarts)
+    let runs: _ -> _ list =
+        FSharpPlus.Memoization.memoizeN (fun (struct (u, lines)) ->
             let place, term = units[u]
             // a file changed since it was measured has no runs to offer
             try runsAround term nodeClasses[u] rigid (fun offset -> lineAt (starts place.Path) offset) lines with _ -> [])
     // What two runs share depends on their statements' rigid keys and needs,
     // not on where they are: runs alike in that are compared once.
-    let alike =
-        remembered (fun (struct (u, lines)) ->
+    let alike: _ -> _ array =
+        FSharpPlus.Memoization.memoizeN (fun (struct (u, lines)) ->
             let flags = (snd units[u]).Flags
             runs (struct (u, lines))
             |> List.groupBy (Array.map (fun s -> struct (s.Key, s.Cover, s.After, s.Before, s.MostBefore, slotOf flags[s.Node])))

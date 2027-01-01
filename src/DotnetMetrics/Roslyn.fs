@@ -143,14 +143,7 @@ let isLocalIn (locals: Locals) (ask: string -> int -> bool) (maybeLocal: string 
                 name, struct (nodes |> Array.map _.SpanStart |> Array.sort, owners, nodes |> Array.forall (locals.Owner >> Option.isSome)))
             |> readOnlyDict)
     let isTooDeep = lazy (nestsTooDeep locals.IsNested memberNode)
-    let answers = Dictionary<struct (string * int), bool> ()
-    let askOnce name position =
-        match answers.TryGetValue (struct (name, position)) with
-        | true, answer -> answer
-        | _ ->
-            let answer = ask name position
-            answers[struct (name, position)] <- answer
-            answer
+    let askOnce: string -> int -> bool = FSharpPlus.Memoization.memoizeN ask
     let askAbout name (places: int array) (id: SyntaxNode) =
         let declares (scope: SyntaxNode) =
             let at = System.Array.BinarySearch (places, scope.SpanStart)

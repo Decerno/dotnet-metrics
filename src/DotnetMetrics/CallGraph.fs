@@ -131,16 +131,8 @@ let testLinks (files: FileMetrics list) =
     let fnAt (n: Node) = functions[n.File][n.Index]
     let production, testCode = nodesOf fs |> List.partition (isProduction fs)
     // each node's references resolve once per resolver, however many walks pass it
-    let refs (resolve: Node -> FunctionMetrics -> string -> Node list) =
-        let resolved = System.Collections.Generic.Dictionary<Node, Node list> HashIdentity.Structural
-        fun (n: Node) ->
-            match resolved.TryGetValue n with
-            | true, xs -> xs
-            | _ ->
-                let fn = fnAt n
-                let xs = fn.References |> List.distinct |> List.collect (resolve n fn)
-                resolved[n] <- xs
-                xs
+    let refs (resolve: Node -> FunctionMetrics -> string -> Node list) : Node -> Node list =
+        FSharpPlus.Memoization.memoizeN (fun n -> let fn = fnAt n in fn.References |> List.distinct |> List.collect (resolve n fn))
     let testSettled, testShared = refs (resolver fs testCode Settled), refs (resolver fs testCode Shared)
     let productionShared, productionAny = refs (resolver fs production Shared), refs (resolver fs production Any)
     let throughTestCode testRefs productionRefs (starts: Node list) =

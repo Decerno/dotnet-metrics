@@ -157,15 +157,7 @@ let usesAny (g: Graph) (declared: HashSet<int>) c = hasLocal g c && (localsIn g 
 
 /// Labels by a hash of their text: their ids depend on the order files were
 /// read in, and what is built from them must not.
-let labelHashes () =
-    let stable = Dictionary<int, int64> ()
-    fun l ->
-        match stable.TryGetValue l with
-        | true, h -> h
-        | _ ->
-            let h = Fnv.text Fnv.offset (Terms.labelText l)
-            stable[l] <- h
-            h
+let labelHashes () : int -> int64 = FSharpPlus.Memoization.memoizeN (Terms.labelText >> Fnv.text Fnv.offset)
 
 /// What stands in a rigid key for a child a variable may take, and for a local.
 type private Unfixed =

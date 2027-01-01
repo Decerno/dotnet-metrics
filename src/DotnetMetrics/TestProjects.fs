@@ -58,8 +58,6 @@ let assemblyName (path: string) (text: string) =
         with :? Xml.XmlException -> None
     defaultArg set (IO.Path.GetFileNameWithoutExtension path)
 
-let private assemblies = Collections.Concurrent.ConcurrentDictionary<string, string option> ()
-
 /// The directories above a file, nearest first, no higher than the path as
 /// given goes: a relative path's last is the current directory.
 let directoriesAbove (path: string) =
@@ -71,7 +69,7 @@ let directoriesAbove (path: string) =
     up (IO.Path.GetDirectoryName path)
 
 /// The assembly the nearest .fsproj above an F# file builds.
-let assemblyOf (path: string) =
+let assemblyOf: string -> string option =
     let built (dir: string) =
         if not (IO.Directory.Exists dir) then None
         else
@@ -79,4 +77,4 @@ let assemblyOf (path: string) =
             |> Array.sort
             |> Array.tryHead
             |> Option.map (fun project -> assemblyName project (IO.File.ReadAllText project))
-    assemblies.GetOrAdd (path, fun p -> directoriesAbove p |> List.tryPick built)
+    FSharpPlus.Memoization.memoizeN (directoriesAbove >> List.tryPick built)

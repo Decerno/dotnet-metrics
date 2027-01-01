@@ -111,20 +111,16 @@ let private errorsIn (diagnostics: Diagnostic seq) =
 /// project, so a generator several use is loaded once.
 type Runner () =
     let loader = Loader ()
-    let references = Dictionary<string, AnalyzerFileReference> ()
     // by path, as an analyzer is loaded once for all the projects that use it
     let loadFailures = Dictionary<string, string> ()
 
-    let reference path =
-        match references.TryGetValue path with
-        | true, r -> r
-        | _ ->
+    let reference: string -> AnalyzerFileReference =
+        FSharpPlus.Memoization.memoizeN (fun path ->
             let r = AnalyzerFileReference (path, loader)
             r.AnalyzerLoadFailed.Add (fun e ->
                 // most analyzers hold no generator
                 if e.ErrorCode <> AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers then loadFailures[path] <- $"{Path.GetFileName path}: {e.Message}")
-            references[path] <- r
-            r
+            r)
 
     /// compilation with the code the generators of its command line, parsed,
     /// add, why any of them couldn't be loaded or failed, which adds none, and

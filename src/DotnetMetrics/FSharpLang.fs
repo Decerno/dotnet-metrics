@@ -88,13 +88,10 @@ let private readerFor (t: Type) : obj -> obj array =
 let private generic (t: Type) =
     t.IsGenericType && (let d = t.GetGenericTypeDefinition () in d = typedefof<list<_>> || d = typedefof<option<_>>)
 
-let private worthReadingType = ConcurrentDictionary<Type, bool> ()
+let private worthReadingType: Type -> bool =
+    memoizeN (fun t -> not (skipped |> List.exists (fun s -> s.IsAssignableFrom t)) && (generic t || FSharpType.IsTuple t || (t.Namespace = syntaxNamespace)))
 
-let private worthReading (o: obj) =
-    not (isNull o)
-    && worthReadingType.GetOrAdd (o.GetType (), Func<Type, bool> (fun t ->
-        not (skipped |> List.exists (fun s -> s.IsAssignableFrom t))
-        && (generic t || FSharpType.IsTuple t || (t.Namespace = syntaxNamespace))))
+let private worthReading (o: obj) = not (isNull o) && worthReadingType (o.GetType ())
 
 /// The values directly under o, the items of its lists in place of the lists.
 let private fieldsOf (o: obj) : obj seq =

@@ -30,15 +30,13 @@ let private tokenRegex (token: string) =
 /// A pattern as a regex that also matches what lies under what it names, so a
 /// bare directory covers its contents. `[A-Z]` and `[!0-9]` match one character.
 /// A leading ./ and backslash separators are allowed.
-let private globRegex =
-    let cache = System.Collections.Concurrent.ConcurrentDictionary<string, Regex> ()
-    fun (glob: string) ->
-        cache.GetOrAdd (glob, fun glob ->
-            let pattern = (Regex.Replace (glob.Replace ('\\', '/'), "^(?:\\./)+", "")).TrimEnd '/'
-            let body = globTokens.Matches pattern |> Seq.map (fun m -> tokenRegex m.Value) |> String.concat ""
-            Regex ("^" + body + "(?:/.*)?$"))
+let private globRegex: string -> Regex =
+    FSharpPlus.Memoization.memoizeN (fun glob ->
+        let pattern = (Regex.Replace (glob.Replace ('\\', '/'), "^(?:\\./)+", "")).TrimEnd '/'
+        let body = globTokens.Matches pattern |> Seq.map (fun m -> tokenRegex m.Value) |> String.concat ""
+        Regex ("^" + body + "(?:/.*)?$"))
 
-let globMatch glob (path: string) = (globRegex glob: Regex).IsMatch path
+let globMatch glob (path: string) = (globRegex glob).IsMatch path
 
 let excluded globs path = globs |> Seq.exists (fun g -> globMatch g path)
 

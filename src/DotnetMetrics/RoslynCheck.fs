@@ -108,17 +108,9 @@ type Compilations (find: Reference -> Evaluated option) =
     let made = Dictionary<struct (string * string option), Compilation * SyntaxTree list> ()
     let images = Dictionary<struct (string * string option), byte array option> ()
     // shared by the projects that read them, which else each hold a copy
-    let files = Dictionary<string, PortableExecutableReference> ()
+    let file: string -> PortableExecutableReference = FSharpPlus.Memoization.memoizeN (fun path -> MetadataReference.CreateFromFile path)
     let generators = SourceGenerators.Runner ()
     let generatorFailures = ResizeArray<ProjectFailure> ()
-
-    let file path (properties: MetadataReferenceProperties) =
-        match files.TryGetValue path with
-        | true, r -> r.WithProperties properties
-        | _ ->
-            let r = MetadataReference.CreateFromFile path
-            files[path] <- r
-            r.WithProperties properties
 
     /// A project's compilation, named as its compiler's /out: names the
     /// assembly, and the trees of its own files. A project it references that
@@ -142,7 +134,7 @@ type Compilations (find: Reference -> Evaluated option) =
                       match fromProjects.TryFind path with
                       | Some q when (compilerOf q).Name = language.Name -> (fst (this.Of q)).ToMetadataReference (r.Properties.Aliases, r.Properties.EmbedInteropTypes) :> MetadataReference
                       | Some q -> MetadataReference.CreateFromImage (ImmutableArray.Create<byte> (this.Declared q), r.Properties)
-                      | None when File.Exists path -> file path r.Properties
+                      | None when File.Exists path -> (file path).WithProperties r.Properties
                       | None -> () ]
             let trees =
                 parsed.SourceFiles

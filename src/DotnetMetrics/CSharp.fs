@@ -1046,16 +1046,11 @@ let private namedIn (model: Lazy<SemanticModel>) =
 /// The names of the local functions of the member around a local function, each
 /// member read once; None for any other definition.
 let private siblingsIn () =
-    let names = Dictionary<SyntaxNode, Set<string>> HashIdentity.Reference
+    let namesIn: SyntaxNode -> Set<string> =
+        FSharpPlus.Memoization.memoizeN (fun around ->
+            around.DescendantNodes () |> Seq.choose (function :? LocalFunctionStatementSyntax as f -> Some f.Identifier.ValueText | _ -> None) |> Set.ofSeq)
     function
-    | (n: SyntaxNode) when (n :? LocalFunctionStatementSyntax) ->
-        let around = n.Ancestors () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
-        match names.TryGetValue around with
-        | true, found -> Some found
-        | _ ->
-            let found = around.DescendantNodes () |> Seq.choose (function :? LocalFunctionStatementSyntax as f -> Some f.Identifier.ValueText | _ -> None) |> Set.ofSeq
-            names[around] <- found
-            Some found
+    | (n: SyntaxNode) when (n :? LocalFunctionStatementSyntax) -> n.Ancestors () |> Seq.find (fun a -> a :? MemberDeclarationSyntax) |> namesIn |> Some
     | _ -> None
 
 /// Could the name at n be a method handed on as a delegate, going by where it
