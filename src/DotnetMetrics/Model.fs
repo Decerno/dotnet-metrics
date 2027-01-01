@@ -170,6 +170,34 @@ type Invocation =
 /// A test its attributes skip, and the reason they give.
 type TestSkip = { Reason: string option }
 
+/// Property tests take generated inputs and their runner checks the returned value.
+[<RequireQualifiedAccess>]
+type TestKind =
+    | Example
+    | Parameterized
+    | Property
+
+    static member FromParameters count =
+        if count > 0 then TestKind.Parameterized else TestKind.Example
+
+    member kind.HasInputs =
+        match kind with
+        | TestKind.Example -> false
+        | TestKind.Parameterized | TestKind.Property -> true
+
+[<RequireQualifiedAccess>]
+type TestStatus =
+    | Active
+    | Pending of TestSkip
+
+    member status.Skip =
+        match status with
+        | TestStatus.Active -> None
+        | TestStatus.Pending skip -> Some skip
+
+/// A runner may prefix a standalone [<Tests>] label with the assembly name.
+type RunnerNaming = DeclaredId | MayPrefixAssembly
+
 /// What a language adapter reads off a test: a definition a test attribute
 /// marks, or an Expecto or Fuchu test written in a [<Tests>] value.
 type TestFacts =
@@ -178,18 +206,14 @@ type TestFacts =
       Attributes: string list
       /// Trait, Category and TestCategory attributes, as name=value.
       Traits: string list
-      Parameterized: bool
+      Kind: TestKind
       Invocations: Invocation list
-      Skip: TestSkip option
+      Status: TestStatus
       /// The time limit its attributes give as a literal, in milliseconds.
       TimeoutMs: int option
       /// Its body holds no statements.
       Empty: bool
-      /// FsCheck checks what it returns, so it needs no assertion call.
-      ChecksResult: bool
-      /// A runner may put the assembly name before its id: a test that is a
-      /// whole [<Tests>] value, its name holding no list's label.
-      AssemblyPrefixed: bool
+      Naming: RunnerNaming
       /// Its text, attributes and signature included.
       Source: string }
 
@@ -886,13 +910,34 @@ type CloneFamily =
       /// Most copied lines first.
       Members: CloneMember list }
 
-/// A test's results over the test runs read.
+/// One test after folding all its data rows in one run.
+type TestRun = { DurationMs: float; FailedOn: System.DateOnly option }
+
+/// Derive the failure count and latest UTC day from the same runs.
 type TestHistory =
-    { Runs: int
-      Failures: int
-      /// The day of the last failed run, yyyy-MM-dd in UTC.
-      LastFailure: string option
-      MedianDurationMs: float }
+    private
+        { RunCount: int
+          FailureCount: int
+          Latest: System.DateOnly option
+          MedianMs: float }
+
+    member h.Runs = h.RunCount
+    member h.Failures = h.FailureCount
+    member h.LastFailure = h.Latest |> Option.map (fun d -> d.ToString ("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
+    member h.MedianDurationMs = h.MedianMs
+
+    static member OfRuns (runs: TestRun list) =
+        match runs with
+        | [] -> None
+        | _ ->
+            let sorted = runs |> List.map _.DurationMs |> List.sort |> Array.ofList
+            let n = sorted.Length
+            let failures = runs |> List.choose _.FailedOn
+            Some
+                { RunCount = n
+                  FailureCount = failures.Length
+                  Latest = failures |> List.sortDescending |> List.tryHead
+                  MedianMs = if n % 2 = 1 then sorted[n / 2] else (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 }
 
 /// One test in the inventory.
 type TestCase =
@@ -902,9 +947,9 @@ type TestCase =
       /// xunit, nunit, mstest, expecto or fuchu, from its attributes or the file's imports.
       Framework: string option
       Traits: string list
-      Parameterized: bool
+      Kind: TestKind
       Assertions: string list
-      Skip: TestSkip option
+      Status: TestStatus
       TimeoutMs: int option
       /// SHA-256 of its text, so a verdict on an older version can be told apart.
       SourceHash: string
@@ -915,6 +960,8 @@ type TestCase =
       History: TestHistory option }
 
     member test.Column = test.Place.Column
+    member test.Parameterized = test.Kind.HasInputs
+    member test.Skip = test.Status.Skip
 
 /// Two tests that read alike: the cosine of their TF-IDF word vectors.
 type SimilarTests = { Similarity: float; A: TestCase; B: TestCase }

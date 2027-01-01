@@ -1125,7 +1125,9 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
-    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks SourceLanguage.VisualBasic) then DefinitionKind.Test else kind
+    let testAttributes = if kind = DefinitionKind.Method then List.filter (isTestAttribute marks SourceLanguage.VisualBasic) attrs else []
+    let kind = if testAttributes.IsEmpty then kind else DefinitionKind.Test
+    let parameters = paramCount n
     let code =
         match n with
         | :? MethodBlockBaseSyntax as m ->
@@ -1149,7 +1151,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       FieldsDeclaredIn = Map.empty
       Span = sourceSpan n
       Helpers = []
-      Params = paramCount n
+      Params = parameters
       Private = isPrivate n
       Pinned = pinned n name
       Fixture = isFixture SourceLanguage.VisualBasic kind name attrs
@@ -1167,7 +1169,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
         references ls (ts |> List.filter (own >> not))
-      TestFacts = if kind = DefinitionKind.Test then Some (RoslynTests.facts tests marks n attrs name (paramCount n > 0)) else None }
+      TestFacts = if kind = DefinitionKind.Test then Some (RoslynTests.facts tests marks n testAttributes name (TestKind.FromParameters parameters)) else None }
 
 // --- lint -----------------------------------------------------------------
 

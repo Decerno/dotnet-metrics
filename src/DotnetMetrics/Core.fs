@@ -438,12 +438,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
         [ for f in files do
               for fn in f.Functions do
                   match fn.TestFacts with
-                  | Some t ->
-                      t.Id
-                      if t.AssemblyPrefixed then
-                          match TestProjects.assemblyOf f.Path with
-                          | Some a -> a + "." + t.Id
-                          | None -> ()
+                  | Some t -> yield! Inventory.runnerNames TestProjects.assemblyOf f.Path t
                   | None -> () ]
         |> set
     let history = Trx.history tests runs
