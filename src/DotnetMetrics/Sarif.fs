@@ -15,10 +15,10 @@ let private cleanupRules = [ "unused-private"; "unreferenced-public" ]
 
 let private level =
     function
-    | "error" -> "error"
-    | "warning" -> "warning"
-    | "info" -> "note"
-    | _ -> "none"
+    | LintLevel.Error -> "error"
+    | LintLevel.Warning -> "warning"
+    | LintLevel.Info -> "note"
+    | LintLevel.Off -> "none"
 
 /// path as a URI reference: relative paths stay relative, rooted ones become file URIs.
 let private uri (path: string) =
@@ -44,11 +44,11 @@ let report (r: AnalysisResult) =
     let rules: Encoding list =
         (Lint.rules
          |> List.map (fun rule ->
-             let configuration: Encoding = jobj [ "enabled" .= (rule.Level <> "off"); "level" .= level rule.Level ]
-             jobj [ "id" .= rule.Id; "helpUri" .= helpUri; "defaultConfiguration" .= configuration ]))
+             let configuration: Encoding = jobj [ "enabled" .= (rule.Level <> LintLevel.Off); "level" .= level rule.Level ]
+             jobj [ "id" .= rule.Id.Key; "helpUri" .= helpUri; "defaultConfiguration" .= configuration ]))
         @ ((queueRules @ cleanupRules) |> List.map (fun id -> jobj [ "id" .= id; "helpUri" .= helpUri ]))
     let results =
-        (r.Lints |> List.map (fun l -> result l.Rule (level l.Level) l.Message (location l.Path l.Line (Some l.Column) None)))
+        (r.Lints |> List.map (fun l -> result l.Rule.Key (level l.Level) l.Message (location l.Path l.Line (Some l.Column) None)))
         @ [ for e in r.Queue do
                 for v in e.Violations do
                     let lvl = if v.Band = Critical then "error" else "warning"

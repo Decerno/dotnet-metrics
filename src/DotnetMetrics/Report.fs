@@ -495,7 +495,7 @@ let lintsIntro =
 
 let private lintLine (l: LintFinding) =
     let at = code $"{l.Path}:{l.Line}"
-    $"- {at} {l.Level} {code l.Rule}: {l.Message}\n"
+    $"- {at} {l.Level.Key} {code l.Rule.Key}: {l.Message}\n"
 
 let renderLints (ls: LintFinding list) =
     "## Lint findings\n\n" + if ls.IsEmpty then "_none_\n\n" else lintsIntro + "\n\n" + capped (ls |> List.map lintLine) + "\n"

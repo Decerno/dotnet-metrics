@@ -38,7 +38,7 @@ let private siftQueue (entries: QueueEntry list) (ignores: Map<string, IgnoreMar
 let reviewed (queue: QueueEntry list) (cleanup: CleanupCandidates) (files: FileMetrics list) linters =
     let ignores = files |> List.map (fun f -> f.Path, f.Ignores) |> Map.ofList
     let lints = files |> List.collect (fun f -> Lint.withLevels linters f.Lints)
-    let lints, usedLints = sift lints ignores (fun l -> l.Path, l.Line) _.Rule
+    let lints, usedLints = sift lints ignores (fun l -> l.Path, l.Line) _.Rule.Key
     let queue, usedQueue = siftQueue queue ignores
     let priv, usedPrivate = sift cleanup.UnusedPrivate ignores (fun c -> c.Path, c.Line) (fun _ -> "unused-private")
     let pub, usedPublic = sift cleanup.UnusedPublic ignores (fun c -> c.Path, c.Line) (fun _ -> "unreferenced-public")
@@ -46,6 +46,6 @@ let reviewed (queue: QueueEntry list) (cleanup: CleanupCandidates) (files: FileM
     let redundant =
         [ for KeyValue (path, markers) in ignores do
               for m in markers do
-                  if not (used.Contains (markerId path m)) then yield Lint.finding path m.Line m.Column "redundant-ignore" ]
+                  if not (used.Contains (markerId path m)) then yield Lint.finding path m.Line m.Column LintRule.RedundantIgnore ]
         |> Lint.withLevels linters
     queue, { UnusedPrivate = priv; UnusedPublic = pub }, (lints @ redundant |> List.sortBy (fun l -> l.Path, l.Line, l.Column))

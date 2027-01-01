@@ -138,7 +138,7 @@ let tests =
             Check.equal ms [ "1000"; "null" ] ""
         }
         test "an empty test is flagged instead of having no assertion" {
-            let rules path source = (analyze [ path, source ]).Lints |> List.filter (fun l -> l.Rule = "empty-test" || l.Rule = "test-without-assertion") |> List.map (fun l -> l.Rule, l.Line)
+            let rules path source = (analyze [ path, source ]).Lints |> List.filter (fun l -> l.Rule.Key = "empty-test" || l.Rule.Key = "test-without-assertion") |> List.map (fun l -> l.Rule.Key, l.Line)
             Check.equal (rules "tests/T.cs" "class C {\n [Fact] void A() { }\n [Fact] void B() { Run(); }\n [Fact] void D() => Run(); }")
                 [ "empty-test", 2; "test-without-assertion", 3; "test-without-assertion", 4 ] "an expression body isn't empty"
             Check.equal (rules "tests/T.vb" "Class C\n<Fact>\nSub A()\nEnd Sub\n<Fact>\nSub B()\nRun()\nEnd Sub\nEnd Class\n") [ "empty-test", 2; "test-without-assertion", 5 ] "VB"
@@ -177,10 +177,10 @@ let tests =
             let source = "tests/T.cs", "class C {\n // dotnet-metrics:ignore empty-test\n [Fact] void A() { }\n [Fact] void B() { Assert.True(true); Thread.Sleep(1); } }"
             let r = analyze [ source ]
             Check.isEmpty (findings "empty-test" r) "the marker covers it"
-            Check.equal (r.Lints |> List.filter (fun l -> l.Rule = "vacuous-assertion") |> List.map _.Level) [ "warning" ] ""
-            let quiet = Core.analyzeFiles [ source ] { Core.defaultOptions with Linters = Map [ "vacuous-assertion", "off"; "sleep-in-test", "error" ] }
+            Check.equal (r.Lints |> List.filter (fun l -> l.Rule.Key = "vacuous-assertion") |> List.map _.Level.Key) [ "warning" ] ""
+            let quiet = Core.analyzeFiles [ source ] { Core.defaultOptions with Linters = Map [ LintRule.VacuousAssertion, LintLevel.Off; LintRule.SleepInTest, LintLevel.Error ] }
             Check.isEmpty (findings "vacuous-assertion" quiet) "turned off"
-            Check.equal (quiet.Lints |> List.filter (fun l -> l.Rule = "sleep-in-test") |> List.map _.Level) [ "error" ] "raised"
+            Check.equal (quiet.Lints |> List.filter (fun l -> l.Rule.Key = "sleep-in-test") |> List.map _.Level.Key) [ "error" ] "raised"
             let sarif = Sarif.render r
             for rule in [ "vacuous-assertion"; "empty-test"; "skipped-without-reason"; "sleep-in-test" ] do
                 Check.stringContains sarif $"\"id\": \"{rule}\"" rule

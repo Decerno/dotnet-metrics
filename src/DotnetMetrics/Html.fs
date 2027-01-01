@@ -268,7 +268,7 @@ let private lintsSection (lints: LintFinding list) =
         (if lints.IsEmpty then [ em "none" ]
          else
              [ para Report.lintsIntro
-               el "ul" [ for l in List.truncate Report.defaultTop lints -> el "li" [ codeOf $"{l.Path}:{l.Line}"; t $" {l.Level} "; codeOf l.Rule; t (": " + l.Message) ] ]
+               el "ul" [ for l in List.truncate Report.defaultTop lints -> el "li" [ codeOf $"{l.Path}:{l.Line}"; t $" {l.Level.Key} "; codeOf l.Rule.Key; t (": " + l.Message) ] ]
                moreLine Report.defaultTop lints.Length ])
 
 let private filesSection (files: FileMetrics list) =

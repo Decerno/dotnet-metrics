@@ -63,13 +63,73 @@ type IgnoreMarker =
       To: int
       Rules: Set<string> option }
 
+[<RequireQualifiedAccess>]
+type LintRule =
+    | EmptyCatch
+    | RethrowCaught
+    | ThrowWithoutInner
+    | AsyncVoid
+    | GcCollect
+    | BlockingWait
+    | BoolLiteralComparison
+    | CountForAny
+    | StringConcatInLoop
+    | ListAppendSingle
+    | LengthForEmpty
+    | TestWithoutAssertion
+    | VacuousAssertion
+    | EmptyTest
+    | SkippedWithoutReason
+    | SleepInTest
+    | ComplexCondition
+    | CommentedOutCode
+    | MissingDocstring
+    | RedundantIgnore
+
+    member value.Key =
+        match value with
+        | LintRule.EmptyCatch -> "empty-catch"
+        | LintRule.RethrowCaught -> "rethrow-caught"
+        | LintRule.ThrowWithoutInner -> "throw-without-inner"
+        | LintRule.AsyncVoid -> "async-void"
+        | LintRule.GcCollect -> "gc-collect"
+        | LintRule.BlockingWait -> "blocking-wait"
+        | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
+        | LintRule.CountForAny -> "count-for-any"
+        | LintRule.StringConcatInLoop -> "string-concat-in-loop"
+        | LintRule.ListAppendSingle -> "list-append-single"
+        | LintRule.LengthForEmpty -> "length-for-empty"
+        | LintRule.TestWithoutAssertion -> "test-without-assertion"
+        | LintRule.VacuousAssertion -> "vacuous-assertion"
+        | LintRule.EmptyTest -> "empty-test"
+        | LintRule.SkippedWithoutReason -> "skipped-without-reason"
+        | LintRule.SleepInTest -> "sleep-in-test"
+        | LintRule.ComplexCondition -> "complex-condition"
+        | LintRule.CommentedOutCode -> "commented-out-code"
+        | LintRule.MissingDocstring -> "missing-docstring"
+        | LintRule.RedundantIgnore -> "redundant-ignore"
+
+[<RequireQualifiedAccess>]
+type LintLevel =
+    | Off
+    | Info
+    | Warning
+    | Error
+
+    member value.Key =
+        match value with
+        | LintLevel.Off -> "off"
+        | LintLevel.Info -> "info"
+        | LintLevel.Warning -> "warning"
+        | LintLevel.Error -> "error"
+
 type LintFinding =
     { Path: string
       Line: int
       Column: int
-      Rule: string
+      Rule: LintRule
       Message: string
-      Level: string }
+      Level: LintLevel }
 
 /// An argument of a call as written, and whether it is a literal: a number,
 /// string, char, bool, null or default.

@@ -4,51 +4,58 @@ module DotnetMetrics.Lint
 
 open FSharpPlus
 
-type Rule = { Id: string; Level: string; Message: string }
+type Rule = { Id: LintRule; Level: LintLevel; Message: string }
 
 let rules =
-    [ { Id = "empty-catch"; Level = "warning"; Message = "Empty catch block swallows the exception" }
-      { Id = "rethrow-caught"; Level = "warning"; Message = "throw ex; resets the stack trace: use throw;" }
-      { Id = "throw-without-inner"; Level = "warning"; Message = "New exception thrown in a catch without the caught one: pass it as the inner exception" }
-      { Id = "async-void"; Level = "warning"; Message = "async void outside an event handler: return Task" }
-      { Id = "gc-collect"; Level = "warning"; Message = "GC.Collect is almost never needed" }
-      { Id = "blocking-wait"; Level = "info"; Message = "Blocking on a task: await it instead" }
-      { Id = "bool-literal-comparison"; Level = "off"; Message = "Comparing to a bool literal: use the value or its negation" }
-      { Id = "count-for-any"; Level = "info"; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
-      { Id = "string-concat-in-loop"; Level = "info"; Message = "String grown in a loop copies it every step: use a StringBuilder or String.Join" }
-      { Id = "list-append-single"; Level = "info"; Message = "xs @ [x] copies the whole list: build it in reverse, or use a ResizeArray" }
-      { Id = "length-for-empty"; Level = "info"; Message = "Comparing a length to 0 walks the collection: use isEmpty" }
-      { Id = "test-without-assertion"; Level = "info"; Message = "Test without an assertion: it passes whenever it doesn't throw" }
-      { Id = "vacuous-assertion"; Level = "warning"; Message = "Assertion on a constant checks nothing" }
-      { Id = "empty-test"; Level = "warning"; Message = "Empty test: it checks nothing" }
-      { Id = "skipped-without-reason"; Level = "info"; Message = "Skipped test without a reason: say why, or delete it" }
-      { Id = "sleep-in-test"; Level = "info"; Message = "Sleeping in a test makes it slow and flaky: wait for the condition instead" }
-      { Id = "complex-condition"; Level = "info"; Message = "Condition with 4 or more logical operators: split it or name its parts" }
-      { Id = "commented-out-code"; Level = "info"; Message = "Commented-out code: delete it, version control keeps it" }
-      { Id = "missing-docstring"; Level = "off"; Message = "Public member without an XML doc comment" }
-      { Id = "redundant-ignore"; Level = "info"; Message = "Redundant ignore" } ]
+    [ { Id = LintRule.EmptyCatch; Level = LintLevel.Warning; Message = "Empty catch block swallows the exception" }
+      { Id = LintRule.RethrowCaught; Level = LintLevel.Warning; Message = "throw ex; resets the stack trace: use throw;" }
+      { Id = LintRule.ThrowWithoutInner; Level = LintLevel.Warning; Message = "New exception thrown in a catch without the caught one: pass it as the inner exception" }
+      { Id = LintRule.AsyncVoid; Level = LintLevel.Warning; Message = "async void outside an event handler: return Task" }
+      { Id = LintRule.GcCollect; Level = LintLevel.Warning; Message = "GC.Collect is almost never needed" }
+      { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
+      { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
+      { Id = LintRule.CountForAny; Level = LintLevel.Info; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
+      { Id = LintRule.StringConcatInLoop; Level = LintLevel.Info; Message = "String grown in a loop copies it every step: use a StringBuilder or String.Join" }
+      { Id = LintRule.ListAppendSingle; Level = LintLevel.Info; Message = "xs @ [x] copies the whole list: build it in reverse, or use a ResizeArray" }
+      { Id = LintRule.LengthForEmpty; Level = LintLevel.Info; Message = "Comparing a length to 0 walks the collection: use isEmpty" }
+      { Id = LintRule.TestWithoutAssertion; Level = LintLevel.Info; Message = "Test without an assertion: it passes whenever it doesn't throw" }
+      { Id = LintRule.VacuousAssertion; Level = LintLevel.Warning; Message = "Assertion on a constant checks nothing" }
+      { Id = LintRule.EmptyTest; Level = LintLevel.Warning; Message = "Empty test: it checks nothing" }
+      { Id = LintRule.SkippedWithoutReason; Level = LintLevel.Info; Message = "Skipped test without a reason: say why, or delete it" }
+      { Id = LintRule.SleepInTest; Level = LintLevel.Info; Message = "Sleeping in a test makes it slow and flaky: wait for the condition instead" }
+      { Id = LintRule.ComplexCondition; Level = LintLevel.Info; Message = "Condition with 4 or more logical operators: split it or name its parts" }
+      { Id = LintRule.CommentedOutCode; Level = LintLevel.Info; Message = "Commented-out code: delete it, version control keeps it" }
+      { Id = LintRule.MissingDocstring; Level = LintLevel.Off; Message = "Public member without an XML doc comment" }
+      { Id = LintRule.RedundantIgnore; Level = LintLevel.Info; Message = "Redundant ignore" } ]
 
 let private byId = rules |> List.map (fun r -> r.Id, r) |> Map.ofList
 
-let levels = [ "off"; "info"; "warning"; "error" ]
+let levels = [ LintLevel.Off; LintLevel.Info; LintLevel.Warning; LintLevel.Error ]
 
-let private levelList = intercalate ", " levels
+let private levelList = levels |> List.map _.Key |> intercalate ", "
+let private ruleKeys = rules |> List.map (fun r -> r.Id.Key, r.Id) |> Map.ofList
+let private levelKeys = levels |> List.map (fun l -> l.Key, l) |> Map.ofList
 
 let finding path line column ruleId =
     let r = byId[ruleId]
     { Path = path; Line = line; Column = column; Rule = ruleId; Message = r.Message; Level = r.Level }
 
-/// What is wrong with a project's linters map, rule to level.
-let configProblems (linters: Map<string, string>) =
-    [ for KeyValue (rule, level) in linters do
-          if not (byId.ContainsKey rule) then yield $"unknown linter {rule}"
-          elif not (List.contains level levels) then yield $"linter {rule} level should be one of {levelList}" ]
+/// Decode external names once, reporting every invalid entry.
+let parseLevels (linters: Map<string, string>) =
+    let parsed =
+        [ for KeyValue (rule, level) in linters do
+              match ruleKeys.TryFind rule, levelKeys.TryFind level with
+              | None, _ -> Error $"unknown linter {rule}"
+              | Some _, None -> Error $"linter {rule} level should be one of {levelList}"
+              | Some id, Some severity -> Ok (id, severity) ]
+    let pairs, problems = List.partitionMap (function Ok x -> Choice1Of2 x | Error e -> Choice2Of2 e) parsed
+    if problems.IsEmpty then Ok (Map.ofList pairs) else Error problems
 
 /// Findings at the levels linters gives them, those turned off left out.
-let withLevels (linters: Map<string, string>) (findings: LintFinding seq) =
+let withLevels (linters: Map<LintRule, LintLevel>) (findings: LintFinding seq) =
     findings
     |> Seq.map (fun f -> { f with Level = Map.tryFind f.Rule linters |> Option.defaultValue f.Level })
-    |> Seq.filter (fun f -> f.Level <> "off")
+    |> Seq.filter (fun f -> f.Level <> LintLevel.Off)
     |> List.ofSeq
 
 /// The logical operators that make a condition complex.
@@ -56,7 +63,7 @@ let conditionLimit = 4
 
 /// A complex-condition finding that names its count.
 let complexCondition path line column count =
-    { finding path line column "complex-condition" with Message = $"Condition with {count} logical operators: split it or name its parts" }
+    { finding path line column LintRule.ComplexCondition with Message = $"Condition with {count} logical operators: split it or name its parts" }
 
 let private stringLiteral = System.Text.RegularExpressions.Regex "\"(?:[^\"\\\\]|\\\\.)*\""
 
@@ -100,6 +107,6 @@ let commentedOutCode path (looksLikeCode: string -> bool) (comments: (int * int 
           let lines = run |> List.map (fun (_, _, text) -> text) |> List.filter (System.String.IsNullOrWhiteSpace >> not)
           let code = lines |> List.filter looksLikeCode |> List.length
           match run with
-          | (line, column, _) :: _ when code > 0 && code * 2 >= lines.Length -> yield finding path line column "commented-out-code"
+          | (line, column, _) :: _ when code > 0 && code * 2 >= lines.Length -> yield finding path line column LintRule.CommentedOutCode
           | _ -> () ]
 

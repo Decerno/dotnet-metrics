@@ -1314,7 +1314,7 @@ let private lints path (root: SyntaxNode) =
           match n with
           | :? CatchBlockSyntax as c when c.Statements.Count = 0 ->
               let commented = c.DescendantTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.CommentTrivia)
-              if not commented then yield at "empty-catch" n
+              if not commented then yield at LintRule.EmptyCatch n
           | :? ThrowStatementSyntax as t when (t.Expression :? IdentifierNameSyntax) ->
               let name = (t.Expression :?> IdentifierNameSyntax).Identifier.ValueText
               let caught =
@@ -1323,20 +1323,20 @@ let private lints path (root: SyntaxNode) =
                   |> Option.bind (fun c -> Option.ofObj c.CatchStatement.IdentifierName)
                   |> Option.map _.Identifier.ValueText
               if caught |> Option.exists (fun c -> System.String.Equals (c, name, System.StringComparison.OrdinalIgnoreCase)) then
-                  yield at "rethrow-caught" n
-          | :? ThrowStatementSyntax as t when dropsCaught n t.Expression -> yield at "throw-without-inner" n
+                  yield at LintRule.RethrowCaught n
+          | :? ThrowStatementSyntax as t when dropsCaught n t.Expression -> yield at LintRule.ThrowWithoutInner n
           | :? MethodBlockSyntax as m ->
               let s = m.SubOrFunctionStatement
               let isAsync = s.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.AsyncKeyword)
               let ps = if isNull s.ParameterList then 0 else s.ParameterList.Parameters.Count
               let handler = not (isNull s.HandlesClause) || ps = 2
-              if m.IsKind SyntaxKind.SubBlock && isAsync && not handler then yield at "async-void" n
+              if m.IsKind SyntaxKind.SubBlock && isAsync && not handler then yield at LintRule.AsyncVoid n
               let isPublic = s.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.PublicKeyword)
               let documented = s.GetLeadingTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.DocumentationCommentTrivia)
-              if isPublic && not documented then yield at "missing-docstring" n
+              if isPublic && not documented then yield at LintRule.MissingDocstring n
           | :? InvocationExpressionSyntax as i when not (isNull i.Expression) ->
               let callee = i.Expression.ToString ()
-              if sameName SourceLanguage.VisualBasic callee "GC.Collect" || sameName SourceLanguage.VisualBasic callee "System.GC.Collect" then yield at "gc-collect" n
+              if sameName SourceLanguage.VisualBasic callee "GC.Collect" || sameName SourceLanguage.VisualBasic callee "System.GC.Collect" then yield at LintRule.GcCollect n
               match i.Expression with
               | :? MemberAccessExpressionSyntax as m when isNull i.ArgumentList || i.ArgumentList.Arguments.Count = 0 ->
                   let name = m.Name.Identifier.ValueText
@@ -1345,14 +1345,14 @@ let private lints path (root: SyntaxNode) =
                       || sameName SourceLanguage.VisualBasic name "GetResult"
                          && not (isNull m.Expression)
                          && m.Expression.ToString().EndsWith ("GetAwaiter()", System.StringComparison.OrdinalIgnoreCase)
-                  if blocking then yield at "blocking-wait" n
+                  if blocking then yield at LintRule.BlockingWait n
               | _ -> ()
           | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
-              if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at "bool-literal-comparison" n
-              if comparesCountWithNone b then yield at "count-for-any" n
-          | :? BinaryExpressionSyntax as b when comparesCountWithNone b -> yield at "count-for-any" n
+              if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at LintRule.BoolLiteralComparison n
+              if comparesCountWithNone b then yield at LintRule.CountForAny n
+          | :? BinaryExpressionSyntax as b when comparesCountWithNone b -> yield at LintRule.CountForAny n
           | :? AssignmentStatementSyntax as a when (a.IsKind SyntaxKind.ConcatenateAssignmentStatement || a.IsKind SyntaxKind.AddAssignmentStatement && isStringValue a.Right) && inLoopBody n ->
-              yield at "string-concat-in-loop" n
+              yield at LintRule.StringConcatInLoop n
           | _ -> () ]
     @ Lint.commentedOutCode path looksLikeCode (lineComments root)
 

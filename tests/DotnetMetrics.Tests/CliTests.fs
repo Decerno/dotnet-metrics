@@ -25,6 +25,25 @@ let private git dir (args: string) =
 [<Tests>]
 let tests =
     testList "cli" [
+        test "disabling git is independent of option order and still validates counts" {
+            use tree = new TempTree (project)
+            let report args = run (tree.Root :: args)
+            let disabled = report [ "--no-git" ]
+            Check.equal disabled.Exit 0 ""
+            let counts = [ "--days"; "7"; "--commits"; "12" ]
+            Check.equal (report ("--no-git" :: counts)) disabled ""
+            Check.equal (report (counts @ [ "--no-git" ])) disabled ""
+            Check.equal (report [ "--no-git"; "--days"; "bad" ]).Exit 2 ""
+        }
+        test "every lint rule and level can be selected by its configuration key" {
+            let cases t = Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(t).Length
+            Check.equal (Lint.rules |> List.distinctBy _.Id |> List.length) (cases typeof<LintRule>) "registered rules"
+            Check.equal (Lint.levels |> List.distinct |> List.length) (cases typeof<LintLevel>) "registered levels"
+            for rule in Lint.rules do
+                for level in Lint.levels do
+                    let read = Lint.parseLevels (Map [ rule.Id.Key, level.Key ])
+                    Check.equal read (Ok (Map [ rule.Id, level ])) rule.Id.Key
+        }
         test "--include-generated takes in generated files, and --exclude still applies" {
             let code name = $"class {name} {{ int Ready(int id) {{ return repository.Save(id, DateTime.Now); }} }}"
             let files =

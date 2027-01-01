@@ -3749,14 +3749,14 @@ let private lints path (nodes: obj seq) =
                   | SynExpr.IfThenElse (ifExpr = c)
                   | SynExpr.While (whileExpr = c)
                   | SynExpr.WhileBang (whileExpr = c) -> yield! complex c
-                  | Infix (("op_Equality" | "op_Inequality"), l, r) when isBool l || isBool r -> yield at "bool-literal-comparison" x.Range
+                  | Infix (("op_Equality" | "op_Inequality"), l, r) when isBool l || isBool r -> yield at LintRule.BoolLiteralComparison x.Range
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
-                      yield at "length-for-empty" x.Range
-                  | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at "list-append-single" x.Range
+                      yield at LintRule.LengthForEmpty x.Range
+                  | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
                   | SynExpr.TryWith (withCases = cs) ->
-                      if cs |> List.exists swallows then yield at "empty-catch" x.Range
+                      if cs |> List.exists swallows then yield at LintRule.EmptyCatch x.Range
                       for t, canCarry in cs |> List.collect droppingCaught do
-                          let f = at "throw-without-inner" t.Range
+                          let f = at LintRule.ThrowWithoutInner t.Range
                           yield if canCarry then f else { f with Message = "failwith can't carry the caught exception: raise one built with it as the inner exception" }
                   | _ -> ()
               | _ -> () ]

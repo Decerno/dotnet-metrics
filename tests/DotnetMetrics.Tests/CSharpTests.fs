@@ -233,7 +233,7 @@ let tests =
             let source = "using System;\nclass A\n{\n    void F()\n    {\n        try { F(); }\n        catch (Exception ex)\n        {\n            // dotnet-metrics:ignore throw-without-inner\n            throw new InvalidOperationException(\"x\");\n        }\n    }\n}\n"
             Check.isEmpty (Core.analyzeFiles [ "A.cs", source ] Core.defaultOptions).Lints "the marker is used"
             let r = Core.analyzeFiles [ "A.cs", source.Replace ("// dotnet-metrics:ignore throw-without-inner\n", "") ] Core.defaultOptions
-            Check.equal (r.Lints |> List.map (fun l -> l.Rule, l.Line)) [ "throw-without-inner", 9 ] ""
+            Check.equal (r.Lints |> List.map (fun l -> l.Rule.Key, l.Line)) [ "throw-without-inner", 9 ] ""
         }
         test "a condition with four logical operators is complex" {
             let lints body = (csharp ("using System;\nclass A\n{\n    int F(bool a, bool b, bool c, bool d, bool e, int[] xs)\n    {\n        " + body + "\n        return 0;\n    }\n}\n")).Lints
@@ -245,7 +245,7 @@ let tests =
                   $"var n = {four} ? 1 : 2;"
                   $"var n = xs.Length switch {{ 0 when {four} => 1, _ => 2 }};"
                   $"try {{ }} catch (Exception) when ({four}) {{ return 2; }}" ] do
-                Check.equal (lints body |> List.map (fun l -> l.Rule, l.Line)) [ "complex-condition", 6 ] body
+                Check.equal (lints body |> List.map (fun l -> l.Rule.Key, l.Line)) [ "complex-condition", 6 ] body
             Check.equal (lints $"if ({four}) return 1;" |> List.exactlyOne).Message "Condition with 4 logical operators: split it or name its parts" ""
             for body in
                 [ "if (a && b || c && d) return 1;"
@@ -256,7 +256,7 @@ let tests =
         test "a run of comments that reads as code is commented-out code" {
             let lints (comments: string list) =
                 let body = comments |> List.map (fun c -> "        " + c + "\n") |> String.concat ""
-                (csharp ("class A\n{\n    void F()\n    {\n" + body + "        G();\n    }\n}\n")).Lints |> List.map (fun l -> l.Rule, l.Line, l.Column)
+                (csharp ("class A\n{\n    void F()\n    {\n" + body + "        G();\n    }\n}\n")).Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Column)
             Check.equal (lints [ "// var total = Compute();"; "// Send(total);" ]) [ "commented-out-code", 5, 9 ] "one finding per run"
             for code in [ "// Console.WriteLine(total);"; "// if (total > 0) {"; "// }"; "// return Compute();"; "// Send(total)"; "//if (ready)" ] do
                 Check.equal (lints [ code ]) [ "commented-out-code", 5, 9 ] code
