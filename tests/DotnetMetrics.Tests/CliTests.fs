@@ -115,6 +115,25 @@ let tests =
             for part in [ "unknown keys: colour"; "exclude takes a list of strings"; "thresholds.cyclomatic.warning should be a number"; "unknown linter nope" ] do
                 Check.stringContains o.Err.Value part ""
         }
+        test "every bad entry of a config list or object is reported, in the order written" {
+            let problems (config: string) =
+                use doc = JsonDocument.Parse config
+                match Config.validate doc.RootElement with Ok _ -> [] | Error ps -> ps
+            Check.equal (problems """{ "testPaths": [1, 2, "a", null], "exclude": [["b"]] }""")
+                [ "exclude[0] should be a string"; "testPaths[0] should be a string"; "testPaths[1] should be a string"; "testPaths[3] should be a string" ] "each item by its place, the keys in the order they are read"
+            Check.equal (problems """{ "thresholds": { "lines": { "warning": "a", "critical": "b" } } }""")
+                [ "thresholds.lines.warning should be a number"; "thresholds.lines.critical should be a number" ] "one rule"
+            Check.equal (problems """{ "thresholds": { "lines": 3, "cyclomatic": { "warning": 8, "critical": [] }, "cognitive": { "critical": true, "warning": 5 } } }""")
+                [ "thresholds.lines should be an object, like { \"warning\": 8 }"; "thresholds.cyclomatic.critical should be a number"; "thresholds.cognitive.critical should be a number" ] "several rules"
+            Check.equal (problems """{ "linters": { "todo-comment": 1, "empty-catch": "off", "nope": 2 } }""")
+                [ "linters.todo-comment should be a level string"; "linters.nope should be a level string" ] "the levels aren't checked until each is a string"
+            Check.equal (problems """{ "thresholds": { "nope": { "warning": 1 }, "lines": { "warning": "a" } } }""")
+                [ "thresholds.lines.warning should be a number" ] "nor the rules' names until each limit is a number"
+            Check.equal (problems """{ "exclude": "src", "testPaths": {} }""") [ "exclude takes a list of strings"; "testPaths takes a list of strings" ] "a value that is no list still gets the key's one message"
+            use tree = new TempTree ((".dotnet-metrics.json", """{ "apiPaths": [1, 2], "linters": { "a": 1, "b": 2 } }""") :: project)
+            Check.equal (run [ tree.Root; "--no-git" ]).Err.Value
+                (Path.Combine (tree.Root, ".dotnet-metrics.json") + ": apiPaths[0] should be a string; apiPaths[1] should be a string; linters.a should be a level string; linters.b should be a level string") ""
+        }
         test "--include-tests and includeTests take test code in, under their old names too" {
             let json args config =
                 use tree = new TempTree ((".dotnet-metrics.json", config) :: project)
