@@ -114,15 +114,13 @@ let apply (r: Rewrites) (t: Term) =
     let hashes = Array.zeroCreate<int64> n
     let binds = Array.zeroCreate<bool> n
     let kidsOf i =
-        match rewritten.TryGetValue i with
-        | true, ks -> ks
-        | _ ->
+        FSharpPlus.Dictionary.tryGetValue i rewritten |> Option.defaultWith (fun () ->
             let ks = Array.zeroCreate t.Children[i]
             let mutable k = i + 1
             for j in 0 .. ks.Length - 1 do
                 ks[j] <- k
                 k <- ends[k]
-            ks
+            ks)
     let weight j = Terms.weight flags[j] folded[j]
     /// Folds the nodes a rewrite at i leaves out into i, so that sizes still count them.
     let fold i (dropped: int seq) =

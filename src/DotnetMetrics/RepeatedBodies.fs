@@ -36,28 +36,25 @@ let private reaches = set [ "("; "["; "."; "?." ]
 
 let private isName (text: string) = text <> "" && (System.Char.IsLetter text[0] || text[0] = '_' || text[0] = '@' || text[0] = '`')
 
-/// The tokens left once each self qualifier and its dot, such as this., is dropped.
-let private unqualified (selfQualifiers: Set<string>) (tokens: BodyToken array) =
+/// The tokens left when each one whose index `drops` accepts goes, with the one after it.
+let private withoutPairs (drops: int -> bool) (tokens: BodyToken array) =
     let kept = ResizeArray<BodyToken> (tokens.Length)
     let mutable i = 0
     while i < tokens.Length do
-        if i + 1 < tokens.Length && not tokens[i].IsWindowLocal && selfQualifiers.Contains tokens[i].Text && tokens[i + 1].Text = "." then i <- i + 2
+        if drops i then i <- i + 2
         else
             kept.Add tokens[i]
             i <- i + 1
     kept.ToArray ()
 
+/// The tokens left once each self qualifier and its dot, such as this., is dropped.
+let private unqualified (selfQualifiers: Set<string>) (tokens: BodyToken array) =
+    let isSelf i = not tokens[i].IsWindowLocal && selfQualifiers.Contains tokens[i].Text
+    tokens |> withoutPairs (fun i -> i + 1 < tokens.Length && isSelf i && tokens[i + 1].Text = ".")
+
 /// The tokens a self qualifier before a field leaves: the qualifier and its
 /// dot dropped.
-let private withoutSelves (tokens: BodyToken array) =
-    let kept = ResizeArray<BodyToken> (tokens.Length)
-    let mutable i = 0
-    while i < tokens.Length do
-        if tokens[i].Role = BodyRole.SelfQualifier then i <- i + 2
-        else
-            kept.Add tokens[i]
-            i <- i + 1
-    kept.ToArray ()
+let private withoutSelves (tokens: BodyToken array) = tokens |> withoutPairs (fun i -> tokens[i].Role = BodyRole.SelfQualifier)
 
 /// A getter, setter or reset: one name other than a local read or returned,
 /// or one assignment of a name, local or literal to a name, with no call,
@@ -173,10 +170,7 @@ let private joins (cluster: Cluster) (copies: Site array) =
             | None -> [ struct (s.Body.Place.Path, s.Body.Container, name), slot ])
         |> List.concat
     let agrees =
-        slots |> List.forall (fun (field, slot) ->
-            match cluster.Slots.TryGetValue field with
-            | true, known -> known = slot
-            | _ -> true)
+        slots |> List.forall (fun (field, slot) -> FSharpPlus.Dictionary.tryGetValue field cluster.Slots |> Option.forall ((=) slot))
     if agrees then
         cluster.Sites.AddRange copies
         for field, slot in slots do cluster.Slots[field] <- slot
@@ -247,6 +241,12 @@ type Found =
       /// statement run search.
       Seeds: RepeatedBody list }
 
+/// Are all of g's definitions in one of the groups groupOf numbers?
+let private withinOne (groupOf: Dictionary<Place, int>) (g: RepeatedBody) =
+    match g.Definitions |> List.map (fun p -> FSharpPlus.Dictionary.tryGetValue p groupOf) |> List.distinct with
+    | [ Some _ ] -> true
+    | _ -> false
+
 /// Groups of two or more definitions of one language sharing a body of at
 /// least minTokens.
 let find minTokens (bodies: Body seq) : Found =
@@ -257,13 +257,9 @@ let find minTokens (bodies: Body seq) : Found =
     // no body is in two field groups
     let sameFields = Dictionary<Place, int> ()
     byField |> Array.iteri (fun i g -> if g.Match <> FieldsRenamed then for p in g.Definitions do sameFields[p] <- i)
-    let within (g: RepeatedBody) =
-        match sameFields.TryGetValue g.Definitions.Head with
-        | true, i -> g.Definitions |> List.forall (fun p -> match sameFields.TryGetValue p with | true, j -> i = j | _ -> false)
-        | _ -> false
     let reported =
         exact
-        |> Seq.filter (fun (g, isTrivial) -> not isTrivial && not (within g))
+        |> Seq.filter (fun (g, isTrivial) -> not isTrivial && not (withinOne sameFields g))
         |> Seq.map fst
     { Groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
       Seeds = exactGroups exactKey bodies |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq }
@@ -285,14 +281,7 @@ let private parameterTokens (body: Body) =
     // VB's [Me] is a variable, though its text is Me's
     let isSelf (t: BodyToken) = not t.IsWindowLocal && t.Role = BodyRole.Other && body.SelfQualifiers.Contains t.Text
     let ts = withoutSelves body.Tokens
-    let kept = ResizeArray<BodyToken> (ts.Length)
-    let mutable i = 0
-    while i < ts.Length do
-        if i + 2 < ts.Length && ts[i + 2].Role = BodyRole.Call && ts[i + 1].Text = "." && isSelf ts[i] then i <- i + 2
-        else
-            kept.Add ts[i]
-            i <- i + 1
-    kept.ToArray ()
+    ts |> withoutPairs (fun i -> i + 2 < ts.Length && ts[i + 2].Role = BodyRole.Call && ts[i + 1].Text = "." && isSelf ts[i])
 
 /// numbered's key as an Fnv hash, without the string: nearly every body
 /// has a call or type, and few share their key with another.
@@ -356,8 +345,4 @@ let parameterizedGroups minTokens (bodies: Body seq) =
 let outside (parameterized: ParameterizedBody list) (repeated: RepeatedBody list) =
     let groupOf = Dictionary<Place, int> ()
     parameterized |> List.iteri (fun i g -> for s in g.Instances do groupOf[s.Definition] <- i)
-    let within (g: RepeatedBody) =
-        match g.Definitions |> List.map (fun p -> match groupOf.TryGetValue p with | true, i -> i | _ -> -1) |> List.distinct with
-        | [ i ] -> i >= 0
-        | _ -> false
-    repeated |> List.filter (within >> not)
+    repeated |> List.filter (withinOne groupOf >> not)

@@ -96,13 +96,7 @@ let similarPairs (sortKey: Candidate<'T> -> 'K) maxGap minShared (candidates: Ca
     let similar i j =
         sharedEstimate cs[i].Signature cs[j].Signature >= minShared
         && shared cs[i].Trigrams cs[j].Trigrams >= minShared
-    let sweep i =
-        let found = ResizeArray ()
-        let mutable j = i + 1
-        while j < cs.Length && inBand i j do
-            if similar i j then found.Add j
-            j <- j + 1
-        found.ToArray ()
+    let sweep i = seq { i + 1 .. cs.Length - 1 } |> Seq.takeWhile (inBand i) |> Seq.filter (similar i) |> Array.ofSeq
     // marks[j] = i once row i has taken j, so no row takes a neighbour twice
     use marks = new Threading.ThreadLocal<int array> (fun () -> Array.create cs.Length -1)
     let byBucket () =

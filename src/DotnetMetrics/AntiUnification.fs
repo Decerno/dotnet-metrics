@@ -168,16 +168,14 @@ let rec private sketch (g: Graph) (labelHash: int -> int64) (out: Text.StringBui
         out.Append ')' |> ignore
 
 let candidatePairs (g: Graph) labelHash (rigid: int64 array) (ids: int array) minUses =
-    let buckets = Dictionary<int64, List<int>> ()
-    for c in ids do (getOrAdd buckets rigid[c] List).Add c
     let pairs = List<struct (int * int)> ()
     for c in ids do
         if g.Roots[c] >= minUses then pairs.Add (struct (c, c))
     let out = Text.StringBuilder ()
-    for bucket in buckets.Values do
-        if bucket.Count > 1 then
+    for _, bucket in ids |> Array.groupBy (fun c -> rigid[c]) do
+        if bucket.Length > 1 then
             let sorted =
-                bucket.ToArray ()
+                bucket
                 |> Array.map (fun c ->
                     out.Clear () |> ignore
                     sketch g labelHash out c sketchDepth

@@ -1023,12 +1023,7 @@ let private inRange (r: range) (t: Token) =
 
 /// The tokens of code, in order by line, that are in r and pass keep.
 let private tokensIn (code: Token array) (r: range) keep =
-    let mutable lo = 0
-    let mutable hi = code.Length
-    while lo < hi do
-        let mid = (lo + hi) / 2
-        if code[mid].Line < r.StartLine then lo <- mid + 1 else hi <- mid
-    [ let mutable i = lo
+    [ let mutable i = firstNotBefore _.Line code r.StartLine
       while i < code.Length && code[i].Line <= r.EndLine do
           let t = code[i]
           if inRange r t && keep t then yield t

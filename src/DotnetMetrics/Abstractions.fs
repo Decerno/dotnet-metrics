@@ -27,6 +27,7 @@
 /// Full references: docs/references.md, entries 39 to 44.
 module DotnetMetrics.Abstractions
 
+open FSharpPlus
 open System
 open System.Collections.Generic
 open DotnetMetrics.TermGraph
@@ -132,12 +133,8 @@ let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Pla
         |> List.map (fun (s, live, uses, save, sites) ->
             { Pattern =
                 // a file can change on disk after it was measured: then another use shows the pattern
-                let shown = live |> Seq.choose (fun c -> try Some (shownAt g units read syntaxOf s.Shaped.Pattern c) with _ -> None) |> Seq.cache
-                shown
-                |> Seq.tryFind _.AsWritten
-                |> Option.orElse (Seq.tryHead shown)
-                |> Option.map _.Text
-                |> Option.defaultValue sourceChanged
+                let shown = live |> Seq.choose (Option.protect (shownAt g units read syntaxOf s.Shaped.Pattern)) |> Seq.cache
+                shown |> Seq.tryFind _.AsWritten <|> Seq.tryHead shown |> option _.Text sourceChanged
               Size = s.Shaped.Size
               Arity = s.Shaped.Arity
               Uses = uses
