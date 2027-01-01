@@ -1491,6 +1491,12 @@ let private hasComment (t: SyntaxToken) =
     Seq.append t.LeadingTrivia t.TrailingTrivia
     |> Seq.exists (fun tr -> tr.IsKind SyntaxKind.SingleLineCommentTrivia || tr.IsKind SyntaxKind.MultiLineCommentTrivia)
 
+let rec private unparenthesized (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> unparenthesized p.Expression
+    | _ -> e
+
 let private isBoolLiteral (e: ExpressionSyntax) =
     e.IsKind SyntaxKind.TrueLiteralExpression || e.IsKind SyntaxKind.FalseLiteralExpression
 
@@ -1615,6 +1621,9 @@ let private lints path (root: SyntaxNode) =
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startPosition c) count
           | _ -> ()
           match n with
+          | :? ArgumentSyntax as a when isNull a.NameColon && (a.Parent :? ArgumentListSyntax) ->
+              let arg = unparenthesized a.Expression
+              if isBoolLiteral arg then yield at LintRule.PositionalBoolean (arg :> SyntaxNode)
           | :? CatchClauseSyntax as c when not (isNull c.Block) && c.Block.Statements.Count = 0 && not (hasComment c.Block.CloseBraceToken) && not (hasComment c.Block.OpenBraceToken) ->
               yield at LintRule.EmptyCatch n
           | :? ThrowStatementSyntax as t when (t.Expression :? IdentifierNameSyntax) ->

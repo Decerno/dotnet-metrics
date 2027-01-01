@@ -13,6 +13,7 @@ let rules =
       { Id = LintRule.AsyncVoid; Level = LintLevel.Warning; Message = "async void outside an event handler: return Task" }
       { Id = LintRule.GcCollect; Level = LintLevel.Warning; Message = "GC.Collect is almost never needed" }
       { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
+      { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
       { Id = LintRule.CountForAny; Level = LintLevel.Info; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
       { Id = LintRule.StringConcatInLoop; Level = LintLevel.Info; Message = "String grown in a loop copies it every step: use a StringBuilder or String.Join" }

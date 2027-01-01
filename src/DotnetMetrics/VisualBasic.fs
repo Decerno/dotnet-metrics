@@ -1303,6 +1303,9 @@ let private lints path (root: SyntaxNode) =
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startPosition c) count
           | _ -> ()
           match n with
+          | :? SimpleArgumentSyntax as a when not a.IsNamed && (a.Parent.Parent :? InvocationExpressionSyntax || a.Parent.Parent :? ObjectCreationExpressionSyntax) ->
+              let arg = unparenthesized a.Expression
+              if isBoolLiteral arg then yield at LintRule.PositionalBoolean (arg :> SyntaxNode)
           | :? CatchBlockSyntax as c when c.Statements.Count = 0 ->
               let commented = c.DescendantTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.CommentTrivia)
               if not commented then yield at LintRule.EmptyCatch n

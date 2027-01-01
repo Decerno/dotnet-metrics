@@ -3699,6 +3699,17 @@ let private lints path (nodes: obj seq) =
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
                       yield at LintRule.LengthForEmpty x.Range
                   | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
+                  // Both halves of an infix expression are applications in the syntax tree.
+                  | SynExpr.App (funcExpr = SynExpr.App (isInfix = true)) -> ()
+                  | SynExpr.App (isInfix = false; argExpr = arg)
+                  | SynExpr.New (expr = arg) ->
+                      let items =
+                          match arg with
+                          | SynExpr.Paren (expr = SynExpr.Tuple (isStruct = false; exprs = xs)) -> xs
+                          | _ -> [ arg ]
+                      for item in items do
+                          let value = withoutParens item
+                          if isBool value then yield at LintRule.PositionalBoolean value.Range
                   | SynExpr.TryWith (withCases = cs) ->
                       if cs |> List.exists swallows then yield at LintRule.EmptyCatch x.Range
                       for t, canCarry in cs |> List.collect droppingCaught do
