@@ -153,14 +153,17 @@ let tests =
             }
         ]
         testList "thresholds" [
+            test "all default thresholds survive conversion to analysis settings" {
+                Check.equal (Thresholds.withDefaults Map.empty |> Thresholds.entries) Thresholds.defaults ""
+            }
             test "a project names only what it changes" {
                 let t = Thresholds.withDefaults (limit "cyclomatic" "warning" 8.0)
-                Check.equal (Thresholds.get t "cyclomatic" "warning", Thresholds.get t "cyclomatic" "critical") (8.0, 20.0) ""
+                Check.equal (t.Rules[QueueRule.Function FunctionRule.Cyclomatic].Warning, t.Rules[QueueRule.Function FunctionRule.Cyclomatic].Critical) (8.0, 20.0) ""
             }
             test "F#'s near-duplicate minimum follows min-tokens unless set" {
                 let tokens own =
                     let t = Thresholds.withDefaults own
-                    Thresholds.get t "duplicates" "min-tokens", Thresholds.get t "duplicates" "min-tokens-fsharp"
+                    t.DuplicateTokens, t.FSharpDuplicateTokens
                 Check.equal (tokens Map.empty) (40.0, 30.0) "the defaults"
                 Check.equal (tokens (limit "duplicates" "min-tokens" 60.0)) (60.0, 45.0) "three quarters"
                 Check.equal (tokens (Map [ "duplicates", Map [ "min-tokens", 60.0; "min-tokens-fsharp", 50.0 ] ])) (60.0, 50.0) "both set"

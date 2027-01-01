@@ -28,7 +28,7 @@ let private cs name (methods: (string * string * string) list) =
     let ms = methods |> List.map (fun (m, ps, body) -> $"    void {m}({ps})\n    {{\n        {body}\n    }}\n") |> String.concat ""
     $"class {name}\n{{\n{ms}}}\n"
 
-let private search (limits: Limits) files =
+let private search (limits: ThresholdOverrides) files =
     (Core.analyzeFiles files { Core.defaultOptions with Thresholds = limits }).Abstractions |> Option.defaultValue []
 
 let private patterns limits files = search limits files |> List.map _.Pattern

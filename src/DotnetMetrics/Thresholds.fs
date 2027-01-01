@@ -4,7 +4,7 @@ module DotnetMetrics.Thresholds
 
 open FSharpPlus
 
-let defaults: Limits =
+let defaults: ThresholdOverrides =
     Map [ "cyclomatic", Map [ "warning", 10.0; "critical", 20.0 ]
           "cognitive", Map [ "warning", 15.0; "critical", 25.0 ]
           "nesting", Map [ "warning", 3.0; "critical", 5.0 ]
@@ -41,7 +41,7 @@ let defaults: Limits =
 /// The rules over counts, where higher is worse and limits are whole numbers.
 let countRules = [ "cyclomatic"; "cognitive"; "nesting"; "lines"; "params"; "file-lines"; "efferent" ]
 
-let get (t: Limits) rule key = t |> Map.find rule |> Map.find key
+let private lookup (t: ThresholdOverrides) rule key = t |> Map.find rule |> Map.find key
 
 let private whole x = x >= 0.0 && x = floor x
 let private share x = 0.0 <= x && x <= 1.0
@@ -85,15 +85,15 @@ let private checks: Map<string, Map<string, (float -> bool) * string>> =
 
 /// A project that sets a rule's key but not a language's own keeps the
 /// language's value in the defaults' proportion to it, at least lowest.
-let private following lowest rule key languageKey (own: Limits) : Limits =
+let private following lowest rule key languageKey (own: ThresholdOverrides) : ThresholdOverrides =
     match Map.tryFind rule own with
     | Some d when d.ContainsKey key && not (d.ContainsKey languageKey) ->
-        let scaled = max lowest (round (d[key] * get defaults rule languageKey / get defaults rule key))
+        let scaled = max lowest (round (d[key] * lookup defaults rule languageKey / lookup defaults rule key))
         Map.add rule (Map.add languageKey scaled d) own
     | _ -> own
 
 /// The defaults with a project's own limits over them; rules the defaults don't name are left out.
-let withDefaults (own: Limits) : Limits =
+let private mergedLimits (own: ThresholdOverrides) : ThresholdOverrides =
     let own =
         own
         |> following 0.0 "duplicates" "min-tokens" "min-tokens-fsharp"
@@ -112,16 +112,84 @@ let private keyProblems rule (limits: Map<string, float>) =
               | Some _ -> () ]
 
 let private orderProblems merged =
-    [ if get merged "duplicates" "min-ordered-overlap" > 0.0 && get merged "duplicates" "min-token-overlap" = 0.0 then
+    [ if lookup merged "duplicates" "min-ordered-overlap" > 0.0 && lookup merged "duplicates" "min-token-overlap" = 0.0 then
           yield "duplicates.min-ordered-overlap requires a positive duplicates.min-token-overlap"
       for k in countRules @ [ "hotspot" ] do
-          if get merged k "warning" > get merged k "critical" then
+          if lookup merged k "warning" > lookup merged k "critical" then
               yield $"{k}.warning should be at most its critical"
-      if get merged "maintainability" "warning" < get merged "maintainability" "critical" then
+      if lookup merged "maintainability" "warning" < lookup merged "maintainability" "critical" then
           yield "maintainability.warning should be at least its critical, since lower is worse" ]
 
 /// Everything wrong with a project's thresholds.
-let problems (own: Limits) =
+let problems (own: ThresholdOverrides) =
     match own |> Seq.collect (fun (KeyValue (k, v)) -> keyProblems k v) |> List.ofSeq with
-    | [] -> orderProblems (withDefaults own)
+    | [] -> orderProblems (mergedLimits own)
     | ps -> ps
+
+let withDefaults own : Limits =
+    let values = mergedLimits own
+    let rules =
+        List.map QueueRule.Function FunctionRule.All @ [ QueueRule.Hotspot; QueueRule.FileLines; QueueRule.Efferent ]
+        |> List.map (fun rule ->
+            let limits = values[rule.Key]
+            rule, { Warning = limits["warning"]; Critical = limits["critical"] })
+        |> Map.ofList
+    { Rules = rules
+      MinChanges = lookup values "hotspot" "min-changes"
+      ChangesFloor = lookup values "hotspot" "changes-floor"
+      ComplexityFloor = lookup values "hotspot" "complexity-floor"
+      UnusualZ = lookup values "unusual" "z"
+      MaxDistance = lookup values "duplicates" "max-distance"
+      MinTokenOverlap = lookup values "duplicates" "min-token-overlap"
+      MinOrderedOverlap = lookup values "duplicates" "min-ordered-overlap"
+      DuplicateTokens = lookup values "duplicates" "min-tokens"
+      FSharpDuplicateTokens = lookup values "duplicates" "min-tokens-fsharp"
+      WindowTokens = lookup values "clones" "window-tokens"
+      MinDensity = lookup values "clones" "min-density"
+      MinSharedWindows = lookup values "clones" "min-shared-windows"
+      MinSharedWindowsVB = lookup values "clones" "min-shared-windows-vb"
+      MinSharedWindowsFSharp = lookup values "clones" "min-shared-windows-fsharp"
+      MinEntropy = lookup values "clones" "min-entropy"
+      MinSize = lookup values "abstractions" "min-size"
+      MaxArity = lookup values "abstractions" "max-arity"
+      MinUses = lookup values "abstractions" "min-uses"
+      MaxResults = lookup values "abstractions" "max-results"
+      RepeatedTokens = lookup values "repeated-bodies" "min-tokens"
+      ParameterizedTokens = lookup values "parameterized-bodies" "min-tokens"
+      MinSimilarity = lookup values "similar-tests" "min-similarity"
+      MaxNeighbours = lookup values "similar-tests" "max-neighbours" }
+
+/// Reconstruct the public threshold keys for JSON and baseline comparisons.
+let entries (limits: Limits) : ThresholdOverrides =
+    let rules =
+        limits.Rules
+        |> Map.toList
+        |> List.map (fun (rule, bands) -> rule.Key, Map [ "warning", bands.Warning; "critical", bands.Critical ])
+        |> Map.ofList
+    let settings =
+        Map [
+            "hotspot", Map [ "min-changes", limits.MinChanges
+                             "changes-floor", limits.ChangesFloor
+                             "complexity-floor", limits.ComplexityFloor ]
+            "unusual", Map [ "z", limits.UnusualZ ]
+            "duplicates", Map [ "max-distance", limits.MaxDistance
+                                "min-token-overlap", limits.MinTokenOverlap
+                                "min-ordered-overlap", limits.MinOrderedOverlap
+                                "min-tokens", limits.DuplicateTokens
+                                "min-tokens-fsharp", limits.FSharpDuplicateTokens ]
+            "clones", Map [ "window-tokens", limits.WindowTokens
+                            "min-density", limits.MinDensity
+                            "min-shared-windows", limits.MinSharedWindows
+                            "min-shared-windows-vb", limits.MinSharedWindowsVB
+                            "min-shared-windows-fsharp", limits.MinSharedWindowsFSharp
+                            "min-entropy", limits.MinEntropy ]
+            "abstractions", Map [ "min-size", limits.MinSize
+                                  "max-arity", limits.MaxArity
+                                  "min-uses", limits.MinUses
+                                  "max-results", limits.MaxResults ]
+            "repeated-bodies", Map [ "min-tokens", limits.RepeatedTokens ]
+            "parameterized-bodies", Map [ "min-tokens", limits.ParameterizedTokens ]
+            "similar-tests", Map [ "min-similarity", limits.MinSimilarity
+                                   "max-neighbours", limits.MaxNeighbours ]
+        ]
+    Map.unionWith Map.union rules settings

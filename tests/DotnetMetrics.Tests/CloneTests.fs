@@ -1231,7 +1231,7 @@ let wrapC (x: int) = ignore x
                 for bad in [ 0.0; 1.5; -3.0 ] do
                     Check.isNonEmpty (Thresholds.problems (limit "parameterized-bodies" "min-tokens" bad)) (string bad)
                 Check.isEmpty (Thresholds.problems (limit "parameterized-bodies" "min-tokens" 1.0)) ""
-                Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "parameterized-bodies" "min-tokens") 20.0 ""
+                Check.equal ((Thresholds.withDefaults Map.empty).ParameterizedTokens) 20.0 ""
             }
             test "test and generated files are left out unless asked for" {
                 let code name = $"class {name} {{ void Go() {{ {name}Now(); {name}Now(); }} }}"
@@ -2544,18 +2544,18 @@ End Class"""
         test "thresholds are checked" {
             Check.equal (Thresholds.problems (Map [ "clones", Map [ "min-density", 1.5; "min-shared-windows", 0.0 ] ]))
                 [ "clones.min-density should be between 0 and 1"; "clones.min-shared-windows should be a whole number above 0" ] ""
-            Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "min-density") 0.2 ""
+            Check.equal ((Thresholds.withDefaults Map.empty).MinDensity) 0.2 ""
             Check.equal (Thresholds.problems (limit "clones" "window-tokens" 1.0)) [ "clones.window-tokens should be a whole number of at least 2" ] ""
             Check.equal (Thresholds.problems (limit "clones" "window" 4.0)) [ "unknown threshold clones.window" ] "lines no longer make windows"
             Check.equal (Thresholds.problems (limit "clones" "min-entropy" -0.5)) [ "clones.min-entropy should be a number of at least 0" ] ""
             Check.isEmpty (Thresholds.problems (limit "clones" "min-entropy" 0.0)) "0 turns it off"
-            Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "min-entropy") 2.5 ""
-            Check.equal (Thresholds.get (Thresholds.withDefaults Map.empty) "clones" "window-tokens") (float Clones.window) ""
+            Check.equal ((Thresholds.withDefaults Map.empty).MinEntropy) 2.5 ""
+            Check.equal ((Thresholds.withDefaults Map.empty).WindowTokens) (float Clones.window) ""
         }
         test "VB and F# shared-window floors follow min-shared-windows unless set" {
             let floors own =
                 let t = Thresholds.withDefaults own
-                [ "min-shared-windows"; "min-shared-windows-vb"; "min-shared-windows-fsharp" ] |> List.map (Thresholds.get t "clones")
+                [ t.MinSharedWindows; t.MinSharedWindowsVB; t.MinSharedWindowsFSharp ]
             Check.equal (floors Map.empty) [ 6.0; 5.0; 3.0 ] "defaults"
             Check.equal (floors (limit "clones" "min-shared-windows" 12.0)) [ 12.0; 10.0; 6.0 ] "in the defaults' proportion"
             Check.equal (floors (limit "clones" "min-shared-windows" 1.0)) [ 1.0; 1.0; 1.0 ] "never under 1"

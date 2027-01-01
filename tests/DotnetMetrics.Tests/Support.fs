@@ -31,7 +31,7 @@ let unitNamed name (file: FileData<_>) =
 let ruleNames (file: FileData<_>) = file.Lints |> List.map _.Rule
 
 /// Limits with one threshold of one rule set.
-let limit rule key (value: float) : Limits = Map [ rule, Map [ key, value ] ]
+let limit rule key (value: float) : ThresholdOverrides = Map [ rule, Map [ key, value ] ]
 
 /// The files analyzed with the given test run files, path and text.
 let withRuns files runs = Core.analyzeFiles files { Core.defaultOptions with TestRuns = runs }
