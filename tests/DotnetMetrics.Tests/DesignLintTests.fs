@@ -187,6 +187,22 @@ let tests =
             Check.equal (sites [ "A.vb", "Class A\nFunction F(x As String) As Boolean\nReturn x = \"a\" OrElse X = \"b\" OrElse x = \"c\"\nEnd Function\nFunction G() As String()\nReturn {\"a\", \"b\", \"c\", \"d\"}\nEnd Function\nEnd Class" ])
                 [ 3, 8; 6, 8 ] "VB"
         }
+        test "overlapping-literal-sets matches signed C# integers in comparisons and collections" {
+            let code = "class A { bool F(int x) =>\nx == -1 || -(2) == x || x == +3 || x == -2147483648; int[] G() =>\n[-1, -2, 3, -0x8000_0000, 4]; }"
+            Check.equal (Core.analyzeFiles [ "A.cs", code ] Core.defaultOptions |> findings "overlapping-literal-sets" |> List.sort)
+                [ 2, 1; 3, 1 ] "signed C#"
+        }
+        test "overlapping-literal-sets matches signed VB integers in comparisons and collections" {
+            let code = "Class A\nFunction F(x As Integer) As Boolean\nReturn x <> -1 AndAlso -(2) <> x AndAlso x <> +3\nEnd Function\nFunction G() As Integer()\nReturn {-1, -2, 3, 4}\nEnd Function\nEnd Class"
+            Check.equal (Core.analyzeFiles [ "A.vb", code ] Core.defaultOptions |> findings "overlapping-literal-sets" |> List.sort)
+                [ 3, 8; 6, 8 ] "signed VB"
+        }
+        test "overlapping-literal-sets skips wider negated values and nonliteral operands" {
+            let files =
+                [ "A.cs", "class A { int[] F() => new[] {1,2,3}; long[] G() => new[] {1,2,3,-2147483648U}; int[] H(int x) => new[] {1,2,3,-x}; }"
+                  "A.vb", "Class B\nFunction F() As Integer()\nReturn {1,2,3}\nEnd Function\nFunction G() As Long()\nReturn {1,2,3,-2147483648L}\nEnd Function\nEnd Class" ]
+            Check.isEmpty (Core.analyzeFiles files Core.defaultOptions |> findings "overlapping-literal-sets") "not Int32 literals"
+        }
         test "overlapping-literal-sets excludes identical, small, mixed and single-function sets" {
             let files = [ "A.fs", "module A\nlet f x = [\"a\";\"b\";\"c\"]\nlet g x = [\"c\";\"a\";\"b\";\"a\"]\nlet h x = [\"a\";\"b\";\"d\"]\nlet i x y = x = \"a\" || x = \"b\" || y = \"c\" || y = \"d\"\nlet j x = [1;2;3], [1;2;3;4]" ]
             Check.isEmpty (Core.analyzeFiles files Core.defaultOptions |> findings "overlapping-literal-sets") "unrelated"

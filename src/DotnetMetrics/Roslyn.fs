@@ -48,6 +48,17 @@ let literalValue (token: SyntaxToken) =
     | :? char as c -> Some (LiteralValue.Character c)
     | _ -> None
 
+type LiteralSign = UnaryPlus | UnaryMinus
+
+let signedInteger sign (token: SyntaxToken) =
+    match token.Value with
+    | :? int as n ->
+        match sign with
+        | UnaryPlus -> Some (LiteralValue.Integer n)
+        | UnaryMinus when n <> System.Int32.MinValue -> Some (LiteralValue.Integer -n)
+        | UnaryMinus -> None
+    | _ -> None
+
 /// A lint finding where n starts.
 let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startPosition n) ruleId
 

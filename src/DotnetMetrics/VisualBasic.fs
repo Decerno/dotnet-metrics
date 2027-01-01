@@ -1319,6 +1319,11 @@ let private evidence (n: SyntaxNode) =
 let private literal (e: ExpressionSyntax) =
     match unparenthesized e with
     | :? LiteralExpressionSyntax as l -> literalValue l.Token
+    | :? UnaryExpressionSyntax as u ->
+        match u.Kind (), unparenthesized u.Operand with
+        | SyntaxKind.UnaryMinusExpression, (:? LiteralExpressionSyntax as l) -> signedInteger UnaryMinus l.Token
+        | SyntaxKind.UnaryPlusExpression, (:? LiteralExpressionSyntax as l) -> signedInteger UnaryPlus l.Token
+        | _ -> None
     | _ -> None
 
 let private namePath expression =
@@ -1446,12 +1451,7 @@ let private observations units (nodes: SyntaxNode list) =
               yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Initializers) |> Option.toList
           | :? BinaryConditionalExpressionSyntax as b ->
               let fallback = unparenthesized b.SecondExpression
-              let value =
-                  match fallback with
-                  | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.UnaryMinusExpression && literal u.Operand = Some (LiteralValue.Integer 1) ->
-                      Some (LiteralValue.Integer -1)
-                  | _ -> literal fallback
-              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.FirstExpression |> Option.map (List.map _.ToUpperInvariant())) value |> Option.toList
+              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.FirstExpression |> Option.map (List.map _.ToUpperInvariant())) (literal fallback) |> Option.toList
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
               if b.IsKind SyntaxKind.AndAlsoExpression || b.IsKind SyntaxKind.OrElseExpression then

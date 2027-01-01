@@ -1637,6 +1637,16 @@ let private evidence (n: SyntaxNode) =
 let private literal (e: ExpressionSyntax) =
     match unparenthesized e with
     | :? LiteralExpressionSyntax as l -> literalValue l.Token
+    | :? PrefixUnaryExpressionSyntax as u ->
+        match u.Kind (), unparenthesized u.Operand with
+        // Only a direct, unsuffixed operand gets C#'s Int32.MinValue exception.
+        | SyntaxKind.UnaryMinusExpression, (:? LiteralExpressionSyntax as l)
+            when u.Operand.IsKind SyntaxKind.NumericLiteralExpression && l.Token.Value = box 2147483648u
+                 && not (l.Token.Text.EndsWith("U", System.StringComparison.OrdinalIgnoreCase)) ->
+            Some (LiteralValue.Integer System.Int32.MinValue)
+        | SyntaxKind.UnaryMinusExpression, (:? LiteralExpressionSyntax as l) -> signedInteger UnaryMinus l.Token
+        | SyntaxKind.UnaryPlusExpression, (:? LiteralExpressionSyntax as l) -> signedInteger UnaryPlus l.Token
+        | _ -> None
     | _ -> None
 
 let private namePath expression =
@@ -1795,12 +1805,7 @@ let private observations units (nodes: SyntaxNode list) =
               yield! Lint.collection (sourceSpan c).Start (Seq.map item c.Elements) |> Option.toList
           | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.CoalesceExpression ->
               let fallback = unparenthesized b.Right
-              let value =
-                  match fallback with
-                  | :? PrefixUnaryExpressionSyntax as u when u.IsKind SyntaxKind.UnaryMinusExpression && literal u.Operand = Some (LiteralValue.Integer 1) ->
-                      Some (LiteralValue.Integer -1)
-                  | _ -> literal fallback
-              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.Left) value |> Option.toList
+              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.Left) (literal fallback) |> Option.toList
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
               if b.IsKind SyntaxKind.LogicalAndExpression || b.IsKind SyntaxKind.LogicalOrExpression then
