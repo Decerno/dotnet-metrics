@@ -8,6 +8,7 @@ open System
 open System.Diagnostics
 open System.IO
 open System.Text.Json
+open FSharpPlus
 
 /// The project file a ProjectReference is to, and the target framework it is
 /// built for; None when MSBuild doesn't say.
@@ -45,10 +46,7 @@ let private timeout = TimeSpan.FromMinutes 10.0
 /// The first error MSBuild printed, else its last line.
 let private reason (output: string) =
     let lines = output.Split ('\n', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
-    lines
-    |> Array.tryFind (fun l -> l.Contains ": error ")
-    |> Option.orElse (Array.tryLast lines)
-    |> Option.defaultValue "no output"
+    Array.tryFind (fun (l: string) -> l.Contains ": error ") lines <|> Array.tryLast lines |> Option.defaultValue "no output"
 
 let private msbuild (project: string) (args: string list) : Result<JsonDocument, string> =
     let info = ProcessStartInfo ("dotnet", WorkingDirectory = Path.GetDirectoryName project, RedirectStandardOutput = true, RedirectStandardError = true)
@@ -71,27 +69,17 @@ let private msbuild (project: string) (args: string list) : Result<JsonDocument,
             try Ok (JsonDocument.Parse out.Result) with e -> Error ("unreadable output: " + e.Message)
     with e -> Error e.Message
 
-/// A property's value; None when MSBuild has none or an empty one.
-let private property (doc: JsonDocument) (name: string) =
-    match doc.RootElement.TryGetProperty "Properties" with
-    | true, ps ->
-        match ps.TryGetProperty name with
-        | true, v -> v.GetString () |> Option.ofObj |> Option.filter ((<>) "")
-        | _ -> None
-    | _ -> None
+let private named (doc: JsonDocument) (section: string) (name: string) =
+    Option.ofPair (doc.RootElement.TryGetProperty section) >>= fun part -> Option.ofPair (part.TryGetProperty name)
 
-let private items (doc: JsonDocument) (name: string) =
-    match doc.RootElement.TryGetProperty "Items" with
-    | true, is ->
-        match is.TryGetProperty name with
-        | true, v -> List.ofSeq (v.EnumerateArray ())
-        | _ -> []
-    | _ -> []
+/// A property's value; None when MSBuild has none or an empty one.
+let private property doc name = named doc "Properties" name >>= (fun v -> Option.ofObj (v.GetString ())) |> Option.filter ((<>) "")
+
+let private items doc name = named doc "Items" name |> option (fun v -> List.ofSeq (v.EnumerateArray ())) []
 
 let private metadata (item: JsonElement) (name: string) =
-    match item.TryGetProperty name with
-    | true, v when v.ValueKind = JsonValueKind.String && v.GetString () <> "" -> Some (v.GetString ())
-    | _ -> None
+    Option.ofPair (item.TryGetProperty name) |> Option.filter (fun v -> v.ValueKind = JsonValueKind.String)
+    |>> _.GetString() |> Option.filter ((<>) "")
 
 /// Restore the project and the projects it references, and say which target
 /// framework to evaluate it for: its only one, else its first, and None when
@@ -99,7 +87,7 @@ let private metadata (item: JsonElement) (name: string) =
 let restore (project: string) : Result<string option, ProjectFailure> =
     let first (frameworks: string) = frameworks.Split (';', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries) |> Array.tryHead
     msbuild project [ "-t:Restore"; "-getProperty:TargetFramework"; "-getProperty:TargetFrameworks" ]
-    |> Result.map (fun doc -> property doc "TargetFramework" |> Option.orElseWith (fun () -> property doc "TargetFrameworks" |> Option.bind first))
+    |> Result.map (fun doc -> property doc "TargetFramework" |> Option.orElseWith (fun () -> property doc "TargetFrameworks" >>= first))
     |> Result.mapError (fun why -> { Project = project; Stage = Restore; Reason = why })
 
 /// The target framework a reference is to: the nearest MSBuild found, or the

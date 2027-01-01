@@ -325,9 +325,7 @@ module private Findings =
 
     let private baselineMetric (key: string) =
         let name = key.Replace ('_', '-')
-        match byKey.TryFind name with
-        | Some metric -> metric
-        | None -> QueueMetric.UnknownBaselineMetric name
+        byKey.TryFind name |> Option.defaultValue (QueueMetric.UnknownBaselineMetric name)
 
     /// The numbers among a finding's metrics, keyed as the queue keys them.
     let private metrics (o: PropertyList<Encoding>) : ParseResult<(QueueMetric * float) list> =
@@ -357,10 +355,7 @@ module private Findings =
         |> List.map (fun kind -> kind.Label, kind)
         |> Map.ofList
 
-    let private baselineKind label =
-        match knownKinds.TryFind label with
-        | Some kind -> kind
-        | None -> QueueKind.UnknownBaselineKind label
+    let private baselineKind label = knownKinds.TryFind label |> Option.defaultValue (QueueKind.UnknownBaselineKind label)
 
     let private entry (json: Encoding) : ParseResult<QueueEntry> =
         match json with

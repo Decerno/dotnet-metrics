@@ -1250,9 +1250,7 @@ let rec private passesWhole name (e: ExpressionSyntax) =
 let private dropsCaught (n: SyntaxNode) (thrown: ExpressionSyntax) =
     match thrown, enclosingCatch n with
     | (:? ObjectCreationExpressionSyntax as e), Some c ->
-        match Option.ofObj c.CatchStatement.IdentifierName with
-        | None -> true
-        | Some caught -> not (passesWhole caught.Identifier.ValueText e)
+        Option.ofObj c.CatchStatement.IdentifierName |> Option.forall (fun caught -> not (passesWhole caught.Identifier.ValueText e))
     | _ -> false
 
 /// The condition n tests: If, ElseIf, While, Do or Loop, a ternary If or a Catch filter.

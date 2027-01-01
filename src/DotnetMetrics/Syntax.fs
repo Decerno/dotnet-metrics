@@ -279,10 +279,7 @@ let testStatus language (marks: Set<string>) (own: AttributeUse list) (outer: At
         elif sameName language name "Ignore" || sameName language name "Explicit" then Some (reason args)
         else None
     let typeSkip (name, args) = if sameName language name "Ignore" then Some (reason args) else None
-    List.tryPick ownSkip own
-    |> Option.orElseWith (fun () -> List.tryPick typeSkip outer)
-    |> Option.map TestStatus.Pending
-    |> Option.defaultValue TestStatus.Active
+    List.tryPick ownSkip own <|> List.tryPick typeSkip outer |> option TestStatus.Pending TestStatus.Active
 
 /// The time limit in milliseconds a test's attributes give as a literal:
 /// Timeout on a test attribute, Timeout(ms) or MaxTime(ms).

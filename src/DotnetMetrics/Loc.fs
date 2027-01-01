@@ -2,15 +2,6 @@
 /// blank otherwise.
 module DotnetMetrics.Loc
 
-let zero: Locs = { Loc = 0; Sloc = 0; Cloc = 0; Blank = 0 }
-
-let tally (classes: LineClass seq) =
-    classes
-    |> Seq.fold
-        (fun (acc: Locs) c ->
-            let acc = { acc with Loc = acc.Loc + 1 }
-            match c with
-            | Blank -> { acc with Blank = acc.Blank + 1 }
-            | Comment -> { acc with Cloc = acc.Cloc + 1 }
-            | Code -> { acc with Sloc = acc.Sloc + 1 })
-        zero
+let tally (classes: LineClass seq) : Locs =
+    let count c = classes |> Seq.filter ((=) c) |> Seq.length
+    { Loc = Seq.length classes; Sloc = count Code; Cloc = count Comment; Blank = count Blank }

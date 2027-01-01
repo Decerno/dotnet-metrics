@@ -27,10 +27,7 @@ let private settledIn (check: FSharpCheckFileResults) =
             let at = FSharpLang.startPosition u.Range
             uses[at] <- label :: (match uses.TryGetValue at with | true, ls -> ls | _ -> [])
         | None -> ()
-    fun at ->
-        match uses.TryGetValue at with
-        | true, ls -> Some (List.contains true ls)
-        | _ -> None
+    fun at -> FSharpPlus.Dictionary.tryGetValue at uses |> Option.map (List.contains true)
 
 let private checkedWithoutErrors (parsed: FSharpParseFileResults) (check: FSharpCheckFileResults) =
     check.HasFullTypeCheckInfo

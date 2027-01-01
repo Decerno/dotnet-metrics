@@ -862,10 +862,7 @@ let private conductOf (n: SyntaxNode) =
     | :? SwitchExpressionSyntax
     | :? SwitchStatementSyntax when n.DescendantNodes (fun d -> not (d :? StatementSyntax && not (obj.ReferenceEquals (d, n)))) |> Seq.exists (fun d -> d :? PositionalPatternClauseSyntax) -> Unseen
     | :? TypeSyntax when not (n :? NameSyntax) -> Plain
-    | _ ->
-        match conducts.TryGetValue (n.Kind ()) with
-        | true, c -> c
-        | _ -> Unseen
+    | _ -> FSharpPlus.Dict.tryGetValue (n.Kind ()) conducts |> Option.defaultValue Unseen
 
 /// May the language itself throw where n stands: at a value no arm of a
 /// switch takes, at an overflow or at an array's size?
@@ -1570,9 +1567,8 @@ let rec private passesWhole name (e: ExpressionSyntax) =
 let private dropsCaught (n: SyntaxNode) (thrown: ExpressionSyntax) =
     match thrown, enclosingCatch n with
     | (:? BaseObjectCreationExpressionSyntax as e), Some c ->
-        match Option.ofObj c.Declaration |> Option.map _.Identifier.Text |> Option.filter ((<>) "") with
-        | None -> true
-        | Some name -> not (passesWhole name e)
+        Option.ofObj c.Declaration |> Option.map _.Identifier.Text |> Option.filter ((<>) "")
+        |> Option.forall (fun name -> not (passesWhole name e))
     | _ -> false
 
 /// The condition n tests: if, while, do, a ternary, a when clause or catch filter.
