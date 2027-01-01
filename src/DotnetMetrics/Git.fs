@@ -101,11 +101,11 @@ let private blobEntropies dir oids =
             | None -> failwith "git cat-file failed")
         Map.empty
 
-let commitDeltas (commits: RawCommit list) (entropies: Map<string, float>) keep : Commit list =
+let private commitDeltas (commits: RawCommit list) (entropies: Map<string, float>) : Commit list =
     let entropyOf = Option.bind (fun oid -> Map.tryFind oid entropies) >> Option.defaultValue 0.0
     commits
     |> List.choose (fun c ->
-        match c.Changes |> List.filter (fun ch -> keep ch.Path) with
+        match c.Changes with
         | [] -> None
         | kept ->
             Some
@@ -123,10 +123,12 @@ let history dir (n: int) keep =
               "--raw"; "--no-abbrev"; "--no-renames"; "--relative"; $"--max-count={n}"; "--reverse"
               "--format=%x00%H%x09%cs%x09%s" ] None
         |> Option.map (fun out ->
-            let commits = parseRawLog dir (text out)
+            let commits =
+                parseRawLog dir (text out)
+                |> List.map (fun c -> { c with Changes = c.Changes |> List.filter (fun ch -> keep ch.Path) })
             let oids =
                 commits
-                |> List.collect (fun c -> c.Changes |> List.filter (fun ch -> keep ch.Path) |> List.collect (fun ch -> Option.toList ch.Old @ Option.toList ch.New))
+                |> List.collect (fun c -> c.Changes |> List.collect (fun ch -> Option.toList ch.Old @ Option.toList ch.New))
                 |> List.distinct
-            commitDeltas commits (blobEntropies dir oids) keep)
+            commitDeltas commits (blobEntropies dir oids))
     with _ -> None

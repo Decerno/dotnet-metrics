@@ -216,13 +216,22 @@ let defaultOptions =
 let private isTestPath opts rel =
     Paths.testFile (defaultArg opts.TestPaths defaultTestPaths) rel || Paths.under opts.TestProjects rel
 
-/// Is path code analyzeDir would measure under root, and not a test?
-let codePath opts path =
+type private Selection = Ignored | ExcludedBy of string | Included
+
+/// Keep the first matching glob so the report credits it once.
+let private select opts rel =
+    if Paths.ignored opts.Ignored rel then Ignored
+    else
+        match opts.Exclude |> List.tryFind (fun g -> Paths.globMatch g rel) with
+        | Some glob -> ExcludedBy glob
+        | None -> Included
+
+/// History can include deleted files, so apply the walk's path rules without reading them.
+let private codePath opts path =
     let rel = Paths.relative opts.Root path
     (Language.ofPath path).IsSome
-    && not (Paths.excluded opts.Exclude rel)
-    && not (Paths.ignored opts.Ignored rel)
-    && not (Paths.buildOutput rel)
+    && not (Paths.underSkippedDirectory rel)
+    && select opts rel = Included
     && (opts.IncludeGenerated || (Generated.byPath rel).IsNone)
     && not (isTestPath opts rel)
 
@@ -536,7 +545,7 @@ let private filesUnder (dir: string) =
             for sub in Directory.EnumerateDirectories d do
                 let name = Path.GetFileName sub
                 let link = File.GetAttributes(sub).HasFlag FileAttributes.ReparsePoint
-                if not link && not (name.StartsWith ".") && name <> "bin" && name <> "obj" && name <> "packages" && name <> "node_modules" then
+                if not link && not (Paths.skippedDirectory name) then
                     yield! walk sub
         }
     walk dir
@@ -554,14 +563,11 @@ let private parentOf (path: string) =
     | i -> path.Substring (0, i)
 
 /// The directories, relative to dir, of the test projects among files.
-let private testProjectsAmong dir files =
-    files
-    |> List.filter (fun p -> TestProjects.isProjectFile p && (try TestProjects.isTestProject (File.ReadAllText p) with _ -> false))
+let private testProjectsAmong dir projects =
+    projects
+    |> List.filter (fun p -> try TestProjects.isTestProject (File.ReadAllText p) with _ -> false)
     |> List.map (Paths.relative dir >> parentOf)
     |> List.distinct
-
-/// The directories, relative to dir, of the test projects under it.
-let testProjects dir = testProjectsAmong dir (filesUnder dir)
 
 /// What the type checks settled, before it is known which files are analyzed.
 type private TypeChecks =
@@ -607,23 +613,37 @@ let private semanticLoad (checks: TypeChecks) (files: FileMetrics list) : Semant
 /// those the test paths name. With --semantic, a project file ignored or
 /// excluded isn't loaded; one kept is checked whole, its excluded sources
 /// included, but those get no facts.
-let analyzeDir dir (opts: Options) =
+let analyzeDirWithHistory dir (opts: Options) history =
     let files = filesUnder dir
-    let opts = { opts with Root = dir; TestProjects = testProjectsAmong dir files }
-    let unignored = files |> List.filter (fun p -> not (Paths.ignored opts.Ignored (Paths.relative dir p)))
-    let globOf p = opts.Exclude |> List.tryFind (fun g -> Paths.globMatch g (Paths.relative dir p))
-    let excluded, included = sources unignored |> List.partition (globOf >> Option.isSome)
+    let projects = files |> List.filter (Projects.languageOf >> Option.isSome)
+    let opts = { opts with Root = dir; TestProjects = testProjectsAmong dir projects }
+    let opts = { opts with History = history (codePath opts) }
+    let excluded, included =
+        sources files
+        |> List.choose (fun p ->
+            match select opts (Paths.relative dir p) with
+            | Ignored -> None
+            | ExcludedBy glob -> Some (Choice1Of2 (p, glob))
+            | Included -> Some (Choice2Of2 p))
+        |> List.partitionMap id
     let outside =
         excluded
-        |> List.choose (fun p ->
+        |> List.choose (fun (p, _) ->
             try
                 let text = File.ReadAllText p
                 Some (System.Text.RegularExpressions.Regex.Matches (text, "[A-Za-z_][A-Za-z0-9_]*") |> Seq.countBy _.Value |> Map.ofSeq)
             with _ -> None)
         |> List.fold (Map.unionWith (+)) Map.empty
-    let checks = if opts.Semantic then Some (typeCheck dir (unignored |> List.filter (globOf >> Option.isNone)) included) else None
+    let checks =
+        if opts.Semantic then
+            let projects =
+                projects |> List.filter (fun p -> select opts (Paths.relative dir p) = Included)
+            Some (typeCheck dir projects included)
+        else None
     let resolved = checks |> Option.map _.Resolved |> Option.defaultValue Map.empty
     let result = analyzeResolved resolved (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside }
     let result = { result with Semantic = checks |> Option.map (fun c -> semanticLoad c result.Files) }
-    let byGlob = excluded |> List.choose globOf |> List.countBy id |> Map.ofList
+    let byGlob = excluded |> List.countBy snd |> Map.ofList
     { result with LeftOut = { result.LeftOut with Excluded = byGlob } }
+
+let analyzeDir dir (opts: Options) = analyzeDirWithHistory dir opts (fun _ -> opts.History)

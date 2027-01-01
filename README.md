@@ -101,8 +101,8 @@ class deriving from `Migration` that overrides `Up(MigrationBuilder ...)`, or a
 VB one that `Inherits Migration` and `Overrides Sub Up`. EF writes no header on
 those, only on their `.Designer` files and the model snapshot. File names match
 whatever their case. The summary says how many files each of these rules, and each
-`--exclude` or config `exclude` glob, left out; `--include-generated` turns these rules off. `bin/`, `obj/`, `packages/` and
-hidden directories are skipped without a count.
+`--exclude` or config `exclude` glob, left out; `--include-generated` turns these rules off. `bin/`, `obj/`, `packages/`, `node_modules/` and
+hidden directories are skipped without a count. The same directory rules apply to Git history when identifying unusual changes.
 
 ### Configuration
 

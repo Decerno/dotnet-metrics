@@ -195,14 +195,11 @@ let private analyze (dir: string) (config: Config.Config) opts testRuns unread =
             Semantic = opts.Semantic || config.Semantic
             Thresholds = config.Thresholds
             Linters = config.Linters }
-    let core =
-        match opts.Git with
-        | None -> core
-        | Some git ->
-            { core with
-                Churn = Git.changes dir git.Days |> Option.map (fun counts -> { Days = git.Days; Counts = counts })
-                History = Git.history dir git.Commits (Core.codePath { core with TestProjects = Core.testProjects dir }) }
-    Core.analyzeDir dir core
+    match opts.Git with
+    | None -> Core.analyzeDir dir core
+    | Some git ->
+        let churn = Git.changes dir git.Days |> Option.map (fun counts -> { Days = git.Days; Counts = counts })
+        Core.analyzeDirWithHistory dir { core with Churn = churn } (Git.history dir git.Commits)
 
 let private readBaseline path =
     try File.ReadAllText path |> Json.readQueue with e -> Error e.Message
