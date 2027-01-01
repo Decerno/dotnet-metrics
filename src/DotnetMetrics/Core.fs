@@ -190,9 +190,7 @@ type Options =
       /// Identifier counts from files read only for what they refer to.
       Outside: Map<string, int>
       /// Type-check the projects for what syntax would guess.
-      Semantic: bool
-      /// What the type checks settled, by file path.
-      Resolved: Map<string, Resolved> }
+      Semantic: bool }
 
 let defaultOptions =
     { Root = "."
@@ -215,8 +213,7 @@ let defaultOptions =
       Days = 90
       History = None
       Outside = Map.empty
-      Semantic = false
-      Resolved = Map.empty }
+      Semantic = false }
 
 let private isTestPath opts rel =
     Paths.testFile (defaultArg opts.TestPaths defaultTestPaths) rel || Paths.under opts.TestProjects rel
@@ -416,10 +413,11 @@ let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
     queue
     |> List.map (fun e -> if e.Kind <> QueueKind.File && places.Contains (e.Path, e.Line, e.Name) then { e with Actions = e.Actions @ [ untestedNote ] } else e)
 
-let analyzeLoaded loaders (opts: Options) : AnalysisResult =
+/// Analyze with what the type checks settled, by file path.
+let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Options) : AnalysisResult =
     let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes
     let hashes = if opts.Abstractions then Some (System.Collections.Concurrent.ConcurrentDictionary<string, int64> ()) else None
-    let files, errors, generated = timed "load" (fun () -> load opts.Root opts.IncludeGenerated marks opts.Resolved hashes loaders)
+    let files, errors, generated = timed "load" (fun () -> load opts.Root opts.IncludeGenerated marks resolved hashes loaders)
     let edges, files =
         timed "annotate" (fun () ->
             let edges, files = linkFiles opts files
@@ -518,6 +516,8 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       SinceBaseline = None
       Semantic = None }
 
+let analyzeLoaded loaders (opts: Options) : AnalysisResult = analyzeResolved Map.empty loaders opts
+
 let analyzeFiles (sources: (string * string) list) opts =
     analyzeLoaded (sources |> List.map (fun (p, s) -> p, (fun () -> s))) opts
 
@@ -559,6 +559,44 @@ let private testProjectsAmong dir files =
 /// The directories, relative to dir, of the test projects under it.
 let testProjects dir = testProjectsAmong dir (filesUnder dir)
 
+/// What the type checks settled, before it is known which files are analyzed.
+type private TypeChecks =
+    { Projects: int
+      Failures: ProjectFailure list
+      /// By the path of an included file.
+      Resolved: Map<string, Resolved>
+      /// Included files with type errors in some project's check; another project may still have checked them.
+      TypeErrors: Set<string>
+      Settled: int
+      Overturned: Overturned list }
+
+/// Type-check the projects among candidates, keeping the facts of the included files.
+let private typeCheck (dir: string) (candidates: string list) (included: string list) : TypeChecks =
+    let found, projects = Semantic.load candidates
+    let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
+    let facts = Projects.Checked.agreed found |> Map.toList |> List.choose (fun (full, f) -> fullPaths.TryFind full |> Option.map (fun p -> p, { f with Projects.FileFacts.Path = p }))
+    { Projects = projects
+      Failures = found.Failures |> List.map (fun f -> { f with Project = Path.GetRelativePath(Path.GetFullPath dir, f.Project).Replace ('\\', '/') })
+      Resolved = facts |> List.map (fun (p, f) -> p, Projects.Checked.resolved f) |> Map.ofList
+      TypeErrors = found.TypeErrors |> Seq.choose fullPaths.TryFind |> Set.ofSeq
+      Settled = facts |> List.sumBy (fun (_, f) -> f.Places.Count)
+      Overturned =
+        facts
+        |> List.collect (snd >> Projects.Checked.overturned)
+        |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
+
+/// The load as reported, once the analysis says which files it read.
+let private semanticLoad (checks: TypeChecks) (files: FileMetrics list) : SemanticLoad =
+    let checkable = files |> List.map _.Path
+    let guessed = checkable |> List.filter (checks.Resolved.ContainsKey >> not)
+    { Projects = checks.Projects
+      Failures = checks.Failures
+      FilesChecked = checkable.Length - guessed.Length
+      FilesGuessed = guessed.Length
+      FilesWithTypeErrors = guessed |> List.filter checks.TypeErrors.Contains |> List.length
+      Settled = checks.Settled
+      Overturned = checks.Overturned }
+
 /// Analyze every source file under a directory. Excluded files are still read
 /// for what they refer to, so code only they call isn't reported unused; what
 /// git ignores isn't read at all. Files under a test project are tests, besides
@@ -579,35 +617,9 @@ let analyzeDir dir (opts: Options) =
                 Some (System.Text.RegularExpressions.Regex.Matches (text, "[A-Za-z_][A-Za-z0-9_]*") |> Seq.countBy _.Value |> Map.ofSeq)
             with _ -> None)
         |> List.fold (Map.unionWith (+)) Map.empty
-    let checkedFiles, typeErrors, semantic =
-        if opts.Semantic then
-            let found, projects = Semantic.load (unignored |> List.filter (globOf >> Option.isNone))
-            let fullPaths = included |> List.map (fun p -> Path.GetFullPath p, p) |> Map.ofList
-            let facts = Projects.Checked.agreed found |> Map.toList |> List.choose (fun (full, f) -> fullPaths.TryFind full |> Option.map (fun p -> p, { f with Projects.FileFacts.Path = p }))
-            facts |> List.map (fun (p, f) -> p, Projects.Checked.resolved f) |> Map.ofList,
-            found.TypeErrors |> Seq.choose fullPaths.TryFind |> Set.ofSeq,
-            Some
-                { Projects = projects
-                  Failures = found.Failures |> List.map (fun f -> { f with Project = Path.GetRelativePath(Path.GetFullPath dir, f.Project).Replace ('\\', '/') })
-                  FilesChecked = 0
-                  FilesGuessed = 0
-                  FilesWithTypeErrors = 0
-                  Settled = facts |> List.sumBy (fun (_, f) -> f.Places.Count)
-                  Overturned =
-                    facts
-                    |> List.collect (snd >> Projects.Checked.overturned)
-                    |> List.sortBy (fun o -> o.Path, o.Line, o.Column) }
-        else Map.empty, Set.empty, None
-    let result = analyzeLoaded (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside; Resolved = checkedFiles }
-    let checkable = result.Files |> List.map _.Path
-    let guessed = checkable |> List.filter (checkedFiles.ContainsKey >> not)
-    let semantic =
-        semantic
-        |> Option.map (fun s ->
-            { s with
-                FilesChecked = checkable.Length - guessed.Length
-                FilesGuessed = guessed.Length
-                FilesWithTypeErrors = guessed |> List.filter typeErrors.Contains |> List.length })
-    let result = { result with Semantic = semantic }
+    let checks = if opts.Semantic then Some (typeCheck dir (unignored |> List.filter (globOf >> Option.isNone)) included) else None
+    let resolved = checks |> Option.map _.Resolved |> Option.defaultValue Map.empty
+    let result = analyzeResolved resolved (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside }
+    let result = { result with Semantic = checks |> Option.map (fun c -> semanticLoad c result.Files) }
     let byGlob = excluded |> List.choose globOf |> List.countBy id |> Map.ofList
     { result with LeftOut = { result.LeftOut with Excluded = byGlob } }
