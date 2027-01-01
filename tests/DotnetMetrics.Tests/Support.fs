@@ -28,7 +28,7 @@ let unitNamed name (file: FileData<_>) =
     file.Functions |> List.find (fun f -> f.SimpleName = name)
 
 /// The rules a file's lints break, in the order found.
-let ruleNames (file: FileData<_>) = file.Lints |> List.map _.Rule
+let ruleNames (file: FileData<_>) = file.Lints |> List.map _.Rule.Key
 
 /// Limits with one threshold of one rule set.
 let limit rule key (value: float) : ThresholdOverrides = Map [ rule, Map [ key, value ] ]
@@ -116,4 +116,4 @@ let unreadableFile (path: string) : System.IDisposable =
 let caseNamed (r: AnalysisResult) (id: string) = r.Tests.Cases |> List.find (fun c -> c.Id = id)
 
 /// The (line, column) of each finding of a rule.
-let findings rule (r: AnalysisResult) = r.Lints |> List.filter (fun l -> l.Rule = rule) |> List.map (fun l -> l.Line, l.Column)
+let findings rule (r: AnalysisResult) = r.Lints |> List.filter (fun l -> l.Rule.Key = rule) |> List.map (fun l -> l.Line, l.Column)

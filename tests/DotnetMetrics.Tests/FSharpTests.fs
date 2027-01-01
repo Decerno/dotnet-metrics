@@ -232,7 +232,7 @@ let tests =
                   $"while {four} do ()"
                   $"match xs with\n    | [] when {four} -> 1\n    | _ -> 0"
                   $"try 1 with _ when {four} -> 0" ] do
-                Check.equal (lints body |> List.map _.Rule) [ "complex-condition" ] body
+                Check.equal (lints body |> List.map _.Rule.Key) [ "complex-condition" ] body
             Check.stringContains (lints $"if {four} then 1 else 0" |> List.exactlyOne).Message "4 logical operators" ""
             for body in
                 [ "if a && b || c && d then 1 else 0"
@@ -245,7 +245,7 @@ let tests =
         test "a run of comments that reads as code is commented-out code" {
             let lints (comments: string list) =
                 let body = comments |> List.map (fun c -> "    " + c + "\n") |> String.concat ""
-                (fsharp ("module M\nlet f g =\n" + body + "    g ()\n")).Lints |> List.map (fun l -> l.Rule, l.Line)
+                (fsharp ("module M\nlet f g =\n" + body + "    g ()\n")).Lints |> List.map (fun l -> l.Rule.Key, l.Line)
             Check.equal (lints [ "// let total = compute ()"; "// total |> send" ]) [ "commented-out-code", 3 ] "one finding per run"
             for code in [ "// xs |> List.map string"; "// cache <- None"; "// match x with"; "// if ready then send ()"; "// | Some x -> x" ] do
                 Check.equal (lints [ code ]) [ "commented-out-code", 3 ] code

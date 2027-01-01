@@ -1642,40 +1642,40 @@ let private lints path (root: SyntaxNode) =
           | _ -> ()
           match n with
           | :? CatchClauseSyntax as c when not (isNull c.Block) && c.Block.Statements.Count = 0 && not (hasComment c.Block.CloseBraceToken) && not (hasComment c.Block.OpenBraceToken) ->
-              yield at "empty-catch" n
+              yield at LintRule.EmptyCatch n
           | :? ThrowStatementSyntax as t when (t.Expression :? IdentifierNameSyntax) ->
               let name = (t.Expression :?> IdentifierNameSyntax).Identifier.Text
               let caught =
                   n.Ancestors () |> Seq.tryPick (function :? CatchClauseSyntax as c -> Some c | _ -> None)
                   |> Option.bind (fun c -> Option.ofObj c.Declaration) |> Option.map _.Identifier.Text
-              if caught = Some name then yield at "rethrow-caught" n
-          | :? ThrowStatementSyntax as t when dropsCaught n t.Expression -> yield at "throw-without-inner" n
-          | :? ThrowExpressionSyntax as t when dropsCaught n t.Expression -> yield at "throw-without-inner" n
+              if caught = Some name then yield at LintRule.RethrowCaught n
+          | :? ThrowStatementSyntax as t when dropsCaught n t.Expression -> yield at LintRule.ThrowWithoutInner n
+          | :? ThrowExpressionSyntax as t when dropsCaught n t.Expression -> yield at LintRule.ThrowWithoutInner n
           | :? MethodDeclarationSyntax as m ->
               if m.Modifiers |> Seq.exists (fun t -> t.Text = "async") && m.ReturnType.ToString () = "void" then
                   let ps = m.ParameterList.Parameters
                   let handler = ps.Count = 2 && not (isNull ps[1].Type) && ps[1].Type.ToString().EndsWith "EventArgs"
-                  if not handler then yield at "async-void" n
+                  if not handler then yield at LintRule.AsyncVoid n
               if m.Modifiers |> Seq.exists (fun t -> t.Text = "public") then
                   let documented =
                       m.GetLeadingTrivia () |> Seq.exists (fun t -> t.IsKind SyntaxKind.SingleLineDocumentationCommentTrivia || t.IsKind SyntaxKind.MultiLineDocumentationCommentTrivia)
-                  if not documented then yield at "missing-docstring" n
+                  if not documented then yield at LintRule.MissingDocstring n
           | :? InvocationExpressionSyntax as i ->
               let callee = i.Expression.ToString ()
-              if callee = "GC.Collect" || callee = "System.GC.Collect" then yield at "gc-collect" n
+              if callee = "GC.Collect" || callee = "System.GC.Collect" then yield at LintRule.GcCollect n
               match i.Expression with
               | :? MemberAccessExpressionSyntax as m when i.ArgumentList.Arguments.Count = 0 ->
                   let blocking =
                       m.Name.Identifier.Text = "Wait"
                       || m.Name.Identifier.Text = "GetResult" && m.Expression.ToString().EndsWith "GetAwaiter()"
-                  if blocking then yield at "blocking-wait" n
+                  if blocking then yield at LintRule.BlockingWait n
               | _ -> ()
           | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
-              if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at "bool-literal-comparison" n
-              if comparesCountWithNone b then yield at "count-for-any" n
-          | :? BinaryExpressionSyntax as b when comparesCountWithNone b -> yield at "count-for-any" n
+              if isBoolLiteral b.Left || isBoolLiteral b.Right then yield at LintRule.BoolLiteralComparison n
+              if comparesCountWithNone b then yield at LintRule.CountForAny n
+          | :? BinaryExpressionSyntax as b when comparesCountWithNone b -> yield at LintRule.CountForAny n
           | :? AssignmentExpressionSyntax as a when a.IsKind SyntaxKind.AddAssignmentExpression && inLoopBody n && isStringValue a.Right ->
-              yield at "string-concat-in-loop" n
+              yield at LintRule.StringConcatInLoop n
           | _ -> () ]
     @ Lint.commentedOutCode path looksLikeCode (lineComments root)
 

@@ -108,7 +108,7 @@ let tests =
             let r = Core.analyzeFiles [ "A.cs", source ] Core.defaultOptions
             Check.equal (r.Queue |> List.map _.Name) [ "A.N" ] "M's params violation is ignored"
             let r = Core.analyzeFiles [ "A.cs", source.Replace ("ignore params", "ignore lines") ] Core.defaultOptions
-            Check.contains (r.Lints |> List.map _.Rule) "redundant-ignore" "a marker that covers nothing"
+            Check.contains (r.Lints |> List.map _.Rule.Key) "redundant-ignore" "a marker that covers nothing"
         }
         test "thresholds come from the options" {
             let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "params" "warning" 0.0 }

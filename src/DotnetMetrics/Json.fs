@@ -282,7 +282,7 @@ let private report (r: AnalysisResult) =
                 "unreferenced_public", arr (r.Cleanup.UnusedPublic |> Seq.map (fun c -> namedPlace c.Path c.Name c.Line)) ]
           "lints",
           arr (r.Lints |> Seq.map (fun l ->
-              obj [ "path", str l.Path; "line", int' l.Line; "column", int' l.Column; "rule", str l.Rule; "level", str l.Level; "message", str l.Message ]))
+              obj [ "path", str l.Path; "line", int' l.Line; "column", int' l.Column; "rule", str l.Rule.Key; "level", str l.Level.Key; "message", str l.Message ]))
           "since_baseline",
           (match r.SinceBaseline with
            | None -> Null

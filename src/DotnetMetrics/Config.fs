@@ -25,7 +25,7 @@ type Config =
       ApiNamespaces: string list
       ApiPaths: string list
       Thresholds: ThresholdOverrides
-      Linters: Map<string, string>
+      Linters: Map<LintRule, LintLevel>
       AssertionPatterns: string list option
       ExtraTestAttributes: string list
       /// Where test run results (.trx) are, relative to the analyzed directory.
@@ -110,7 +110,7 @@ let private thresholds root : Result<ThresholdOverrides, string list> =
             | ps -> Error (ps |> List.map (fun p -> "thresholds: " + p))
     | Some _ -> Error [ "thresholds should be an object" ]
 
-let private linters root : Result<Map<string, string>, string list> =
+let private linters root : Result<Map<LintRule, LintLevel>, string list> =
     match property root "linters" with
     | None -> Ok Map.empty
     | Some v when v.ValueKind = JsonValueKind.Object ->
@@ -120,9 +120,7 @@ let private linters root : Result<Map<string, string>, string list> =
         pairs
         >>= fun pairs ->
             let own = Map.ofList pairs
-            match Lint.configProblems own with
-            | [] -> Ok own
-            | ps -> Error ps
+            Lint.parseLevels own
     | Some _ -> Error [ "linters should be an object" ]
 
 let private keys (root: JsonElement) : Result<unit, string list> =

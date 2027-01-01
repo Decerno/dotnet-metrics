@@ -50,12 +50,12 @@ type Format =
     | HtmlFormat
     | SarifFormat
 
+type GitOptions = { Days: int; Commits: int }
+
 type Options =
     { Format: Format option
       Top: int
-      Days: int
-      Commits: int
-      Git: bool
+      Git: GitOptions option
       Gitignore: bool
       IncludeTests: bool
       IncludeGenerated: bool
@@ -65,15 +65,14 @@ type Options =
       ConfigFile: string option
       Baseline: string option
       Trx: string option
-      Paths: string list
-      Help: bool }
+      Paths: string list }
+
+type Command = Help | Analyze of Options
 
 let private defaults =
     { Format = None
       Top = Report.defaultTop
-      Days = 90
-      Commits = 500
-      Git = true
+      Git = Some { Days = 90; Commits = 500 }
       Gitignore = true
       IncludeTests = false
       IncludeGenerated = false
@@ -83,8 +82,7 @@ let private defaults =
       ConfigFile = None
       Baseline = None
       Trx = None
-      Paths = []
-      Help = false }
+      Paths = [] }
 
 let private formatOf =
     function
@@ -98,15 +96,15 @@ let private count (text: string) =
     if not (isNull text) && text <> "" && text |> String.forall Char.IsDigit then tryParse text else None
 
 /// The options args ask for, or what makes no sense in them.
-let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> =
+let rec parseArgs (opts: Options) (args: string list) : Result<Command, string> =
     let value (parse: string -> 'a option) error (set: 'a -> Options) (rest: string list) =
         match rest with
         | v :: more when not (v.StartsWith "--") -> parse v |> Option.toResultWith error >>= fun x -> parseArgs (set x) more
         | _ -> Error error
     match args with
-    | [] -> Ok { opts with Paths = List.rev opts.Paths }
-    | ("-h" | "--help") :: _ -> Ok { opts with Help = true }
-    | "--no-git" :: rest -> parseArgs { opts with Git = false } rest
+    | [] -> Ok (Analyze { opts with Paths = List.rev opts.Paths })
+    | ("-h" | "--help") :: _ -> Ok Help
+    | "--no-git" :: rest -> parseArgs { opts with Git = None } rest
     | "--no-gitignore" :: rest -> parseArgs { opts with Gitignore = false } rest
     | ("--include-tests" | "--duplicates-in-tests") :: rest -> parseArgs { opts with IncludeTests = true } rest
     | "--include-generated" :: rest -> parseArgs { opts with IncludeGenerated = true } rest
@@ -115,8 +113,8 @@ let rec parseArgs (opts: Options) (args: string list) : Result<Options, string> 
     | "--format" :: rest ->
         value (fun v -> if v = "htm" then None else formatOf v) "--format takes md, json, html or sarif" (fun f -> { opts with Format = Some f }) rest
     | "--top" :: rest -> value count "--top takes a number" (fun n -> { opts with Top = n }) rest
-    | "--days" :: rest -> value count "--days takes a number" (fun n -> { opts with Days = n }) rest
-    | "--commits" :: rest -> value count "--commits takes a number" (fun n -> { opts with Commits = n }) rest
+    | "--days" :: rest -> value count "--days takes a number" (fun n -> { opts with Git = opts.Git |> Option.map (fun git -> { git with Days = n }) }) rest
+    | "--commits" :: rest -> value count "--commits takes a number" (fun n -> { opts with Git = opts.Git |> Option.map (fun git -> { git with Commits = n }) }) rest
     | "--exclude" :: rest -> value Some "--exclude takes a glob" (fun g -> { opts with Exclude = opts.Exclude @ [ g ] }) rest
     | "--config" :: rest -> value Some "--config takes a file" (fun f -> { opts with ConfigFile = Some f }) rest
     | "--baseline" :: rest -> value Some "--baseline takes a file" (fun f -> { opts with Baseline = Some f }) rest
@@ -195,14 +193,15 @@ let private analyze (dir: string) (config: Config.Config) opts testRuns unread =
             Abstractions = opts.Abstractions
             Semantic = opts.Semantic || config.Semantic
             Thresholds = config.Thresholds
-            Linters = config.Linters
-            Days = opts.Days }
+            Linters = config.Linters }
     let core =
-        if opts.Git then
+        match opts.Git with
+        | None -> core
+        | Some git ->
             { core with
-                Changes = Git.changes dir opts.Days
-                History = Git.history dir opts.Commits (Core.codePath { core with TestProjects = Core.testProjects dir }) }
-        else core
+                Days = git.Days
+                Changes = Git.changes dir git.Days
+                History = Git.history dir git.Commits (Core.codePath { core with TestProjects = Core.testProjects dir }) }
     Core.analyzeDir dir core
 
 let private readBaseline path =
@@ -212,9 +211,9 @@ let private readBaseline path =
 let run (args: string list) : Outcome =
     match parseArgs defaults args with
     | Error e -> badUsage e
-    | Ok opts when opts.Help -> { Exit = 0; Out = Some usage; Err = None }
-    | Ok opts when opts.Paths.Length > 2 -> badUsage "at most a directory and an output file"
-    | Ok opts ->
+    | Ok Help -> { Exit = 0; Out = Some usage; Err = None }
+    | Ok (Analyze opts) when opts.Paths.Length > 2 -> badUsage "at most a directory and an output file"
+    | Ok (Analyze opts) ->
         let dir = opts.Paths |> List.tryHead |> Option.defaultValue "."
         let out = opts.Paths |> List.tryItem 1
         let before = opts.Baseline |> Option.map readBaseline

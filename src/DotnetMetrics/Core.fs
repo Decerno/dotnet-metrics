@@ -177,7 +177,7 @@ type Options =
       /// Look for abstraction opportunities.
       Abstractions: bool
       Thresholds: ThresholdOverrides
-      Linters: Map<string, string>
+      Linters: Map<LintRule, LintLevel>
       Changes: Map<string, int> option
       Days: int
       History: Commit list option

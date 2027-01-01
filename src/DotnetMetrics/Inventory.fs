@@ -114,12 +114,12 @@ let cases (patterns: string list) (refers: Map<string * int * int, Place list>) 
 /// without a reason; and calls that assert a constant or sleep.
 let private testLints isAssertion language path (fn: FunctionMetrics) (t: TestFacts) asserts =
     let at (line, column) rule = Lint.finding path line column rule
-    [ if t.Empty then at (fn.Line, fn.Column) "empty-test"
-      elif not asserts && not t.ChecksResult then at (fn.Line, fn.Column) "test-without-assertion"
-      if t.Skip = Some { Reason = None } then at (fn.Line, fn.Column) "skipped-without-reason"
+    [ if t.Empty then at (fn.Line, fn.Column) LintRule.EmptyTest
+      elif not asserts && not t.ChecksResult then at (fn.Line, fn.Column) LintRule.TestWithoutAssertion
+      if t.Skip = Some { Reason = None } then at (fn.Line, fn.Column) LintRule.SkippedWithoutReason
       for c in t.Invocations do
-          if isAssertion c && vacuous language c then at c.Start "vacuous-assertion"
-          if sleeps language c then at c.Start "sleep-in-test" ]
+          if isAssertion c && vacuous language c then at c.Start LintRule.VacuousAssertion
+          if sleeps language c then at c.Start LintRule.SleepInTest ]
     |> List.distinct
 
 /// The files with each test's lint findings added.

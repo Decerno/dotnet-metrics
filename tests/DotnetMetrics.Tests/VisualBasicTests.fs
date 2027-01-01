@@ -233,7 +233,7 @@ let tests =
                   $"Do Until {four}\n        Loop"
                   $"Do\n        Loop While {four}"
                   $"Dim n = If({four}, 1, 2)" ] do
-                Check.equal (lints body |> List.map _.Rule) [ "complex-condition" ] body
+                Check.equal (lints body |> List.map _.Rule.Key) [ "complex-condition" ] body
             Check.stringContains (lints $"If {four} Then Return 1" |> List.exactlyOne).Message "4 logical operators" ""
             for body in
                 [ "If a AndAlso b OrElse c AndAlso d Then Return 1"
@@ -244,7 +244,7 @@ let tests =
         test "a run of comments that reads as code is commented-out code" {
             let lints (comments: string list) =
                 let body = comments |> List.map (fun c -> "        " + c + "\n") |> String.concat ""
-                (vb ("Class A\n    Sub F()\n" + body + "        G()\n    End Sub\nEnd Class\n")).Lints |> List.map (fun l -> l.Rule, l.Line)
+                (vb ("Class A\n    Sub F()\n" + body + "        G()\n    End Sub\nEnd Class\n")).Lints |> List.map (fun l -> l.Rule.Key, l.Line)
             Check.equal (lints [ "' Dim total = Compute()"; "' If total > 0 Then"; "'     Send(total)"; "' End If" ]) [ "commented-out-code", 3 ] "one finding per run"
             for code in [ "' Console.WriteLine(total)"; "' total = 0"; "REM Return Compute()"; "' If ready Then"; "' Next" ] do
                 Check.equal (lints [ code ]) [ "commented-out-code", 3 ] code

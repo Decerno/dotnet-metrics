@@ -141,12 +141,12 @@ let tests =
             Check.isTrue (hash [ csharpTests ] <> hash [ path, text.Replace ("{ Make(); }", "{ Make(); Make(); }") ]) "this one changed"
         }
         test "a test without assertions is a lint finding an ignore marker can leave out" {
-            let rules (r: AnalysisResult) = r.Lints |> List.filter (fun l -> l.Rule = "test-without-assertion") |> List.map (fun l -> l.Path, l.Line)
+            let rules (r: AnalysisResult) = r.Lints |> List.filter (fun l -> l.Rule.Key = "test-without-assertion") |> List.map (fun l -> l.Path, l.Line)
             Check.equal (rules (analyze [ csharpTests ])) [ "tests/OrderTests.cs", 17 ] "Smoke"
             let path, text = csharpTests
             let ignored = text.Replace ("    [Fact]\n    public void Smoke", "    // dotnet-metrics:ignore test-without-assertion\n    [Fact]\n    public void Smoke")
             Check.isEmpty (rules (analyze [ path, ignored ])) "the marker covers it"
-            let off = Core.analyzeFiles [ csharpTests ] { Core.defaultOptions with Linters = Map [ "test-without-assertion", "off" ] }
+            let off = Core.analyzeFiles [ csharpTests ] { Core.defaultOptions with Linters = Map [ LintRule.TestWithoutAssertion, LintLevel.Off ] }
             Check.isEmpty (rules off) "turned off"
         }
         test "the assertion patterns come from the config when it sets them" {
@@ -209,7 +209,7 @@ End Namespace
         test "two tests on one line keep their own links and lint findings" {
             let r = analyze [ production; "tests/OneLine.cs", "public class OneLine { [Fact] public void A() { new Order().Cancel(); Assert.True(done); } [Fact] public void B() { new Order().Total(1m); } }" ]
             Check.equal ((caseNamed r "OneLine.A").Refers |> List.map _.Name, (caseNamed r "OneLine.B").Refers |> List.map _.Name) ([ "Order.Cancel" ], [ "Order.Total" ]) ""
-            Check.equal (r.Lints |> List.filter (fun l -> l.Rule = "test-without-assertion") |> List.map (fun l -> l.Line, l.Column)) [ 1, 92 ] "B only"
+            Check.equal (r.Lints |> List.filter (fun l -> l.Rule.Key = "test-without-assertion") |> List.map (fun l -> l.Line, l.Column)) [ 1, 92 ] "B only"
         }
         test "a test reaches code through helpers in other test files" {
             let builder = "src/Builder.cs", "public class Builder { public Builder Build() { return this; } public void Ship() { } }"
