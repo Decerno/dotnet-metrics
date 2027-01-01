@@ -366,7 +366,7 @@ let private nearDuplicates (limits: Limits) candidates =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Compression.Place = place; Compression.Language = f.Language; Compression.Tokens = fn.Tokens } ]
         limits.MaxDistance
-        (fun language -> int (if language = SourceLanguage.FSharp then limits.FSharpDuplicateTokens else limits.DuplicateTokens))
+        (Compression.minimumTokens limits >> int)
 
 /// Window matches name particular lines. Whole-definition matches also
 /// reach short or low-entropy code. Pair a repeated body with one reference

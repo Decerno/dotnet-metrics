@@ -18,6 +18,11 @@ module DotnetMetrics.Compression
 let maxDistance = 0.35
 let minTokens = 40
 let minTokensFSharp = 30
+let minimumTokens (limits: Limits) =
+    function
+    | SourceLanguage.FSharp -> limits.FSharpDuplicateTokens
+    | SourceLanguage.CSharp | SourceLanguage.VisualBasic -> limits.DuplicateTokens
+
 let minShared = 0.12
 
 let tokenText (tokens: string list) = String.concat " " tokens

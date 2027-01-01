@@ -12,6 +12,7 @@ From Scott Wlaschin's *Domain Modeling Made Functional* and Edwin Brady's *Type-
 - **Derive dependent values.** Store the facts that determine the answer. `Coupling.Counts` derives instability and its band from incoming and outgoing dependency counts.
 - **Keep independent classifications separate.** A name can look local to a clone window yet refer to a field outside a local's scope. `BodyToken.Window` tells the window how to count it. `BodyToken.Role` records what it means at that occurrence.
 - **Give each stage its own type.** `Core.measure` returns a `MeasuredFile`. `Core.linkFiles` adds project context, including coupling, to produce `FileMetrics`. Don't invent placeholder values for a later pass to replace.
+- **One owner per decision.** When two parts of the program must change together because they encode the same rule, give that rule one owner. Share the decision even when the implementations look different. For example, queue scoring and the threshold table both use the boundaries in `Rules.fs`.
 - **Decide once and keep the answer.** Interpret syntax, names, command-line arguments and JSON at the boundary. Match on domain types inside the analysis and convert to external labels when writing output. Preserve unfamiliar input where compatibility requires it, as `QueueKind.UnknownBaselineKind` does. Don't resolve the same name again in each rule.
 - **Write total functions.** Match every case of our own unions without `| _ ->`, so that a new case fails the build. For an ordinary enum, match each named value and let the wildcard raise. For flags, check for unknown bits and accept valid combinations even when they have no name. Syntax trees have too many kinds to name: there the wildcard still visits the children and answers "unknown", which gives no finding or, for effects, may do anything. A failure the caller should handle is an `Option` or a `Result`; only what fails a whole file, as `LargeStack.guard` does, is an exception.
 - **Compute values, then combine them.** A stage is a function from one type to the next, and a whole's result is made from its parts' results. In a tree walker, collect them in one local buffer: a list per level is quadratic. Keep files, git and MSBuild at the edges, out of the analysis.
@@ -23,11 +24,9 @@ From Scott Wlaschin's *Domain Modeling Made Functional* and Edwin Brady's *Type-
 - **Hashing:** a hash that must be stable across processes goes through `Fnv` (`src/DotnetMetrics/Fnv.fs`, 64-bit FNV-1a). `String.GetHashCode` changes from run to run. Don't write the FNV constants out again.
 - **Normalized tokens:** `Syntax.normalize` (near-duplicates, compression) and `Syntax.bodyTokens` (clone windows) share `Syntax.literals`, which folds the pieces of one string literal into one. Change string handling there, once.
 - **Per-language thresholds:** a threshold that differs by language is a key with a language suffix, such as `clones.min-shared-windows-vb` or `duplicates.min-tokens-fsharp`. Each needs:
-  - a default and a check in `Thresholds.fs`;
-  - a `following` line in `Thresholds.withDefaults`, so a config that sets only the base key scales the language's value in proportion to the defaults;
-  - one function giving the key and default by language, like `Clones.sharedWindows`.
-
-  Known exception: near-duplicates still pick `min-tokens-fsharp` inline in `Core.fs`. Give it such a function if you add another language to it.
+  - a typed default in `Thresholds.initial` and a field in `Thresholds.settings` that validates, reads and writes it
+  - `following` on that field so a base override scales the language-specific default unless explicitly set
+  - one language selector in the consuming module, such as `Clones.sharedWindows` or `Compression.minimumTokens`
 
 - **Deep syntax trees:** a generated table or long block nests tens of thousands of levels, and a stack overflow kills the whole run. Each file is analyzed on `LargeStack.run`'s 256 MB stack. A new recursive walker calls `LargeStack.guard ()` once per level, so a tree too deep even for that fails only its file. It also must not build a list per level, which is quadratic on a long block (see `FSharpLang.gather`).
 
