@@ -521,8 +521,62 @@ type FileMetrics =
       Ignores: IgnoreMarker list
       Lints: LintFinding list }
 
+/// Only these function metrics have thresholds and suggested actions.
+[<RequireQualifiedAccess>]
+type FunctionRule =
+    | Cyclomatic
+    | Cognitive
+    | Nesting
+    | Lines
+    | Params
+    | Maintainability
+
+    member rule.Key =
+        match rule with
+        | FunctionRule.Cyclomatic -> "cyclomatic"
+        | FunctionRule.Cognitive -> "cognitive"
+        | FunctionRule.Nesting -> "nesting"
+        | FunctionRule.Lines -> "lines"
+        | FunctionRule.Params -> "params"
+        | FunctionRule.Maintainability -> "maintainability"
+
+    static member All =
+        [ FunctionRule.Cyclomatic; FunctionRule.Cognitive; FunctionRule.Nesting
+          FunctionRule.Lines; FunctionRule.Params; FunctionRule.Maintainability ]
+
+[<RequireQualifiedAccess>]
+type QueueRule =
+    | Function of FunctionRule
+    | Hotspot
+    | FileLines
+    | Efferent
+
+    member rule.Key =
+        match rule with
+        | QueueRule.Function metric -> metric.Key
+        | QueueRule.Hotspot -> "hotspot"
+        | QueueRule.FileLines -> "file-lines"
+        | QueueRule.Efferent -> "efferent"
+
+/// Call graph figures appear in the report without breaking a rule.
+[<RequireQualifiedAccess>]
+type QueueMetric =
+    | Checked of FunctionRule
+    | FanIn
+    | FanOut
+    | Reach
+    | UnknownBaselineMetric of string
+
+    member metric.Key =
+        match metric with
+        | QueueMetric.Checked rule -> rule.Key
+        | QueueMetric.FanIn -> "fan-in"
+        | QueueMetric.FanOut -> "fan-out"
+        | QueueMetric.Reach -> "reach"
+        | QueueMetric.UnknownBaselineMetric key -> key
+
 type Violation =
-    { Rule: string
+    { Rule: QueueRule
       Value: float
       Limit: float
       Band: Band }
@@ -547,7 +601,7 @@ type QueueEntry =
       Line: int
       EndLine: int
       /// Metric name and value, in display order; absent metrics are left out.
-      Metrics: (string * float) list
+      Metrics: (QueueMetric * float) list
       Changes: int option
       Violations: Violation list
       Severity: Band
@@ -742,7 +796,7 @@ type CleanupCandidates =
 type Change =
     { Entry: QueueEntry
       BeforeScore: float
-      Changed: (string * (float * float)) list }
+      Changed: (QueueMetric * (float * float)) list }
 
 type SinceBaseline =
     { Fixed: QueueEntry list

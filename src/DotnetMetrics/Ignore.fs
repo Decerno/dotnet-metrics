@@ -26,8 +26,8 @@ let private siftQueue (entries: QueueEntry list) (ignores: Map<string, IgnoreMar
     |> List.fold
         (fun (kept, used) e ->
             let rules = e.Violations |> List.map _.Rule |> Set.ofList
-            let hits = Map.tryFind e.Path ignores |> Option.defaultValue [] |> List.filter (fun m -> rules |> Set.exists (covers m e.Line))
-            let covered = if hits |> List.exists (fun m -> m.Rules.IsNone) then rules else hits |> List.choose _.Rules |> Set.unionMany |> Set.intersect rules
+            let hits = Map.tryFind e.Path ignores |> Option.defaultValue [] |> List.filter (fun m -> rules |> Set.exists (fun rule -> covers m e.Line rule.Key))
+            let covered = rules |> Set.filter (fun rule -> hits |> List.exists (fun m -> covers m e.Line rule.Key))
             let left = if covered.IsEmpty then Some e else Queue.withoutRules e covered
             (match left with Some l -> l :: kept | None -> kept), hits |> List.fold (fun u m -> Set.add (markerId e.Path m) u) used)
         ([], Set.empty)

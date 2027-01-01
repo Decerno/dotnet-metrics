@@ -31,33 +31,35 @@ let private lines (xs: string seq) = String.concat "" xs
 
 // --- the queue ------------------------------------------------------------
 
-let private metricLabels: (string * (string -> string)) list =
-    [ "cyclomatic", sprintf "CC %s"
-      "cognitive", sprintf "cognitive %s"
-      "nesting", sprintf "nesting %s"
-      "lines", (fun v -> v + (if v = "1" then " line" else " lines"))
-      "params", (fun v -> v + (if v = "1" then " param" else " params"))
-      "maintainability", sprintf "MI %s" ]
+let functionFigures (e: QueueEntry) =
+    let broken = e.Violations |> List.map _.Rule |> Set.ofList
+    [ for rule in FunctionRule.All do
+          let v = Queue.metric (QueueMetric.Checked rule) e |> fmtOpt
+          let text =
+              match rule with
+              | FunctionRule.Cyclomatic -> "CC " + v
+              | FunctionRule.Cognitive -> "cognitive " + v
+              | FunctionRule.Nesting -> "nesting " + v
+              | FunctionRule.Lines -> v + (if v = "1" then " line" else " lines")
+              | FunctionRule.Params -> v + (if v = "1" then " param" else " params")
+              | FunctionRule.Maintainability -> "MI " + v
+          yield text, broken.Contains (QueueRule.Function rule) ]
 
 let reachFigure (e: QueueEntry) =
-    match Queue.metric "reach" e with
+    match Queue.metric QueueMetric.Reach e with
     | Some r when r > 0.0 -> $", reach {fmt r}"
     | _ -> ""
 
-let private functionFigures (e: QueueEntry) =
-    let broken = e.Violations |> List.map _.Rule |> Set.ofList
-    let parts =
-        metricLabels
-        |> List.map (fun (k, label) ->
-            let text = label (Queue.metric k e |> fmtOpt)
-            if broken.Contains k then $"**{text}**" else text)
+let private markdownFigures e =
+    let parts = functionFigures e |> List.map (fun (text, broken) -> if broken then $"**{text}**" else text)
     String.concat ", " parts + reachFigure e
 
 let fileFigure (v: Violation) =
     match v.Rule with
-    | "hotspot" -> $"**risk {fmt v.Value}**"
-    | "file-lines" -> $"**{fmt v.Value} source lines**"
-    | _ -> $"**{fmt v.Value} dependencies**"
+    | QueueRule.Hotspot -> $"**risk {fmt v.Value}**"
+    | QueueRule.FileLines -> $"**{fmt v.Value} source lines**"
+    | QueueRule.Efferent -> $"**{fmt v.Value} dependencies**"
+    | QueueRule.Function rule -> $"**{rule.Key} {fmt v.Value}**"
 
 let private location (e: QueueEntry) = if e.Kind = QueueKind.File then "" else $" ({e.Path}:{e.Line}-{e.EndLine})"
 
@@ -67,7 +69,7 @@ let private changesNote (e: QueueEntry) =
     | _ -> ""
 
 let private queueLine i (e: QueueEntry) =
-    let figures = if e.Kind = QueueKind.File then e.Violations |> List.map fileFigure |> String.concat ", " else functionFigures e
+    let figures = if e.Kind = QueueKind.File then e.Violations |> List.map fileFigure |> String.concat ", " else markdownFigures e
     let actions = String.concat " " e.Actions
     $"{i + 1}. **{Rules.bandName e.Severity}** {code e.Name}{location e}: {figures}{changesNote e}. {actions}\n"
 
@@ -83,7 +85,7 @@ let renderQueue (entries: QueueEntry list) top =
 let private scoreMove (c: Change) =
     let changed =
         if c.Changed.IsEmpty then ""
-        else " (" + (c.Changed |> List.sortBy fst |> List.map (fun (k, (a, b)) -> $"{k} {fmt a} → {fmt b}") |> String.concat ", ") + ")"
+        else " (" + (c.Changed |> List.sortBy (fun (k, _) -> k.Key) |> List.map (fun (k, (a, b)) -> $"{k.Key} {fmt a} → {fmt b}") |> String.concat ", ") + ")"
     $"- {code c.Entry.Name}{location c.Entry}: score {fmt c.BeforeScore} → {fmt c.Entry.Score}{changed}\n"
 
 let private namedEntry (e: QueueEntry) = $"- {code e.Name}{location e}\n"

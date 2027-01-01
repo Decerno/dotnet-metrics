@@ -84,17 +84,8 @@ let private sinceBaselineSection (since: SinceBaseline option) =
               (if rows.IsEmpty then none else table sortable [ "Status"; "Name"; "Where"; "Score before"; "Score now" ] rows) ]
 
 let private functionFigures (e: QueueEntry) =
-    let broken = e.Violations |> List.map _.Rule |> Set.ofList
-    let labels = [ "cyclomatic", "CC "; "cognitive", "cognitive "; "nesting", "nesting "; "lines", ""; "params", ""; "maintainability", "MI " ]
-    let figure (k, prefix) =
-        let v = Queue.metric k e |> Report.fmtOpt
-        let text =
-            match k with
-            | "lines" -> v + (if v = "1" then " line" else " lines")
-            | "params" -> v + (if v = "1" then " param" else " params")
-            | _ -> prefix + v
-        if broken.Contains k then el "strong" [ t text ] else t text
-    Many ((labels |> List.map figure |> List.collect (fun n -> [ t ", "; n ]) |> List.tail) @ [ t (Report.reachFigure e) ])
+    let figure (text, broken) = if broken then el "strong" [ t text ] else t text
+    Many ((Report.functionFigures e |> List.map figure |> List.collect (fun n -> [ t ", "; n ]) |> List.tail) @ [ t (Report.reachFigure e) ])
 
 let private queueItem (e: QueueEntry) =
     let severity = Rules.bandName e.Severity
