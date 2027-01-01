@@ -47,8 +47,8 @@ let load (files: string list) : Checked * int =
                 let p, language, framework = restored[i]
                 results[i] <- framework |> Result.bind (evaluate ItsFiles language p))
             |> ignore
-            let failed = results |> Seq.choose (function Error f -> Some f | Ok _ -> None) |> List.ofSeq
-            let ok, more = results |> Seq.choose (function Ok e -> Some e | Error _ -> None) |> List.ofSeq |> withFrameworks
+            let evaluated, failed = FSharpPlus.Result.partition (List.ofArray results)
+            let ok, more = withFrameworks evaluated
             ok, failed @ more)
     let ok, unreferenced = checkable evaluated
     let found =

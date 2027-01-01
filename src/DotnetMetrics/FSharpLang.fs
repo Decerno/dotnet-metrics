@@ -197,15 +197,11 @@ let private isPrivateBinding (SynBinding (accessibility = access; headPat = head
     | Some (SynAccess.Private _) -> true
     | _ -> false
 
-let private overrides (SynBinding (valData = SynValData (memberFlags = flags))) =
-    match flags with
-    | Some f -> f.IsOverrideOrExplicitImpl
-    | None -> false
+let private overrides (SynBinding (valData = SynValData (memberFlags = flags))) = flags |> Option.exists _.IsOverrideOrExplicitImpl
 
 let private isProperty (SynBinding (valData = SynValData (memberFlags = flags))) =
-    match flags with
-    | Some f -> f.MemberKind <> SynMemberKind.Member && f.MemberKind <> SynMemberKind.Constructor && f.MemberKind <> SynMemberKind.ClassConstructor
-    | None -> false
+    flags |> Option.exists (fun f ->
+        f.MemberKind <> SynMemberKind.Member && f.MemberKind <> SynMemberKind.Constructor && f.MemberKind <> SynMemberKind.ClassConstructor)
 
 // --- expressions ----------------------------------------------------------
 
@@ -395,9 +391,7 @@ let private isModule (t: Type) =
     t.GetCustomAttributes<CompilationMappingAttribute> () |> Seq.exists (fun a -> a.SourceConstructFlags = SourceConstructFlags.Module)
 
 let private sourceName (m: MemberInfo) =
-    match Option.ofObj (m.GetCustomAttribute<CompilationSourceNameAttribute> ()) with
-    | Some a -> a.SourceName
-    | None -> m.Name
+    Option.ofObj (m.GetCustomAttribute<CompilationSourceNameAttribute> ()) |> option _.SourceName m.Name
 
 let private core = typeof<option<int>>.Assembly
 
@@ -448,9 +442,8 @@ let private coreTaking =
              let types = m.GetParameters () |> Array.map _.ParameterType |> List.ofArray
              // compiled, an argument that is a tuple is a parameter for each of its parts
              let sizes =
-                 match Option.ofObj (m.GetCustomAttribute<CompilationArgumentCountsAttribute> ()) with
-                 | Some counts -> List.ofSeq counts.Counts
-                 | None -> List.replicate types.Length 1
+                 Option.ofObj (m.GetCustomAttribute<CompilationArgumentCountsAttribute> ())
+                 |> option (fun counts -> List.ofSeq counts.Counts) (List.replicate types.Length 1)
              let starts = sizes |> List.scan (+) 0
              { Count = sizes.Length
                Functions =
@@ -647,9 +640,8 @@ let rec private writtenOut (known: Collections.Generic.IReadOnlyDictionary<strin
     seq {
         LargeStack.guard ()
         let inScope =
-            match known.TryGetValue (List.head path) with
-            | true, named -> named |> List.filter (fun m -> Position.posGeq at m.Range.End && Position.posGeq m.ScopeEnd at)
-            | _ -> []
+            IReadOnlyDictionary.tryGetValue (List.head path) known
+            |> option (List.filter (fun m -> Position.posGeq at m.Range.End && Position.posGeq m.ScopeEnd at)) []
         for m in inScope do
             let full = m.Path @ List.tail path
             if m.Abbreviates then yield! writtenOut known m.Range.Start full else struct (full, Here)
@@ -709,9 +701,8 @@ let private undeclaredCallee (name: string) = if Char.IsLower name[0] then Funct
 /// The module-level declarations whose path ends with a qualified name, given
 /// innermost first.
 let private declaredUnder (qualified: Collections.Generic.IReadOnlyDictionary<string, (string list * Declaration) list>) (reversed: string list) =
-    match qualified.TryGetValue (List.head reversed) with
-    | true, named -> named |> List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)
-    | _ -> []
+    IReadOnlyDictionary.tryGetValue (List.head reversed) qualified
+    |> option (List.filter (fun (path, _) -> List.length path >= reversed.Length && List.truncate reversed.Length path = reversed)) []
 
 let private declaredAt (d: Declared) reversed = declaredUnder d.Qualified reversed |> List.map snd
 
@@ -722,10 +713,9 @@ let private declaredClass (d: Declared) found =
 /// ends with it, by the same precedence as calleeNamed's, else by its case.
 let private qualifiedCallee (d: Declared) (reversed: string list) =
     let found = declaredAt d reversed
-    found
-    |> List.tryPick (function DeclaredCase fields -> Some (UnionCase fields) | _ -> None)
-    |> Option.orElse (if List.contains DeclaredFunction found then Some Function else None)
-    |> Option.orElse (declaredClass d found)
+    List.tryPick (function DeclaredCase fields -> Some (UnionCase fields) | _ -> None) found
+    <|> (if List.contains DeclaredFunction found then Some Function else None)
+    <|> declaredClass d found
     |> Option.defaultWith (fun () -> undeclaredCallee (List.head reversed))
 
 let rec private calleeOf (d: Declared) (f: SynExpr) =
@@ -1180,9 +1170,8 @@ type private Spans<'t> (items: (range * 't) seq) =
     member _.At (position: SourcePosition) = around position.Line position.Column |> Option.map (fun (struct (_, _, x)) -> x)
     /// Does the range that tells what stands at a place lie within r?
     member _.IsWithin (r: range, position: SourcePosition) =
-        match around position.Line position.Column with
-        | Some (struct (start, stop, _)) -> start >= at r.StartLine r.StartColumn && stop <= at r.EndLine r.EndColumn
-        | None -> false
+        around position.Line position.Column
+        |> Option.exists (fun (struct (start, stop, _)) -> start >= at r.StartLine r.StartColumn && stop <= at r.EndLine r.EndColumn)
 
 /// Where each name declared other than as a field is visible.
 type private Binders = Collections.Generic.Dictionary<string, Spans<Bound>>
@@ -1379,10 +1368,7 @@ let private bindersIn (tree: ParsedInput) : Binders =
 
 /// What name stands for at a place; None where only a field or something
 /// outside the file declares it.
-let private boundAt (binders: Binders) name position =
-    match binders.TryGetValue name with
-    | true, spans -> spans.At position
-    | _ -> None
+let private boundAt (binders: Binders) name position = Dictionary.tryGetValue name binders >>= fun spans -> spans.At position
 
 /// What a name the file declares outside any body may stand for.
 [<Flags>]
@@ -1408,10 +1394,7 @@ type private Known =
       Owners: Set<string>
       Meanings: Collections.Generic.IReadOnlyDictionary<string, Meaning> }
 
-    member k.Meaning name =
-        match k.Meanings.TryGetValue name with
-        | true, m -> m
-        | _ -> Meaning.Unknown
+    member k.Meaning name = IReadOnlyDictionary.tryGetValue name k.Meanings |> Option.defaultValue Meaning.Unknown
 
     /// Does name stand for something that is no function, nor holds one?
     member k.HoldsNoFunction name =
@@ -1451,7 +1434,7 @@ and private isTypeName (f: SynExpr) =
 let private knownIn (tree: ParsedInput) : Known =
     let owners, meanings = Collections.Generic.HashSet<string> (), Collections.Generic.Dictionary<string, Meaning> ()
     let add (meaning: Meaning) (name: string) =
-        meanings[name] <- (match meanings.TryGetValue name with | true, m -> m ||| meaning | _ -> meaning)
+        meanings[name] <- Dictionary.tryGetValue name meanings |> option ((|||) meaning) meaning
     /// (|Even|_|) n defines Even, which binds what it is given like a case, but (|DivBy|_|) d n's DivBy is given d.
     let addPattern (SynBinding (headPat = head; expr = e)) =
         let takesOne =
@@ -2096,10 +2079,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
         | _ -> false
     /// How a function of FSharp.Core's takes its arguments.
     let takingOf (f: SynExpr) =
-        let find name =
-            match coreTaking.Value.TryGetValue name with
-            | true, taking -> Some taking
-            | _ -> None
+        let find name = Dictionary.tryGetValue name coreTaking.Value
         match bare f with
         | Path [ i ] when not (isBodyOwn i) && isCore i.idText -> find i.idText
         | Path ids when ids.Length > 1 && not (isBodyOwn ids.Head) ->
@@ -2118,10 +2098,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
             | f -> takingOf f |> Option.map (fun taking -> taking, given)
         start 0 f
     /// Does FSharp.Core's f call what it is given next?
-    let takesFunction (f: SynExpr) =
-        match applied f with
-        | Some (taking, given) -> taking.Functions.Contains given
-        | None -> false
+    let takesFunction (f: SynExpr) = applied f |> Option.exists (fun (taking, given) -> taking.Functions.Contains given)
     // parameters whose types tell that they hold no function
     let plain = lazy (parameters |> Seq.collect (typedNames (isDataType >> not)) |> Seq.filter (snd >> not) |> Seq.map fst |> Set.ofSeq)
     // the names the body calls, which hold functions, and the values that give
@@ -2325,11 +2302,9 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
         | Path [ i ] when i.idText.StartsWith "op_" -> plainOperators.Contains i.idText && isStandard i.idText
         | SynExpr.App (isInfix = true; funcExpr = Path [ op ]) -> plainOperators.Contains op.idText && isStandard op.idText
         | f ->
-            match applied f with
             // string or List.map string, but neither (|>), which calls what it
             // is given next, nor List.head handlers, which gives what it was given
-            | Some (taking, given) -> given < taking.Count && taking.Functions |> Set.forall (fun i -> i < given)
-            | None -> false
+            applied f |> Option.exists (fun (taking, given) -> given < taking.Count && taking.Functions |> Set.forall (fun i -> i < given))
     /// Tells what a function of FSharp.Core's may do when f gives it arg: call
     /// arg, or have given a function that is what gets it, as in List.head handlers 1.
     let gives (f: SynExpr) (arg: SynExpr) =
@@ -2569,10 +2544,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
             | SynExpr.Quote _ ->
                 b.RunsLater ()
                 Plain
-            | _ ->
-                match conducts.TryGetValue (caseOf e).Case with
-                | true, c -> c
-                | _ -> Unseen
+            | _ -> IReadOnlyDictionary.tryGetValue (caseOf e).Case conducts |> Option.defaultValue Unseen
         b.Conduct conduct
         if kept.Contains e then b.RunsLater ()
         if seenLast e then b.SeenLast ()
@@ -2654,9 +2626,8 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
                        | _ -> () ]
                  |> Set.ofList)
         let isItsOwn name position =
-            match binders.TryGetValue name with
-            | true, spans -> spans.IsWithin (whole, position) && not (given.Value.Contains name)
-            | _ -> false
+            Dictionary.tryGetValue name binders
+            |> Option.exists (fun spans -> spans.IsWithin (whole, position) && not (given.Value.Contains name))
         [ for struct (name, position) in names do if locals.Contains name && not (isItsOwn name position) then name ]
         |> List.distinct
         |> List.iter (place >> tell Access.Mutates)
@@ -2808,7 +2779,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
     and structural context (r: range option) (o: obj) =
         let elements = context.Sequence = SequenceKind.Elements
         let hole = context.Position = HolePosition.Replaceable
-        let node = b.Add (match r with Some range -> spanOf range | None -> ValueNone)
+        let node = b.Add (option spanOf ValueNone r)
         match o with
         | :? SynExpr as e -> effects.Enter e
         | :? SynBinding as binding -> effects.Bind binding
@@ -2930,10 +2901,7 @@ let private (|Qualified|_|) =
 /// Is body one call that passes on what it is given, applied or piped into?
 /// Applying a type of the file constructs it, which is no call.
 let private forwards (ctx: Context) (body: SynExpr) =
-    let useAt (i: Ident) =
-        match ctx.NameUses.TryGetValue (startPosition i.idRange) with
-        | true, said -> Some said
-        | _ -> None
+    let useAt (i: Ident) = Dictionary.tryGetValue (startPosition i.idRange) ctx.NameUses
     let rec isPath e =
         match e with
         | SynExpr.Ident _
@@ -3293,9 +3261,7 @@ let private outerNames (ctx: Context) (v: ValueTests) (e: SynExpr) =
     names, qualified
 
 let private isTestName (ctx: Context) (v: ValueTests) name =
-    match ctx.TestNames.TryFind name with
-    | Some makes -> makes
-    | None -> v.Forms.ContainsKey name || v.Others.Contains name
+    ctx.TestNames.TryFind name |> Option.defaultWith (fun () -> v.Forms.ContainsKey name || v.Others.Contains name)
 
 let private namesTests (ctx: Context) v e =
     let names, qualified = outerNames ctx v e
@@ -3339,10 +3305,7 @@ let private namingTogether (bs: SynBinding list) (ctx: Context) =
             |> Collections.Generic.Stack
         while pending.Count > 0 do
             for name in declaredNames (pending.Pop ()) do
-                if making.Add name then
-                    match users.TryGetValue name with
-                    | true, bs -> bs |> List.iter pending.Push
-                    | _ -> ()
+                if making.Add name then Dict.tryGetValue name users |> Option.iter (List.iter pending.Push)
         naming true making ctx
 
 /// ctx in and after a let of a module or class.
@@ -3522,7 +3485,7 @@ let private fields owner (repr: SynTypeDefnRepr) (ms: SynMemberDefn list) : Fiel
 let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typeInfo = SynComponentInfo (attributes = attrs; longId = ids; typeParams = typars); typeRepr = repr; members = ms)) =
     let name = longName ids
     let inner = if container = "" then name else container + "." + name
-    let arity = typars |> Option.map (fun (t: SynTyparDecls) -> t.TyparDecls.Length) |> Option.defaultValue 0
+    let arity = typars |> option (fun (t: SynTyparDecls) -> t.TyparDecls.Length) 0
     let ctx = { ctx with Types = ctx.Types @ [ (if arity > 0 then $"{name}`{arity}" else name) ]; TypeAttributes = ctx.TypeAttributes @ attributeUses (rangeText ctx.Lines) attrs }
     let reprMembers =
         match repr with
@@ -3531,9 +3494,8 @@ let private typeDefn ctx container (SynTypeDefn (implicitConstructor = ctor; typ
     let all = reprMembers @ ms
     let own = fields (String.concat "." (ctx.Namespace :: ctx.Types)) repr (Option.toList ctor @ all)
     let own =
-        match ctx.FieldsOf.TryGetValue own.Owner with
-        | true, before -> { own with Qualified = own.Qualified + before.Qualified }
-        | _ -> own
+        Dictionary.tryGetValue own.Owner ctx.FieldsOf
+        |> option (fun before -> { own with Qualified = own.Qualified + before.Qualified }) own
     ctx.FieldsOf[own.Owner] <- own
     let parameters =
         match ctor with
@@ -3664,10 +3626,7 @@ let rec private passesWhole name (e: SynExpr) =
 let private droppingCaught (SynMatchClause (pat = p; resultExpr = result)) =
     let name = caughtName p
     throwsIn result
-    |> List.filter (fun (t, canCarry) ->
-        match name with
-        | Some n -> not (passesWhole n t)
-        | None -> canCarry)
+    |> List.filter (fun (t, canCarry) -> name |> option (fun n -> not (passesWhole n t)) canCarry)
 
 /// The && and || in a condition, those in its lambdas left out.
 let rec private logicalCount (e: SynExpr) =

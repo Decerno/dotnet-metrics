@@ -1,7 +1,7 @@
 /// Halstead complexity metrics from operator and operand occurrences.
 module DotnetMetrics.Halstead
 
-let private log2 (x: float) = log x / log 2.0
+let log2 (x: float) = log x / log 2.0
 
 let calculate (operators: string list) (operands: string list) : HalsteadMeasures =
     let n1 = operators |> List.distinct |> List.length

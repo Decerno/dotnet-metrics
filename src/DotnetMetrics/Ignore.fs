@@ -6,32 +6,31 @@
 module DotnetMetrics.Ignore
 
 let private covers (m: IgnoreMarker) line rule =
-    m.Lines.FromLine <= line && line <= m.Lines.ToLine && (match m.Rules with None -> true | Some rs -> Set.contains rule rs)
+    m.Lines.FromLine <= line && line <= m.Lines.ToLine && Option.forall (Set.contains rule) m.Rules
 
 let private markerId path (m: IgnoreMarker) = path, m.Position
 
+/// What is left of the items, in their order, and the markers that covered any.
+let private sifted items = List.choose fst items, items |> List.collect snd |> Set.ofList
+
 let private sift (items: 'T list) (ignores: Map<string, IgnoreMarker list>) (place: 'T -> string * int) (rule: 'T -> string) =
     items
-    |> List.fold
-        (fun (kept, used) item ->
-            let path, line = place item
-            let markers = Map.tryFind path ignores |> Option.defaultValue [] |> List.filter (fun m -> covers m line (rule item))
-            if markers.IsEmpty then item :: kept, used
-            else kept, markers |> List.fold (fun u m -> Set.add (markerId path m) u) used)
-        ([], Set.empty)
-    |> fun (kept, used) -> List.rev kept, used
+    |> List.map (fun item ->
+        let path, line = place item
+        let markers = Map.tryFind path ignores |> Option.defaultValue [] |> List.filter (fun m -> covers m line (rule item))
+        (if markers.IsEmpty then Some item else None), List.map (markerId path) markers)
+    |> sifted
 
 let private siftQueue (entries: QueueEntry list) (ignores: Map<string, IgnoreMarker list>) =
     entries
-    |> List.fold
-        (fun (kept, used) e ->
-            let rules = e.Violations |> List.map _.Rule |> Set.ofList
-            let hits = Map.tryFind e.Path ignores |> Option.defaultValue [] |> List.filter (fun m -> rules |> Set.exists (fun rule -> covers m e.Line rule.Key))
-            let covered = rules |> Set.filter (fun rule -> hits |> List.exists (fun m -> covers m e.Line rule.Key))
-            let left = if covered.IsEmpty then Some e else Queue.withoutRules e covered
-            (match left with Some l -> l :: kept | None -> kept), hits |> List.fold (fun u m -> Set.add (markerId e.Path m) u) used)
-        ([], Set.empty)
-    |> fun (kept, used) -> List.rev kept, used
+    |> List.map (fun e ->
+        let rules = e.Violations |> List.map _.Rule |> Set.ofList
+        let hits =
+            Map.tryFind e.Path ignores |> Option.defaultValue []
+            |> List.filter (fun m -> rules |> Set.exists (fun rule -> covers m e.Line rule.Key))
+        let covered = rules |> Set.filter (fun rule -> hits |> List.exists (fun m -> covers m e.Line rule.Key))
+        (if covered.IsEmpty then Some e else Queue.withoutRules e covered), List.map (markerId e.Path) hits)
+    |> sifted
 
 /// The findings less what the files' markers cover, with a redundant-ignore
 /// lint for each marker that left nothing out.

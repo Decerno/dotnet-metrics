@@ -42,10 +42,7 @@ let private byRefIn (model: SemanticModel) =
                     settled[Roslyn.startPosition a] <- byRef && not (VisualBasic.passedACopy a)
             | None -> ()
         | _ -> ()
-    fun at ->
-        match settled.TryGetValue at with
-        | true, b -> Some b
-        | _ -> None
+    fun at -> FSharpPlus.Dictionary.tryGetValue at settled
 
 type private Language =
     { Name: string

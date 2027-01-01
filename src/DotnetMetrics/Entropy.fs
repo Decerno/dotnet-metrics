@@ -26,14 +26,12 @@ let private wordPattern = Regex ("[A-Z]+(?![a-z])|[A-Z]?[a-z]+", RegexOptions.Co
 let words (source: string) =
     wordPattern.Matches source |> Seq.map (fun m -> m.Value.ToLowerInvariant ()) |> List.ofSeq
 
-let private log2 (x: float) = log x / log 2.0
-
 let ofCounts (counts: int seq) =
     let counts = List.ofSeq counts
     let n = List.sum counts
     if n = 0 then 0.0
     else
-        -(counts |> List.sumBy (fun k -> let p = float k / float n in p * log2 p))
+        -(counts |> List.sumBy (fun k -> let p = float k / float n in p * Halstead.log2 p))
 
 let entropy (ws: string seq) = ws |> Seq.countBy id |> Seq.map snd |> ofCounts
 
@@ -47,12 +45,12 @@ let private fileSurprisal (total: Map<string, int>) nAll v (c: Map<string, int>)
             c
             |> Seq.sumBy (fun (KeyValue (w, k)) ->
                 let elsewhere = float (Map.find w total - k)
-                float k * -(log2 ((1.0 + elsewhere) / float (nAll - n + v))))
+                float k * -(Halstead.log2 ((1.0 + elsewhere) / float (nAll - n + v))))
         Some (bits / float n)
 
 /// Each file's surprisal against the other files; None under minWords.
 let surprisals (counts: Map<string, int> list) =
-    let total = counts |> List.fold (Map.unionWith (+)) Map.empty
+    let total = sum counts
     let nAll = total |> Map.values |> Seq.sum
     let v = Map.count total
     counts |> List.map (fileSurprisal total nAll v)

@@ -42,15 +42,14 @@ type private Loader () =
 
     /// The given analyzer of that name with the lowest version that will do.
     member private _.Elsewhere (name: AssemblyName) =
-        match given.TryGetValue name.Name with
-        | true, paths ->
+        FSharpPlus.Dictionary.tryGetValue name.Name given
+        |> Option.bind (fun paths ->
             paths
             |> Seq.map (fun path -> AssemblyName.GetAssemblyName(path).Version, path)
             |> Seq.filter (fun (version, _) -> isNull name.Version || version >= name.Version)
             |> Seq.sort
             |> Seq.tryHead
-            |> Option.map snd
-        | _ -> None
+            |> Option.map snd)
 
     member this.Load (path: string) : Assembly = this.Context(Path.GetDirectoryName path).LoadFromAssemblyPath path
 
@@ -125,7 +124,7 @@ type Runner () =
         let generators = built |> List.map reference |> List.collect (fun r -> List.ofSeq (r.GetGenerators compilation.Language)) |> ImmutableArray.CreateRange
         let unloaded =
             (missing |> List.map (fun path -> $"{Path.GetFileName path} isn't built"))
-            @ (built |> List.choose (fun path -> match loadFailures.TryGetValue path with | true, why -> Some why | _ -> None))
+            @ (built |> List.choose (fun path -> FSharpPlus.Dictionary.tryGetValue path loadFailures))
         if generators.IsEmpty then compilation, unloaded
         else
             let texts = parsed.AdditionalFiles |> Seq.map (fun f -> AdditionalFile (absolute f.Path) :> AdditionalText) |> ImmutableArray.CreateRange

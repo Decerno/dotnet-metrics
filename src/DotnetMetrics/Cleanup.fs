@@ -23,8 +23,6 @@ let private mentionsOf (counts: Map<string, int>) name = Map.tryFind name counts
 let private keyed language (counts: Map<string, int>) =
     counts |> Map.fold (fun acc k v -> let key = Syntax.nameKey language k in Map.add key (v + mentionsOf acc key) acc) Map.empty
 
-let private sum (maps: Map<string, int> seq) = maps |> Seq.fold (Map.unionWith (+)) Map.empty
-
 let private candidates (file: FileMetrics) isPrivate =
     if file.Context.Test then []
     else file.Functions |> List.filter (fun f -> candidateKinds.Contains f.Kind && f.Private = isPrivate && not f.Pinned)

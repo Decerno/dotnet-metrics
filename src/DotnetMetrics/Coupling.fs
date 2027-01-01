@@ -2,6 +2,8 @@
 /// afferent Ca what depends on it; instability is Ce / (Ce + Ca).
 module DotnetMetrics.Coupling
 
+open FSharpPlus
+
 let private grouped key value (edges: (string * string) seq) =
     edges
     |> Seq.groupBy key
@@ -43,13 +45,10 @@ type Counts =
     member c.Instability =
         if c.Outgoing + c.Incoming = 0 then None
         else Some (instability c.Outgoing c.Incoming)
-    member c.Band =
-        match c.Instability with
-        | None -> Stability.Isolated
-        | Some i -> band i
+    member c.Band = option band Stability.Isolated c.Instability
 
 /// Index both directions once for the whole project.
 let byPath edges =
     let outgoing, incoming = efferent edges, afferent edges
-    let count index path = Map.tryFind path index |> Option.map Set.count |> Option.defaultValue 0
+    let count index path = Map.tryFind path index |> option Set.count 0
     fun path -> { Outgoing = count outgoing path; Incoming = count incoming path }

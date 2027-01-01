@@ -172,13 +172,13 @@ let testLinks (files: FileMetrics list) =
     let rank = functions |> Array.map (fun fns -> Array.create fns.Length -1)
     byRank |> Array.iteri (fun r n -> rank[n.File][n.Index] <- r)
     let linked (starts: Node list) =
-        let seen = System.Collections.Generic.HashSet<int> ()
-        for n in Calls.closure testSettled starts do
-            for p in productionShared n do
-                seen.Add (rank[p.File][p.Index]) |> ignore
-        let ranks = Array.ofSeq seen
-        Array.sortInPlace ranks
-        ranks |> List.ofArray |> List.map (fun r -> place byRank[r])
+        Calls.closure testSettled starts
+        |> Seq.collect productionShared
+        |> Seq.map (fun p -> rank[p.File][p.Index])
+        |> Seq.distinct
+        |> Seq.sort
+        |> Seq.map (fun r -> place byRank[r])
+        |> List.ofSeq
     { Refers =
         tests
         |> List.map (fun t ->

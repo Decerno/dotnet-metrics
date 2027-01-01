@@ -94,10 +94,7 @@ let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Res
 /// One file's metrics, with marks the attributes that make a definition a
 /// test, and resolved what its project's type check settled.
 let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : MeasuredFile =
-    let lang =
-        match Language.ofPath path with
-        | Some l -> l
-        | None -> failwith $"not a language we analyze: {path}"
+    let lang = Language.ofPath path |> Option.defaultWith (fun () -> failwith $"not a language we analyze: {path}")
     LargeStack.run (fun () -> measure lang marks resolved path source)
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved.none path source
@@ -223,9 +220,7 @@ type private Selection = Ignored | ExcludedBy of string | Included
 let private select opts rel =
     if Paths.ignored opts.Ignored rel then Ignored
     else
-        match opts.Exclude |> List.tryFind (fun g -> Paths.globMatch g rel) with
-        | Some glob -> ExcludedBy glob
-        | None -> Included
+        opts.Exclude |> List.tryFind (fun g -> Paths.globMatch g rel) |> option ExcludedBy Included
 
 /// History can include deleted files, so apply the walk's path rules without reading them.
 let private codePath opts path =
@@ -443,15 +438,12 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
     let links = timed "test-links" (fun () -> CallGraph.testLinks files)
     let runs, runErrors =
         opts.TestRuns
-        |> List.map (fun (path, xml) -> try Choice1Of2 (Trx.read xml) with e -> Choice2Of2 { Path = path; Error = e.Message })
-        |> List.partitionMap id
+        |> List.partitionMap (fun (path, xml) -> try Choice1Of2 (Trx.read xml) with e -> Choice2Of2 { Path = path; Error = e.Message })
     let errors = errors @ opts.UnreadTestRuns @ runErrors
     let tests =
         [ for f in files do
               for fn in f.Functions do
-                  match fn.TestFacts with
-                  | Some t -> yield! Inventory.runnerNames TestProjects.assemblyOf f.Path t
-                  | None -> () ]
+                  yield! fn.TestFacts |> option (Inventory.runnerNames TestProjects.assemblyOf f.Path) [] ]
         |> set
     let history = Trx.history tests runs
     let patterns = defaultArg opts.AssertionPatterns Inventory.defaultAssertionPatterns
@@ -477,11 +469,7 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
             let search: Abstractions.Search =
                 { MinSize = int limits.MinSize; MaxArity = int limits.MaxArity; MinUses = int limits.MinUses; MaxResults = int limits.MaxResults }
             let read = dict loaders
-            let units =
-                [| for _, fn, place in candidates do
-                       match fn.Term with
-                       | Some term -> place, term
-                       | None -> () |]
+            let units = candidates |> Seq.choose (fun (_, fn, place) -> fn.Term |>> tuple2 place) |> Array.ofSeq
             // a file changed since it was measured would show the wrong text
             let unchanged path =
                 let source = read[path] ()
@@ -633,19 +621,18 @@ let analyzeDirWithHistory dir (opts: Options) history =
         |> List.partitionMap id
     let outside =
         excluded
-        |> List.choose (fun (p, _) ->
-            try
-                let text = File.ReadAllText p
-                Some (System.Text.RegularExpressions.Regex.Matches (text, "[A-Za-z_][A-Za-z0-9_]*") |> Seq.countBy _.Value |> Map.ofSeq)
-            with _ -> None)
-        |> List.fold (Map.unionWith (+)) Map.empty
+        |> List.choose (Option.protect (fun (p, _) ->
+            System.Text.RegularExpressions.Regex.Matches (File.ReadAllText p, "[A-Za-z_][A-Za-z0-9_]*")
+            |> Seq.countBy _.Value
+            |> Map.ofSeq))
+        |> sum
     let checks =
         if opts.Semantic then
             let projects =
                 projects |> List.filter (fun p -> select opts (Paths.relative dir p) = Included)
             Some (typeCheck dir projects included)
         else None
-    let resolved = checks |> Option.map _.Resolved |> Option.defaultValue Map.empty
+    let resolved = checks |> option _.Resolved Map.empty
     let result = analyzeResolved resolved (included |> List.map (fun p -> p, (fun () -> File.ReadAllText p))) { opts with Outside = outside }
     let result = { result with Semantic = checks |> Option.map (fun c -> semanticLoad c result.Files) }
     let byGlob = excluded |> List.countBy snd |> Map.ofList

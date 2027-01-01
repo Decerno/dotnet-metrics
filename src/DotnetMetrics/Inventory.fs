@@ -81,10 +81,7 @@ let runnerNames assemblyOf path (t: TestFacts) =
     [ yield t.Id
       match t.Naming with
       | DeclaredId -> ()
-      | MayPrefixAssembly ->
-          match assemblyOf path with
-          | Some name -> yield name + "." + t.Id
-          | None -> () ]
+      | MayPrefixAssembly -> yield! assemblyOf path |>> (fun name -> name + "." + t.Id) |> Option.toList ]
 
 /// The tests in files, ordered by id; refers gives each one's production
 /// links by path, line and column, history its runs by its language and
