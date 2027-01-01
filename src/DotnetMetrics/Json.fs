@@ -228,6 +228,8 @@ let private baselineMove (c: Change) =
              "changed", obj (c.Changed |> List.map (fun m -> snake m.Metric.Key, obj [ "before", num m.Before; "after", num m.After ])) ])
 
 let private report (r: AnalysisResult) =
+    let isTest = Report.isTestPlace r
+    let span = copySpan isTest
     obj [ "tool", str "dotnet-metrics"
           "schema_version", int' schemaVersion
           "summary", summary r
@@ -254,28 +256,26 @@ let private report (r: AnalysisResult) =
           "unusual_files", arr (r.UnusualFiles |> Seq.map (fun f -> obj [ "path", str f.Path; "surprisal", num f.Surprisal; "z", num f.Z; "words", int' f.Words; "test", bool' f.Test ]))
           "duplicates_in_tests", bool' r.IncludeTests
           "duplicates",
-          (let span = copySpan (Report.isTestPlace r)
-           arr (r.Duplicates |> Seq.map (fun d -> obj [ "distance", num d.Distance; "ordered_overlap", optNum d.OrderedOverlap; "a", span d.A; "b", span d.B ])))
-          "clones", clones (Report.isTestPlace r) r.CloneMatches r.Clones
-          "clone_matches", arr (r.CloneMatches |> Seq.map (cloneMatch (Report.isTestPlace r)))
-          "clone_families", arr (r.CloneFamilies |> Seq.map (cloneFamily (Report.isTestPlace r)))
+          arr (r.Duplicates |> Seq.map (fun d ->
+              obj [ "distance", num d.Distance; "ordered_overlap", optNum d.OrderedOverlap; "a", span d.A; "b", span d.B ]))
+          "clones", clones isTest r.CloneMatches r.Clones
+          "clone_matches", arr (r.CloneMatches |> Seq.map (cloneMatch isTest))
+          "clone_families", arr (r.CloneFamilies |> Seq.map (cloneFamily isTest))
           "repeated_bodies",
-          (let span = copySpan (Report.isTestPlace r)
-           arr (r.RepeatedBodies |> Seq.map (fun g ->
-               obj [ "language", str g.Language.Id; "tokens", int' g.TokenCount; "match", str (Report.bodyMatchKey g.Match)
-                     "definitions", arr (g.Definitions |> Seq.map span) ])))
+          arr (r.RepeatedBodies |> Seq.map (fun g ->
+              obj [ "language", str g.Language.Id; "tokens", int' g.TokenCount; "match", str (Report.bodyMatchKey g.Match)
+                    "definitions", arr (g.Definitions |> Seq.map span) ]))
           "parameterized_bodies",
-          (let span = copySpan (Report.isTestPlace r)
-           arr (r.ParameterizedBodies |> Seq.map (fun g ->
-               obj [ "language", str g.Language.Id; "tokens", int' g.TokenCount
-                     "varies", arr (Report.varyingKeys g.Varies |> Seq.map str)
-                     "instances", arr (g.Instances |> Seq.map (fun s ->
-                         obj [ "definition", span s.Definition
-                               "calls", arr (s.Calls |> Seq.map str)
-                               "types", arr (s.Types |> Seq.map str)
-                               "fields", arr (s.Fields |> Seq.map str) ])) ])))
-          "abstractions", abstractions (Report.isTestPlace r) r.Abstractions
-          "shared_runs", abstractions (Report.isTestPlace r) r.SharedRuns
+          arr (r.ParameterizedBodies |> Seq.map (fun g ->
+              obj [ "language", str g.Language.Id; "tokens", int' g.TokenCount
+                    "varies", arr (Report.varyingKeys g.Varies |> Seq.map str)
+                    "instances", arr (g.Instances |> Seq.map (fun s ->
+                        obj [ "definition", span s.Definition
+                              "calls", arr (s.Calls |> Seq.map str)
+                              "types", arr (s.Types |> Seq.map str)
+                              "fields", arr (s.Fields |> Seq.map str) ])) ]))
+          "abstractions", abstractions isTest r.Abstractions
+          "shared_runs", abstractions isTest r.SharedRuns
           "tests", tests r.Tests
           "cleanup",
           obj [ "unused_private", arr (r.Cleanup.UnusedPrivate |> Seq.map (fun c -> namedPlace c.Path c.Name c.Line))
