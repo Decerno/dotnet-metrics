@@ -234,15 +234,17 @@ let rec private typeUnder (paths: Paths) (sees: ISymbol -> bool) (from: INamespa
             let holders =
                 match from with
                 | :? INamedTypeSymbol as t -> Seq.append (basesOf t) t.AllInterfaces |> Seq.cast<INamespaceOrTypeSymbol>
-                | _ -> Seq.singleton from
+                // a VB namespace has the members of its modules too
+                | _ -> Seq.append [ from ] (from.GetTypeMembers () |> Seq.filter (fun t -> t.TypeKind = TypeKind.Module) |> Seq.cast)
             holders
             |> Seq.collect _.GetMembers(next.Name)
             // the nearest hides the others, a property or field of the name too,
             // but not one out of the code's reach
             |> Seq.filter sees
-            |> Seq.tryFind (function :? INamedTypeSymbol as t -> t.Arity = next.Arity | _ -> next.Arity = 0)
+            |> Seq.tryFind (function :? INamedTypeSymbol as t -> t.Arity = next.Arity | :? IMethodSymbol when from.IsNamespace -> true | _ -> next.Arity = 0)
             |> Option.bind (function
                 | :? INamespaceOrTypeSymbol as s -> typeUnder paths sees s next.Path
+                | s when from.IsNamespace -> Some s.ContainingType
                 | _ -> None))
     inner |> Option.orElse (match from with :? INamedTypeSymbol as t -> Some t | _ -> None)
 

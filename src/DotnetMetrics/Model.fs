@@ -372,8 +372,9 @@ module Effects =
     ///
     /// Assumed, beside each Assumption: two names never hold one object, a ref
     /// local and what it refers to included, nor name one static member through
-    /// types the file doesn't declare, a type derived from its own or a
-    /// property named like its type; and unseen code reaches only what it is handed, its
+    /// types the file doesn't declare, a type derived from its own, a
+    /// property named like its type or, in VB, two instances of it; a VB loop
+    /// without an As assigns no field that another file declares; and unseen code reaches only what it is handed, its
     /// own instance, and what the body's lambdas and local functions use, not
     /// what an object it is handed was given before, nor what an F# function
     /// it is handed was, if applying another one made it. Nor is a parameter or
@@ -411,8 +412,7 @@ type Term =
       /// The copies of nodes' code a rewrite dropped, as x += e is
       /// x = x + e: a parameter at a node goes at its copy too.
       Echoes: Echo array
-      /// What each node's own code does, in order of node: of its
-      /// locals alone, by name, in VB so far.
+      /// What each node's own code does, in order of node.
       Touches: Touch array
       /// The nodes, in order, whose own code is Unseen, and what they do
       /// beside their Touches: whatever code the body leaves to run later does.

@@ -337,6 +337,209 @@ let private fsCeApart =
       pair "an implicit yield" "seq" [ "seed"; "o.Total <- 1"; "seed" ]
       pair "an implicit yield of a branch" "seq" [ "if seed > 1 then seed"; "o.Total <- 1"; "seed" ] ]
 
+/// A VB file whose Function M has these lines, in a class with fields and beside a module.
+let private vbMethod (lines: string list) =
+    "A.vb",
+    "Imports System\nImports System.Collections.Generic\nImports System.Linq\nImports System.Threading.Tasks\nImports System.Xml.Linq\nNamespace Shop\n"
+    + "Module Globals\n    Public Counter As Integer\n    Sub Bump()\n        Counter += 1\n    End Sub\n    Function Mk(Of T)() As Integer\n        Counter += 1\n        Return Counter\n    End Function\nEnd Module\n"
+    + "Class A\n    Inherits Base\n    Private Total As Integer\n    Private Count As Integer\n    Private _order As Order\n    Private idx As Integer\n    Private WithEvents Btn As Order\n    Private Shared Hits As Integer\n    Private Event Changed(xs As List(Of Integer))\n"
+    + "    Private Sub OnDone() Handles Btn.Done\n        Total += 1\n    End Sub\n"
+    + "    Private Sub Bounce()\n        Total += 1\n    End Sub\n"
+    + "    Public Property Main As Order\n    Private act As Action = Sub() Total += 1\n"
+    + "    Private Function Fn() As Integer\n        Total += 1\n        Return Total\n    End Function\n"
+    + "    Private Shared Function HitFn() As Integer\n        Hits += 1\n        Return Hits\n    End Function\n"
+    + "    Private Shared Sub Hit()\n        Hits += 1\n    End Sub\n"
+    + "    Function M(o As Order, p As Order, items As List(Of Integer), seed As Integer, k As Integer, flag As Boolean, x As Object, run As Action, doc As XElement) As Integer\n"
+    + String.concat "" [ for l in lines -> $"        {l}\n" ]
+    + "    End Function\nEnd Class\nEnd Namespace\n"
+
+/// VB statements i and j of a body that never trade places.
+let vbApart =
+    let at i j label lines = label, lines, i, j
+    let pair = at 0 1
+    [ // calls, which VB writes as it does a property or an element
+      pair "a receiver's method may change what it is handed" [ "o.Save(items)"; "Dim n = items" ]
+      pair "a method may change the instance" [ "Bounce()"; "Dim n = Total" ]
+      pair "a method called by its name alone may change the instance" [ "Bounce"; "Dim n = Total" ]
+      pair "a name the file doesn't tell of may be a method" [ "k = Inherited"; "Dim n = Total" ]
+      pair "a member read may be a method that changes its receiver" [ "k = o.NextOne"; "Dim n = o.NextOne" ]
+      pair "a member past another may be a method that changes its receiver" [ "k = o.Inner.NextOne"; "Dim n = o.Inner.NextOne" ]
+      pair "a name before parentheses may be a method" [ "k = Inherited(1)"; "Dim n = Total" ]
+      pair "a creation may change what it is handed" [ "x = New Audit(items)"; "Dim n = items" ]
+      pair "a delegate may change the instance" [ "run()"; "Dim n = Total" ]
+      pair "a delegate's Invoke may change the instance" [ "run.Invoke()"; "Dim n = Total" ]
+      pair "an event's handlers may change what they are handed" [ "RaiseEvent Changed(items)"; "Dim n = items" ]
+      pair "a call may throw, so a write moves past it no more" [ "items.Add(seed)"; "o.Total = 1" ]
+      pair "a call past ?. may change its receiver" [ "o?.Save(items)"; "Dim n = o!Key" ]
+      pair "the base's method may change the instance" [ "MyBase.Keep(Nothing)"; "Dim n = Total" ]
+      pair "a handler of a WithEvents field's changes the instance" [ "Btn.Fire()"; "Dim n = Total" ]
+      pair "a handler of Me's WithEvents field's changes the instance" [ "Me.Btn.Fire()"; "Dim n = Total" ]
+      // writes
+      pair "a local is assigned" [ "seed = 1"; "k = seed" ]
+      pair "a name in another case is the same local" [ "SEED = 1"; "k = seed" ]
+      pair "a field is assigned" [ "Total = 1"; "k = Total" ]
+      pair "a field is assigned through Me" [ "Me.Total = 1"; "k = total" ]
+      pair "a field is added to" [ "Total += 1"; "k = Total" ]
+      pair "a member is assigned" [ "o.Total = 1"; "k = o.Total" ]
+      pair "an element is assigned" [ "items(0) = 1"; "k = items(0)" ]
+      pair "a cast's member is assigned" [ "CType(x, Order).Total = 1"; "k = CType(x, Order).Total" ]
+      pair "either branch's member is assigned" [ "CType(If(flag, o, p), Order).Total = 1"; "k = p.Total" ]
+      pair "an argument may be passed by reference" [ "o.Up(seed)"; "Dim n = seed" ]
+      pair "a member may be passed by reference" [ "o.Up(p.Total)"; "Dim n = p!Key" ]
+      pair "an argument in parentheses may be changed, though not replaced" [ "o.Save((items))"; "Dim n = items" ]
+      at 1 2 "Mid is assigned to" [ "Dim s = \"abc\""; "Mid(s, 1, 1) = \"X\""; "Dim n = s" ]
+      at 1 2 "an array is given a new size" [ "Dim a(1) As Integer"; "ReDim a(3)"; "Dim n = a" ]
+      at 1 2 "an array is erased" [ "Dim a(1) As Integer"; "Erase a"; "Dim n = a" ]
+      pair "a handler is added" [ "AddHandler o.Done, run"; "Dim n = o" ]
+      pair "the function's result is assigned by its name" [ "M = 1"; "k = M" ]
+      pair "a module's field is one place however it is named" [ "Counter = 1"; "k = Globals.Counter" ]
+      pair "a module's method may change its fields" [ "Globals.Bump()"; "Dim n = Counter" ]
+      pair "a shared field is one place however it is named" [ "A.Hits = 1"; "k = Hits" ]
+      at 1 2 "a Static local outlives the call, so a method may come back to it" [ "Static kept As Integer"; "Bounce()"; "Dim n = kept" ]
+      pair "the base's property is assigned" [ "MyBase.Text = \"a\""; "Dim n = Text" ]
+      pair "a property of the base's is assigned twice" [ "MyBase.Text = \"a\""; "MyBase.Text = \"b\"" ]
+      pair "the base's property isn't assigned past a return" [ "MyBase.Text = \"a\""; "If flag Then Return 1" ]
+      pair "a field is assigned through MyClass" [ "MyClass.Total = 1"; "k = Total" ]
+      pair "a field is assigned through a cast of Me" [ "DirectCast(Me, A).Total = 1"; "k = Total" ]
+      pair "the instance's own default property is assigned" [ "Me(\"a\") = 1"; "Me(\"a\") = 2" ]
+      pair "a method past a cast of Me and ?. changes the instance" [ "Call TryCast(Me, A)?.Bounce()"; "Dim n = Total" ]
+      pair "a name after Me is no module's member, but may be a base's method" [ "k = Me.Counter"; "Dim n = Total" ]
+      pair "a delegate called past ? may change the instance" [ "run?()"; "Dim n = Total" ]
+      pair "a Static local is given its value once, so not past a return" [ "If flag Then Return 1"; "Static kept As Integer = seed" ]
+      pair "a Static local is given its value once, so not past a call" [ "o.Save(Nothing)"; "Static kept As Integer = seed" ]
+      pair "a WithEvents field is handed on, and its handler changes the instance" [ "p.Save(Btn)"; "Dim n = Total" ]
+      pair "a handler of a WithEvents field's runs past ?." [ "Btn?.Fire()"; "Dim n = Total" ]
+      pair "a handler of a WithEvents field's runs past a cast" [ "Call CType(Btn, Order).Fire()"; "Dim n = Total" ]
+      pair "a handler of a WithEvents field's runs past another member" [ "Btn.Inner.Fire()"; "Dim n = Total" ]
+      pair "a handler of a WithEvents field's runs when its method is called for an argument" [ "o.Save(Btn.NextOne)"; "Dim n = Total" ]
+      pair "a handler of a WithEvents field's runs when its method gives what is changed" [ "Btn.MakeIt.Total = 1"; "Dim n = Total" ]
+      at 1 2 "a handler of a WithEvents field's runs when its method is kept as a delegate" [ "AddHandler o.Done, AddressOf Btn.Fire"; "o.Fire()"; "Dim n = Total" ]
+      pair "a handler of a With's target runs" [ "With Btn : .Fire() : End With"; "Dim n = Total" ]
+      pair "a handler of a With's target in a With runs" [ "With Btn : With .Inner : .Fire() : End With : End With"; "Dim n = Total" ]
+      // loops and blocks
+      pair "a loop over the function's result assigns it" [ "For M = 0 To 3 : Next"; "Dim n = M" ]
+      pair "a loop over the function's result assigns it for each element" [ "For Each M In items : Next"; "Dim n = M" ]
+      pair "a loop over a field assigns it" [ "For idx = 0 To 3 : Next"; "Dim n = idx" ]
+      pair "a loop over a parameter assigns it" [ "For seed = 0 To 3 : Next"; "Dim n = seed" ]
+      pair "a loop over a field assigns it for each element" [ "For Each idx In items : Next"; "Dim n = idx" ]
+      pair "a For Each's enumerator may change what it enumerates" [ "For Each i In items : Next"; "Dim n = items" ]
+      pair "a Using's Dispose may change its resource" [ "Using o : End Using"; "Dim n = o!Key" ]
+      pair "a SyncLock may change what it locks" [ "SyncLock x : End SyncLock"; "Dim same = x Is o" ]
+      pair "a With's member is its target's" [ "With o : .Total = 1 : End With"; "Dim n = o!Key" ]
+      pair "a With's target may be a field" [ "With _order : .Total = 1 : End With"; "Dim n = _order!Key" ]
+      pair "a With in a With reaches the outer target" [ "With o : With .Inner : .Total = 1 : End With : End With"; "Dim n = o!Key" ]
+      pair "a With's method may change its target" [ "With o : .Save(Nothing) : End With"; "Dim n = o!Key" ]
+      pair "an argument past ?. is the With's member, by reference" [ "With p : o?.Up(.Total) : End With"; "Dim n = p!Key" ]
+      pair "an argument past ?. is a method of the With's" [ "With p : o?.Save(.NextOne()) : End With"; "Dim n = p!Key" ]
+      pair "a ?. alone follows on from the With's target" [ "With o : ?.Fire() : End With"; "Dim n = o!Key" ]
+      pair "a ?. alone in an argument follows on from the With's target" [ "With o : p?.Save(?.NextOne()) : End With"; "Dim n = o!Key" ]
+      pair "a With's target may be cast" [ "With CObj(o) : .Total = 1 : End With"; "Dim n = o!Key" ]
+      pair "a With's target may be either" [ "With If(flag, o, p) : .Total = 1 : End With"; "Dim n = p!Key" ]
+      pair "an XML member by a dot alone is the With's target's" [ "With doc : .@id = \"5\" : End With"; "Dim n = doc" ]
+      // names
+      at 1 2 "a field named as a local of another block" [ "If flag Then : Dim Total = 1 : End If"; "Total = 2"; "k = Me.Total" ]
+      at 1 2 "a field named as a lambda's parameter" [ "Dim f = Function(Total As Integer) Total + 1"; "Total = 2"; "k = Me.Total" ]
+      // code that runs later
+      at 1 2 "a delegate runs a lambda's writes" [ "Dim f As Action = Sub() seed += 1"; "f()"; "k = seed" ]
+      at 1 2 "a delegate runs a lambda's calls" [ "Dim f As Action = Sub() items.Add(1)"; "f()"; "Dim n = items" ]
+      at 1 2 "a delegate reads what its lambda does" [ "Dim f = Function() seed + 1"; "x = f()"; "seed = 2" ]
+      at 1 2 "a query's calls run where it is enumerated" [ "Dim q = From i In items Where o.Take(i) Select i"; "q.ToList()"; "Dim n = o!Key" ]
+      at 1 2 "a method handed on changes the instance" [ "AddHandler o.Done, AddressOf Bounce"; "o.Fire()"; "Dim n = Total" ]
+      at 1 2 "a method handed on through Me changes the instance" [ "AddHandler o.Done, AddressOf Me.Bounce"; "o.Fire()"; "Dim n = Total" ]
+      at 1 2 "a base's method handed on changes the instance" [ "AddHandler o.Done, AddressOf MyBase.Rebound"; "o.Fire()"; "Dim n = Total" ]
+      at 1 2 "a shared method handed on through its type changes its type" [ "AddHandler o.Done, AddressOf A.Hit"; "o.Fire()"; "Dim n = Hits" ]
+      at 1 2 "a method kept as a delegate changes its receiver" [ "Dim f As Action = AddressOf o.Fire"; "f()"; "Dim n = o!Key" ]
+      at 1 2 "a module's method kept as a delegate changes its module" [ "AddHandler o.Done, AddressOf Globals.Bump"; "o.Fire()"; "Dim n = Counter" ]
+      at 1 2 "a function that hands itself on may change the instance" [ "x = New Func(Of Order, Order, List(Of Integer), Integer, Integer, Boolean, Object, Action, XElement, Integer)(AddressOf M)"; "o.Save(x)"; "Dim n = Total" ]
+      at 1 2 "an Aggregate Into a sequence runs where that is enumerated" [ "Dim q = Aggregate i In items Where o.Take(i) Into Distinct()"; "q.ToList()"; "Dim n = o!Key" ]
+      pair "an Aggregate runs where it stands, and may throw" [ "k = Aggregate v In items Into Sum(v \\ seed)"; "o.Total = 1" ]
+      // jumps and exceptions
+      pair "a branch that returns" [ "If flag Then Return 1"; "seed = 2" ]
+      pair "a Throw" [ "If flag Then Throw New Exception()"; "seed = 2" ]
+      pair "a Catch that rethrows" [ "Try : k = 1 : Catch : Throw : End Try"; "seed = 2" ]
+      pair "an End" [ "If flag Then End"; "seed = 2" ]
+      pair "a new size may be negative" [ "Dim a(k) As Integer"; "seed = 1" ]
+      at 1 2 "a GoTo may land in a block" [ "GoTo Inside"; "seed = 1"; "If flag Then\n        Inside: k = 2\n        End If" ]
+      at 1 2 "an error may resume at any statement" [ "On Error Resume Next"; "seed = 1"; "k = 2" ]
+      // declarations
+      pair "a local is declared before it is read" [ "Dim n = seed"; "Dim r = n" ] ]
+
+/// Every way of writing a thing in every place it can stand, each as a
+/// statement beside one that reads the place the two share, and may not exit.
+let vbCrossed =
+    let cross kind (ways: string list) (places: string list) (reader: string) =
+        [ for way in ways do
+              for place in places do
+                  let statement = place.Replace ("@", way)
+                  kind, [ statement; reader ] ]
+    let valuePlaces =
+        [ "Dim r = @"; "k = @"; "k += @"; "o.Save(@)"; "o.Up(@)"; "o?.Save(@)"; "items(@) = 1"; "x = New Audit(@)"; "x = If(flag, @, 1)"
+          "x = New Order With {.Total = @}"; "x = {1, @}"; "x = $\"{@}\""; "If @ > 1 Then k = 1"; "While @ < 0 : End While"
+          "Select Case @ : Case 1 : End Select"; "For i = @ To 3 : Next"; "With o : .Save(@) : End With"; "Return @" ]
+    List.concat
+        [ cross "a call changes the instance" [ "Fn()"; "Fn"; "Me.Fn()"; "Me.Fn"; "MyClass.Fn()"; "MyClass.Fn"; "DirectCast(Me, A).Fn()" ] valuePlaces "Dim n = Total"
+          cross "a WithEvents field's call changes the instance" [ "Btn.NextOne()"; "Btn.NextOne"; "Me.Btn.NextOne()"; "_Btn.NextOne()"; "CType(Btn, Order).NextOne()"; "Btn.Inner.NextOne()" ] valuePlaces "Dim n = Total"
+          cross "a call changes its type" [ "HitFn()"; "A.HitFn()"; "Shop.A.HitFn()"; "Global.Shop.A.HitFn()" ] valuePlaces "Dim n = Hits"
+          cross "a call changes its module"
+              [ "Mk(Of Integer)()"; "Globals.Mk(Of Integer)()"; "Shop.Mk(Of Integer)()"; "Shop.Globals.Mk(Of Integer)()"; "Global.Shop.Mk(Of Integer)()" ]
+              valuePlaces
+              "Dim n = Counter"
+          cross "a call changes its receiver" [ "o.NextOne()"; "o.NextOne"; "o.Inner.NextOne()"; "CType(o, Order).NextOne()"; "If(flag, o, p).NextOne()" ] valuePlaces "Dim n = o!Key"
+          cross "a statement calls"
+              [ "Bounce()"; "Bounce"; "Me.Bounce()"; "Me.Bounce"; "MyClass.Bounce()"; "act()"; "Me.act()"; "act.Invoke()"; "Me.act.Invoke()"; "act?.Invoke()"
+                "act?()"; "Me.act?()"; "Btn.Fire()"; "Btn?.Fire()"; "Me.Btn?.Fire()"; "TryCast(Me, A)?.Bounce()" ]
+              [ "Call @"; "If flag Then Call @"; "Using o : Call @ : End Using"; "Try : Call @ : Finally : End Try"; "SyncLock x : Call @ : End SyncLock" ]
+              "Dim n = Total"
+          cross "a field is assigned" [ "Total"; "Me.Total"; "TOTAL"; "MyClass.Total" ] [ "@ = 1"; "@ += 1"; "o.Up(@)"; "If flag Then @ = 1"; "With o : @ = .Total : End With" ] "Dim n = total"
+          cross "a part of an auto-property is changed"
+              [ "Main"; "Me.Main"; "_Main"; "Me._Main"; "_MAIN" ]
+              [ "@.Total = 1"; "@.Inner.Total = 1"; "o.Up(@.Total)"; "k = @.NextOne()"; "With @ : .Total = 1 : End With" ]
+              "Dim n = Main!Key"
+          cross "a part of an auto-property is changed, read by its other name" [ "Main"; "Me.Main" ] [ "@.Total = 1"; "@.Fire()" ] "Dim n = _Main!Key"
+          cross "a module's field is assigned" [ "Counter"; "Globals.Counter"; "Shop.Globals.Counter"; "Shop.Counter"; "Global.Shop.Globals.Counter" ] [ "@ = 1"; "@ += 1"; "o.Up(@)" ] "Dim n = Counter"
+          cross "a shared field is assigned" [ "Hits"; "A.Hits"; "Shop.A.Hits"; "Global.Shop.A.Hits" ] [ "@ = 1"; "@ += 1"; "o.Up(@)" ] "Dim n = Hits"
+          cross "an object is changed"
+              [ "o"; "(o)"; "CType(o, Order)"; "TryCast(o, Order)"; "CObj(o)"; "If(flag, o, p)"; "If(o, p)" ]
+              [ "With @ : .Total = 1 : End With"; "With @ : .Fire() : End With"; "With @ : ?.Fire() : End With"; "With @ : .Inner.Total = 1 : End With"
+                "With @ : With .Inner : .Total = 1 : End With : End With"; "With @ : p?.Up(.Total) : End With"; "With @ : p?.Inner?.Up(.Total) : End With"
+                "Call @.Fire()"; "Call @?.Fire()"; "x = New Audit(@)" ]
+              "Dim n = o!Key" ]
+
+/// VB statements i and j of a body that may trade places.
+let vbTogether =
+    let at i j label lines = label, lines, i, j
+    let pair = at 0 1
+    [ pair "two locals" [ "seed = 1"; "k = 2" ]
+      pair "arithmetic is taken not to overflow, as in C#" [ "seed = seed + 1"; "k = k * 2" ]
+      pair "a conversion is taken not to throw, as in C#" [ "seed = CInt(x)"; "k = 2" ]
+      pair "a field and a local" [ "Total = 1"; "k = seed" ]
+      pair "a field the file declares is no method" [ "k = Total"; "seed = 1" ]
+      pair "a field through Me is no method" [ "k = Me.Total"; "seed = 1" ]
+      pair "members of two locals, which are taken to be two objects" [ "o.Total = 1"; "p.Total = 2" ]
+      pair "a call and a read of what it isn't handed" [ "items.Add(1)"; "Dim n = seed" ]
+      pair "NameOf only names" [ "Total = 1"; "x = NameOf(Total)" ]
+      pair "locals of one name in two blocks" [ "If flag Then : Dim n = seed : End If"; "If flag Then : Dim n = k : End If" ]
+      pair "two loops' variables of one name" [ "For i = 0 To 3 : Next"; "For i = 0 To 5 : Next" ]
+      pair "a lambda's exits are its own" [ "Dim f = Function() 1"; "seed = 2" ]
+      pair "a lambda's Throw is its own" [ "Dim f As Action = Sub() Throw New Exception()"; "seed = 2" ] ]
+
+let private vbPairs =
+    [ for label, lines, i, j in vbApart -> apart $"VB: {label}" (vbMethod lines) "M" i j
+      for kind, bodies in List.groupBy fst vbCrossed ->
+          test $"VB: {kind}, however it is written" {
+              let traded = bodies |> List.map snd |> List.filter (fun lines -> commuteIn (vbMethod lines) "M" 0 1 <> (false, false))
+              Check.equal traded [] "bodies whose two statements may trade places"
+          }
+      for label, lines, i, j in vbTogether ->
+          test $"VB may trade places: {label}" {
+              Check.equal (commuteIn (vbMethod lines) "M" i j) (true, true) (snd (vbMethod lines))
+          } ]
+
+/// The files the pairs are in, for a compiler to check that they are VB.
+let vbFiles =
+    [ for label, lines, _, _ in vbApart @ vbTogether -> label, snd (vbMethod lines)
+      for kind, lines in vbCrossed -> kind, snd (vbMethod lines) ]
+
 /// Each statement and what it does, as described has it.
 let private table (rows: (string * string) list) describe =
     Check.equal (describe (List.map fst rows)) (List.map snd rows) ""
@@ -400,6 +603,68 @@ let tests =
             let call = { (effects [ Free (local "x") ] [] [ Free (local "x") ]) with Exits = Exits.MayThrow }
             Check.isTrue (Effects.commutes call (effects [ Free (local "y") ] [] [])) "ahead"
             Check.isTrue (Effects.commutes (effects [ Free (local "y") ] [] []) call) "behind"
+        }
+        test "a node holds back what its boundary says of its children's exits, and never its own" {
+            let exitsWith boundary acts =
+                let b = Terms.Builder ()
+                let outer = b.Add ValueNone
+                Acts.tell b { Acts = acts; Boundary = boundary } (fun () ->
+                    let inner = b.Add ValueNone
+                    Acts.tell b { Acts = [ Acts.Jumps; Acts.Rethrows ]; Boundary = Acts.Open } ignore
+                    b.Finish (inner, Terms.label "Inner", 0, TermFlags.None))
+                b.Finish (outer, Terms.label "Outer", 1, TermFlags.None)
+                b.Term.Exits[0]
+            Check.equal (exitsWith Acts.Open []) (Exits.Leaves ||| Exits.Throws ||| Exits.Rethrows) "open"
+            Check.equal (exitsWith Acts.Catch []) (Exits.Leaves ||| Exits.Throws) "a catch"
+            Check.equal (exitsWith Acts.Function []) Exits.None "a lambda"
+            Check.equal (exitsWith Acts.Function [ Acts.Checks ]) Exits.MayThrow "a lambda whose own code throws"
+        }
+        test "of several acts unseen code says the most, whatever their order" {
+            let mutates acts =
+                let b = Terms.Builder ()
+                let node = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 9 })
+                Acts.tell b { Acts = acts; Boundary = Acts.Open } (fun () ->
+                    b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 1; OffsetSpan.Length = 1 }), local "x", 0, TermFlags.Local))
+                b.Finish (node, Terms.label "Node", 1, TermFlags.None)
+                let t = b.Term
+                (Terms.effects t (Terms.ends t) 0).Mutates
+            let assumes = Acts.Assumes Assumption.Getter
+            Check.equal (mutates [ Acts.Runs; assumes ]) [| Free (local "x") |] "runs first"
+            Check.equal (mutates [ assumes; Acts.Runs ]) [| Free (local "x") |] "runs last"
+            Check.equal (mutates [ assumes ]) [||] "a getter alone"
+        }
+        test "VB's effects know every kind of statement and expression that Roslyn has in a body, but for XML" {
+            let declares =
+                set [ "Option"; "Imports"; "Namespace"; "Inherits"; "Implements"; "Module"; "Structure"; "Interface"; "Class"; "Enum"; "Sub"
+                      "Function"; "SubNew"; "DeclareSub"; "DeclareFunction"; "DelegateSub"; "DelegateFunction"; "Event"; "Operator"; "Property"
+                      "GetAccessor"; "SetAccessor"; "AddHandlerAccessor"; "RemoveHandlerAccessor"; "RaiseEventAccessor"; "Attributes" ]
+            let isInBody (kind: string) =
+                kind.EndsWith "Expression"
+                || kind.EndsWith "Statement" && not (declares.Contains (kind.Substring (0, kind.Length - 9)) || kind.StartsWith "End" && kind <> "EndStatement")
+            let unknown =
+                System.Enum.GetValues<Microsoft.CodeAnalysis.VisualBasic.SyntaxKind> ()
+                |> Seq.distinct
+                |> Seq.filter (fun k -> isInBody (string k) && not (VisualBasic.knowsKind k))
+                |> Seq.map string
+                |> List.ofSeq
+            // Print stands alone only in scripts
+            Check.equal
+                unknown
+                [ "PrintStatement"; "GetXmlNamespaceExpression"; "XmlElementAccessExpression"; "XmlDescendantAccessExpression"
+                  "XmlAttributeAccessExpression"; "XmlEmbeddedExpression" ]
+                ""
+        }
+        test "a VB type's shared member is reached through its name, though a parameter has that in another case" {
+            let source = "Class Order\n    Shared NextId As Integer\n    Shared Sub Copy(order As Order)\n        Order.NextId = 5\n        Dim n = NextId\n    End Sub\nEnd Class\n"
+            Check.equal (commuteIn ("A.vb", source) "Copy" 0 1) (false, false) ""
+        }
+        test "a loop over the Value a VB Set is given assigns it" {
+            let source = "Class A\n    Private Total As Integer\n    WriteOnly Property P As Integer\n        Set\n            For Value = 0 To 3 : Next\n            Dim n = Value\n        End Set\n    End Property\nEnd Class\n"
+            Check.equal (commuteIn ("A.vb", source) "P" 0 1) (false, false) ""
+        }
+        test "syntax VB's effects don't know may do anything" {
+            let file = vbMethod [ "x = <a><%= seed %></a>"; "k = Total" ]
+            Check.equal (commuteIn file "M" 0 1) (false, false) ""
         }
         test "a local reads the innermost binder in sight, else its label's Free" {
             let x = local "x"
@@ -889,4 +1154,4 @@ let tests =
     ]
 
 [<Tests>]
-let gaps = testList "effects of unseen code" (csGaps @ csApart @ fsApart @ fsCeApart)
+let gaps = testList "effects of unseen code" (csGaps @ csApart @ fsApart @ fsCeApart @ vbPairs)

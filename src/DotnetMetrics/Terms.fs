@@ -265,6 +265,11 @@ type Builder () =
 
     member _.Count = labels.Count
 
+    /// The latest node added.
+    member _.Latest = labels.Count - 1
+
+    member _.StartOf (node: int) = starts[node]
+
     /// The latest unfinished node's code does this to a place.
     member _.Tell (access: Access, target: Target) = told.Add (struct (unfinished.Peek (), access, target))
 
