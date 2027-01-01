@@ -266,6 +266,24 @@ End Class"
             Check.equal (sites [ "A.fs", "module A\nlet f age paid = if age >= 18 && paid then 1 else 0\nlet g age paid = age>=18 && paid" ])
                 [ 2, 21; 3, 18 ] "F#"
         }
+        test "duplicate-predicate links explicit F# returns with binding bodies" {
+            let code = "module A\nlet f x y = async { return x && y }\nlet g x y = x && y"
+            let report = Core.analyzeFiles [ "A.fs", code ] Core.defaultOptions
+            Check.equal (report |> findings "duplicate-predicate" |> List.sort) [ 2, 28; 3, 13 ] "returned predicates"
+        }
+        test "duplicate-predicate excludes F# yield, yield! and return!" {
+            let code = """module A
+type Builder() =
+    member _.Yield(x: bool) = x
+    member _.YieldFrom(x: bool) = x
+    member _.ReturnFrom(x: bool) = x
+let build = Builder()
+let f x y = build { yield x && y }
+let g x y = build { yield! x && y }
+let h x y = build { return! x && y }
+let i x y = x && y"""
+            Check.isEmpty (Core.analyzeFiles [ "A.fs", code ] Core.defaultOptions |> findings "duplicate-predicate") "other expressions"
+        }
         test "duplicate-predicate preserves operands and excludes simple or single-function repeats" {
             for path, code in
                 [ "A.cs", "class A { void F() { if (x && y) Go(); if (x && y) Stop(); if (age >= 18) Go(); } void G() { if (y && x) Go(); if (age >= 18) Go(); } }"

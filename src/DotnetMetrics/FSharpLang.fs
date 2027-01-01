@@ -3871,6 +3871,7 @@ let private lints path code nameUses units (nodes: obj seq) =
                       evidence.AddRange (observe x)
                       Lint.booleanPair (sourceSpan x.Range).Start flag l r |> Option.iter evidence.Add
                   | SynExpr.Lambda (parsedData = Some (pats, _)) -> yield! interchangeable path pats
+                  | SynExpr.YieldOrReturn (flags = (false, _); expr = value) -> predicate value
                   | SynExpr.IfThenElse (ifExpr = c)
                   | SynExpr.While (whileExpr = c)
                   | SynExpr.WhileBang (whileExpr = c) -> yield! complex c
