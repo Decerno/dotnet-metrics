@@ -59,9 +59,9 @@ let functionMetrics (f: FunctionMetrics) =
       QueueMetric.Checked FunctionRule.Params, Some (float f.Params)
       QueueMetric.Checked FunctionRule.Lines, Some (float f.Locs.Sloc)
       QueueMetric.Checked FunctionRule.Maintainability, f.Maintainability |> Option.map _.WithoutComments
-      QueueMetric.FanIn, f.FanIn |> Option.map float
-      QueueMetric.FanOut, f.FanOut |> Option.map float
-      QueueMetric.Reach, f.Reach |> Option.map float ]
+      QueueMetric.FanIn, f.CallCounts |> Option.map (_.FanIn >> float)
+      QueueMetric.FanOut, f.CallCounts |> Option.map (_.FanOut >> float)
+      QueueMetric.Reach, f.CallCounts |> Option.map (_.Reach >> float) ]
     |> List.choose (fun (k, v) -> v |> Option.map (fun v -> k, v))
 
 let private functionViolations t metrics =
@@ -116,7 +116,7 @@ let private functionEntries t (file: FileMetrics) risk =
               | violations ->
                   let e = entry { blank (QueueKind.Definition f.Kind) f.Name file.Path f.Line f.EndLine file.Context.Changes with Metrics = metrics } violations risk
                   // what depends on it breaks with it, so the more that does, the sooner
-                  yield { e with Score = e.Score * Calls.reachFactor (Option.defaultValue 0 f.Reach) } ]
+                  yield { e with Score = e.Score * Calls.reachFactor (f.CallCounts |> Option.map _.Reach |> Option.defaultValue 0) } ]
 
 let private fileEntry t (file: FileMetrics) risk =
     match fileViolations t file risk with

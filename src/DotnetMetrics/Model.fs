@@ -554,6 +554,9 @@ type ParsedFile =
       Ignores: IgnoreMarker list
       Lints: LintFinding list }
 
+/// A function's place in the call graph, as Calls counts it.
+type CallCounts = { FanIn: int; FanOut: int; Reach: int }
+
 type FunctionMetrics =
     { Name: string
       /// The name as code refers to it, without its container.
@@ -581,9 +584,8 @@ type FunctionMetrics =
       Locs: Locs
       CompressedSize: int
       Maintainability: MaintainabilityIndex option
-      FanIn: int option
-      FanOut: int option
-      Reach: int option
+      /// None for test code and F# values, which the call graph leaves out, and before CallGraph.annotate.
+      CallCounts: CallCounts option
       Tokens: string list
       BodyTokens: BodyToken array
       /// As ParsedUnit's.

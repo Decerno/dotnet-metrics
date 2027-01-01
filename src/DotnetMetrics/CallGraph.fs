@@ -72,7 +72,7 @@ let private nodesOf (fs: FileMetrics array) =
 
 let private isProduction (fs: FileMetrics array) (n: Node, fn: FunctionMetrics) = not fs[n.File].Context.Test && fn.Kind <> DefinitionKind.Test
 
-/// The files with :FanIn, :FanOut and :Reach set on every function that isn't a test.
+/// The files with :CallCounts set on every function outside test code.
 let annotate (files: FileMetrics list) =
     let fs = Array.ofList files
     let nodes = nodesOf fs |> List.filter (isProduction fs)
@@ -94,8 +94,8 @@ let annotate (files: FileMetrics list) =
                 |> List.mapi (fun j fn ->
                     let n = { File = i; Index = j }
                     if inGraph.Contains n then
-                        let count m = Map.tryFind n m |> Option.defaultValue 0 |> Some
-                        { fn with FanIn = count fanIn; FanOut = count fanOut; Reach = count reach }
+                        let count m = Map.tryFind n m |> Option.defaultValue 0
+                        { fn with CallCounts = Some { FanIn = count fanIn; FanOut = count fanOut; Reach = count reach } }
                     else fn) })
     |> List.ofArray
 
