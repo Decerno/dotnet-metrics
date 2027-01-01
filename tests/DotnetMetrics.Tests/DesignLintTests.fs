@@ -26,9 +26,36 @@ let private optionalOptions =
     let levels = Lint.parseLevels (Map.ofList [ "dependent-optionals", "warning" ]) |> Result.defaultValue Map.empty
     { Core.defaultOptions with Linters = levels }
 
+let private resolutionOptions =
+    let levels = Lint.parseLevels (Map.ofList [ "redundant-resolution", "warning" ]) |> Result.defaultValue Map.empty
+    { Core.defaultOptions with Linters = levels }
+
 [<Tests>]
 let tests =
     testList "design lints" [
+        test "redundant-resolution reports a classifier beside the stored classification" {
+            let sites path code = Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution"
+            Check.equal (sites "A.cs" "class A { bool F(Item item) => item.Kind ==\nRules.ResolveKind((item.Name)); }")
+                [ 2, 1 ] "C#"
+            Check.equal (sites "A.vb" "Class A\nFunction F(item As Item) As Boolean\nReturn parseStatus(item.Code) = ITEM.status\nEnd Function\nEnd Class")
+                [ 3, 8 ] "VB"
+            Check.equal (sites "A.fs" "module A\nlet f p = p.Item.Role, Rules.classifyRole p.Item.Text")
+                [ 2, 24 ] "F#"
+        }
+        test "redundant-resolution skips writes, unrelated receivers and repeated calls alone" {
+            for path, code in
+                [ "A.cs", "class A { void F(Item i) { i.Kind = ResolveKind(i.Name); } bool G(Item i, Item j) => i.Kind == ResolveKind(j.Name); }"
+                  "A.vb", "Class A\nSub F(i As Item)\ni.Kind = ResolveKind(i.Name)\nEnd Sub\nFunction G(i As Item) As Kind\nReturn i.Kind\nEnd Function\nEnd Class"
+                  "A.fs", "module A\nlet f i = resolveKind i.Name, resolveKind i.Name\nlet g i = i.Kind, parseStatus i.Name, resolveKind i.Kind, getKind i.Name" ] do
+                Check.isEmpty (Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution") path
+        }
+        test "redundant-resolution defaults off and honors ignores and levels" {
+            let code = "module A\nlet f i =\n    let x = i.Kind\n    // dotnet-metrics:ignore redundant-resolution\n    let y = resolveKind i.Name\n    x, y, (i.Name |> classifyKind)"
+            let report opts = Core.analyzeFiles [ "A.fs", code ] opts
+            Check.isEmpty (report Core.defaultOptions |> findings "redundant-resolution") "default"
+            Check.equal ((report resolutionOptions).Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level))
+                [ "redundant-resolution", 6, LintLevel.Warning ] "visible classifier"
+        }
         test "dependent-optionals links joint presence checks across functions" {
             let sites path code = Core.analyzeFiles [ path, code ] optionalOptions |> findings "dependent-optionals" |> List.sort
             Check.equal (sites "A.cs" "class A { int? x, y; bool F() =>\nx.HasValue && this.y.HasValue; bool G() =>\ny is null || x != null; }")

@@ -3782,6 +3782,14 @@ let private lints path code units (nodes: obj seq) =
         | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e.Range).Start)
     let evidence = ResizeArray<_> ()
+    let classifier (ids: Ident list) arg =
+        let argument () =
+            match stripTyped arg with
+            | Path path -> Some (path |> List.map _.idText)
+            | _ -> None
+        match Lint.classifierCall (List.last ids).idText argument with
+        | Some fact -> evidence.Add ((sourceSpan ids.Head.idRange).Start, fact)
+        | None -> ()
     let predicate expr =
         let e = stripTyped expr
         match e with
@@ -3852,6 +3860,12 @@ let private lints path code units (nodes: obj seq) =
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
                       yield at LintRule.LengthForEmpty x.Range
                   | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
+                  | Path (_ :: _ :: _ as ids) ->
+                      let receiver () = Some (List.take (ids.Length - 1) ids |> List.map _.idText)
+                      match Lint.storedClassification (List.last ids).idText receiver with
+                      | Some fact -> evidence.Add ((sourceSpan x.Range).Start, fact)
+                      | None -> ()
+                  | Infix (op, arg, Path ids) when op = pipeRight -> classifier ids arg
                   | Infix (op, subject, OptionDefault fallback) when op = pipeRight ->
                       sentinel subject fallback |> Option.iter evidence.Add
                   | Infix (op, l, r) ->
@@ -3871,6 +3885,7 @@ let private lints path code units (nodes: obj seq) =
                       match x with
                       | SynExpr.App (funcExpr = SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = subject)) when f.idText = "defaultArg" ->
                           sentinel subject arg |> Option.iter evidence.Add
+                      | SynExpr.App (funcExpr = Path ids) -> classifier ids arg
                       | SynExpr.App (funcExpr = OptionDefault fallback) ->
                           sentinel arg fallback |> Option.iter evidence.Add
                       | _ -> ()

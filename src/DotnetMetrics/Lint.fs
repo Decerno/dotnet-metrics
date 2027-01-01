@@ -19,6 +19,7 @@ let rules =
       { Id = LintRule.InconsistentBoundary; Level = LintLevel.Warning; Message = "Another function treats equality at this boundary differently. Check whether the limit is inclusive" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
+      { Id = LintRule.RedundantResolution; Level = LintLevel.Off; Message = "This function also reads the corresponding classification on the same object. Check whether the call can reuse that value" }
       { Id = LintRule.DependentOptionals; Level = LintLevel.Off; Message = "Multiple functions check or initialize these optional members together. Consider grouping them in a single optional value" }
       { Id = LintRule.CorrelatedBooleans; Level = LintLevel.Off; Message = "Multiple functions test these flags together. Check whether one state type could describe the valid combinations" }
       { Id = LintRule.SentinelValue; Level = LintLevel.Off; Message = "Multiple functions use this fallback for missing data. Consider preserving absence explicitly" }
@@ -91,6 +92,32 @@ let initializedPairs position typeName fields =
           for i = 0 to sorted.Length - 2 do
               for j = i + 1 to sorted.Length - 1 do
                   yield position, LintEvidence.OptionalPair (OptionalSite.Initialization typeName, sorted[i], sorted[j]) ]
+
+/// Match a classifier's suffix with the member read on the same dotted path.
+/// Keep only classification names to avoid indexing every member access.
+let private classificationsByName =
+    set [ "kind"; "role"; "type"; "status"; "state"; "category"; "classification" ]
+
+let private classifiers =
+    [ for name in classificationsByName do
+          for verb in [ "resolve"; "classify"; "parse" ] do
+              yield verb + name, name ]
+    |> Map.ofList
+
+let storedClassification (memberName: string) receiver =
+    let name = memberName.ToLowerInvariant ()
+    if classificationsByName.Contains name then
+        receiver () |> Option.map (fun path -> LintEvidence.Resolution (path, name, StoredClassification))
+    else None
+
+let classifierCall (name: string) (argument: unit -> string list option) =
+    match classifiers.TryFind (name.ToLowerInvariant ()) with
+    | Some classification ->
+        match argument () |> Option.map List.rev with
+        | Some (raw :: (_ :: _ as receiver)) when raw.ToLowerInvariant () <> classification ->
+            Some (LintEvidence.Resolution (List.rev receiver, classification, ClassifierCall))
+        | _ -> None
+    | None -> None
 
 let sentinel position subject fallback =
     match subject, fallback with
@@ -230,6 +257,8 @@ let private linked rule select entries =
 type private OptionalUse = CheckPresence | InitializeMembers
 
 let crossFunction files =
+    let stored = System.Collections.Generic.HashSet<_> ()
+    let calls = ResizeArray<_> ()
     let discriminators = ResizeArray<_> ()
     let pairs = ResizeArray<_> ()
     let optionals = ResizeArray<_> ()
@@ -243,6 +272,11 @@ let crossFunction files =
             for (language, fact), owner, position in owned file do
                 let entry key variant = (language, key), (variant, owner, position)
                 match fact with
+                | LintEvidence.Resolution (receiver, name, usage) ->
+                    let key = owner, receiver, name
+                    match usage with
+                    | StoredClassification -> stored.Add key |> ignore
+                    | ClassifierCall -> calls.Add (key, position)
                 | LintEvidence.Discriminator cases -> discriminators.Add (entry cases ())
                 | LintEvidence.OptionalPair (site, x, y) ->
                     optionals.Add (entry (site, x, y) ())
@@ -261,7 +295,9 @@ let crossFunction files =
                         sets.Add (entry core removed)
                 | LintEvidence.Boundary (lower, upper, strictness) ->
                     boundaries.Add (entry (lower, upper) strictness)
-    [ yield! linked LintRule.RepeatedDiscriminator repeated discriminators
+    [ for (((path, _), _, _) as key), position in calls do
+          if stored.Contains key then yield finding path position LintRule.RedundantResolution
+      yield! linked LintRule.RepeatedDiscriminator repeated discriminators
       yield! linked LintRule.DependentOptionals repeated optionals
       yield! linked LintRule.DependentOptionals conflicts mixed
       yield! linked LintRule.CorrelatedBooleans repeated pairs

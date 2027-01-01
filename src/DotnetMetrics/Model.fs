@@ -101,6 +101,7 @@ type LintRule =
     | DuplicatePredicate
     | OverlappingLiteralSets
     | PositionalBoolean
+    | RedundantResolution
     | DependentOptionals
     | CorrelatedBooleans
     | SentinelValue
@@ -133,6 +134,7 @@ type LintRule =
         | LintRule.InconsistentBoundary -> "inconsistent-boundary"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
+        | LintRule.RedundantResolution -> "redundant-resolution"
         | LintRule.DependentOptionals -> "dependent-optionals"
         | LintRule.CorrelatedBooleans -> "correlated-booleans"
         | LintRule.SentinelValue -> "sentinel-value"
@@ -666,9 +668,12 @@ type OptionalSite =
     | Presence of FlagReceiver
     | Initialization of typeName: string option
 
-/// Syntax facts awaiting comparison across functions, discarded after linking.
+type ResolutionUse = StoredClassification | ClassifierCall
+
+/// Syntax facts awaiting comparison within or across functions, discarded after linking.
 [<RequireQualifiedAccess>]
 type LintEvidence =
+    | Resolution of receiver: string list * classification: string * ResolutionUse
     | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
     | Discriminator of Set<CaseLabel>
     | OptionalPair of OptionalSite * string * string

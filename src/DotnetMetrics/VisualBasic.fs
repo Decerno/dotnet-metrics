@@ -1394,6 +1394,30 @@ let private observations units (nodes: SyntaxNode list) =
     [ for n in nodes do
           yield! evidence n |> Option.toList
           match n with
+          | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+              match m.Parent with
+              | :? InvocationExpressionSyntax as call when obj.ReferenceEquals (call.Expression, m) -> ()
+              | _ ->
+                  let receiver () =
+                      match m.Parent with
+                      | :? AssignmentStatementSyntax as a when obj.ReferenceEquals (a.Left, m) -> None
+                      | _ -> namePath m.Expression |> Option.map (List.map lower)
+                  match Lint.storedClassification m.Name.Identifier.ValueText receiver with
+                  | Some fact -> yield (sourceSpan m).Start, fact
+                  | None -> ()
+          | :? InvocationExpressionSyntax as call when not (isNull call.ArgumentList) && call.ArgumentList.Arguments.Count = 1 ->
+              let callee =
+                  match call.Expression with
+                  | :? IdentifierNameSyntax as id -> Some id.Identifier.ValueText
+                  | :? MemberAccessExpressionSyntax as m -> Some m.Name.Identifier.ValueText
+                  | _ -> None
+              let argument () =
+                  match call.ArgumentList.Arguments[0] with
+                  | :? SimpleArgumentSyntax as a -> namePath a.Expression |> Option.map (List.map lower)
+                  | _ -> None
+              match callee |> Option.bind (fun name -> Lint.classifierCall name argument) with
+              | Some fact -> yield (sourceSpan call).Start, fact
+              | None -> ()
           | :? ObjectMemberInitializerSyntax as c ->
               let typeName =
                   match c.Parent with
