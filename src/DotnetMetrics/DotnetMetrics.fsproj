@@ -15,6 +15,7 @@
     <PackageTags>metrics;complexity;halstead;maintainability;roslyn;fsharp;csharp;vb;dotnet-tool</PackageTags>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="Coupling.fs" />
     <Compile Include="Model.fs" />
     <Compile Include="Terms.fs" />
     <Compile Include="Rules.fs" />
@@ -24,7 +25,6 @@
     <Compile Include="Cognitive.fs" />
     <Compile Include="Maintainability.fs" />
     <Compile Include="Loc.fs" />
-    <Compile Include="Coupling.fs" />
     <Compile Include="Hotspot.fs" />
     <Compile Include="Calls.fs" />
     <Compile Include="Entropy.fs" />

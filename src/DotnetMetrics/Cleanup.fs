@@ -26,7 +26,7 @@ let private keyed language (counts: Map<string, int>) =
 let private sum (maps: Map<string, int> seq) = maps |> Seq.fold (Map.unionWith (+)) Map.empty
 
 let private candidates (file: FileMetrics) isPrivate =
-    if file.Test then []
+    if file.Context.Test then []
     else file.Functions |> List.filter (fun f -> candidateKinds.Contains f.Kind && f.Private = isPrivate && not f.Pinned)
 
 let private entry (file: FileMetrics) (f: FunctionMetrics) = { Path = file.Path; Name = f.Name; Line = f.Line }

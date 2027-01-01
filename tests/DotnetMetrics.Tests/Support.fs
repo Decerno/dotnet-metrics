@@ -24,11 +24,11 @@ module Check =
         let threw = try f (); false with _ -> true
         if not threw then failtestf "%s: expected an exception" message
 
-let unitNamed name (file: FileMetrics) =
+let unitNamed name (file: FileData<_>) =
     file.Functions |> List.find (fun f -> f.SimpleName = name)
 
 /// The rules a file's lints break, in the order found.
-let ruleNames (file: FileMetrics) = file.Lints |> List.map _.Rule
+let ruleNames (file: FileData<_>) = file.Lints |> List.map _.Rule
 
 /// Limits with one threshold of one rule set.
 let limit rule key (value: float) : Limits = Map [ rule, Map [ key, value ] ]

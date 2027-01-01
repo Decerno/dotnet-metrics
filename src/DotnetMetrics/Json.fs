@@ -207,13 +207,13 @@ let private fileRow (f: FileMetrics) =
           "cyclomatic", int' f.Cyclomatic
           "cognitive", int' f.Cognitive
           "maintainability", optNum (f.Maintainability |> Option.map _.WithoutComments)
-          "efferent", int' f.EfferentCoupling
-          "afferent", int' f.AfferentCoupling
-          "instability", optNum f.Instability
-          "instability_band", str f.InstabilityBand
-          "changes", optInt f.Changes
+          "efferent", int' f.Context.Coupling.Efferent
+          "afferent", int' f.Context.Coupling.Afferent
+          "instability", optNum f.Context.Coupling.Instability
+          "instability_band", str f.Context.Coupling.Band.Label
+          "changes", optInt f.Context.Changes
           "entropy", num f.Entropy
-          "surprisal", optNum f.Surprisal
+          "surprisal", optNum f.Context.Surprisal
           "compressed_size", int' f.CompressedSize
           "redundancy", optNum f.Redundancy ]
 

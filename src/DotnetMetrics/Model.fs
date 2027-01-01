@@ -490,7 +490,15 @@ type FunctionMetrics =
       References: string list
       TestFacts: TestFacts option }
 
-type FileMetrics =
+/// Facts that require the project, its configuration or its history.
+type FileContext =
+    { Coupling: Coupling.Counts
+      Test: bool
+      Changes: int option
+      Surprisal: float option }
+
+/// Single-file analysis has no project context. Linking supplies it once.
+type FileData<'context> =
     { Path: string
       Language: SourceLanguage
       Namespaces: string list
@@ -510,16 +518,13 @@ type FileMetrics =
       WordCounts: Map<string, int>
       CompressedSize: int
       Redundancy: float option
-      EfferentCoupling: int
-      AfferentCoupling: int
-      Instability: float option
-      InstabilityBand: string
-      Changes: int option
-      Test: bool
       Words: int
-      Surprisal: float option
       Ignores: IgnoreMarker list
-      Lints: LintFinding list }
+      Lints: LintFinding list
+      Context: 'context }
+
+type MeasuredFile = FileData<unit>
+type FileMetrics = FileData<FileContext>
 
 /// Only these function metrics have thresholds and suggested actions.
 [<RequireQualifiedAccess>]

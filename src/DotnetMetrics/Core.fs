@@ -67,7 +67,7 @@ let private fileIndex (fns: FunctionMetrics list) volume locs =
     | measured ->
         scopeIndex volume (measured |> List.averageBy (_.Cyclomatic >> float)) (measured |> List.averageBy (_.Locs.Sloc >> float)) locs
 
-let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : FileMetrics =
+let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : MeasuredFile =
     let parsed = lang.Parse marks resolved path source
     let locs = Loc.tally parsed.Classes
     let fns = parsed.Units |> List.map (functionMetrics parsed.Classes)
@@ -91,20 +91,14 @@ let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Res
       WordCounts = words |> List.countBy id |> Map.ofList
       CompressedSize = Compression.sizeOf parsed.Tokens
       Redundancy = Compression.redundancy parsed.Tokens
-      EfferentCoupling = 0
-      AfferentCoupling = 0
-      Instability = None
-      InstabilityBand = "isolated"
-      Changes = None
-      Test = false
+      Context = ()
       Words = List.length words
-      Surprisal = None
       Ignores = parsed.Ignores
       Lints = parsed.Lints }
 
 /// One file's metrics, with marks the attributes that make a definition a
 /// test, and resolved what its project's type check settled.
-let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : FileMetrics =
+let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : MeasuredFile =
     let lang =
         match Language.ofPath path with
         | Some l -> l
@@ -115,7 +109,7 @@ let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved
 
 let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (repeated: RepeatedBody list) parameterized (tests: TestInventory) lints : Summary =
     let fns = files |> List.collect _.Functions
-    let code = files |> List.filter (fun f -> not f.Test)
+    let code = files |> List.filter (fun f -> not f.Context.Test)
     { Files = files.Length
       Unreadable = unreadable
       Loc = files |> List.sumBy _.Loc.Loc
@@ -126,7 +120,7 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
       Cognitive = files |> List.sumBy _.Cognitive
       AvgCyclomatic = fns |> List.map (_.Cyclomatic >> float) |> average
       AvgMaintainability = files |> List.choose (_.Maintainability >> Option.map _.WithoutComments) |> average
-      AvgInstability = files |> List.choose _.Instability |> average
+      AvgInstability = files |> List.choose _.Context.Coupling.Instability |> average
       AvgEntropy = code |> List.map _.Entropy |> average
       AvgRedundancy = code |> List.choose _.Redundancy |> average
       Duplicates = duplicates
@@ -146,13 +140,13 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
 /// A function giving a file's hotspot risk, or None with too few changes. Test
 /// files aren't hotspots and don't set the scale.
 let private riskFn (limits: Limits) (files: FileMetrics list) =
-    let code = files |> List.filter (fun f -> not f.Test)
+    let code = files |> List.filter (fun f -> not f.Context.Test)
     let limit = Thresholds.get limits "hotspot"
-    let maxChanges = code |> List.choose _.Changes |> List.fold max (int (limit "changes-floor"))
+    let maxChanges = code |> List.choose _.Context.Changes |> List.fold max (int (limit "changes-floor"))
     let maxComplexity = code |> List.map _.Cyclomatic |> List.fold max (int (limit "complexity-floor"))
     fun (f: FileMetrics) ->
-        match f.Changes with
-        | Some c when not f.Test && float c >= limit "min-changes" -> Some (Hotspot.risk maxChanges maxComplexity c f.Cyclomatic)
+        match f.Context.Changes with
+        | Some c when not f.Context.Test && float c >= limit "min-changes" -> Some (Hotspot.risk maxChanges maxComplexity c f.Cyclomatic)
         | _ -> None
 
 /// Directories named test or tests, ending in Test or Tests (My.Lib.Tests,
@@ -233,17 +227,12 @@ let codePath opts path =
     && not (isTestPath opts rel)
 
 /// The file with change made to each function and value.
-let private withDefinitions change (f: FileMetrics) =
+let private withDefinitions change (f: FileData<_>) =
     { f with Functions = List.map change f.Functions; Values = List.map change f.Values }
-
-let private markTest opts (f: FileMetrics) =
-    if isTestPath opts (Paths.relative opts.Root f.Path) then
-        { withDefinitions (fun fn -> { fn with Kind = DefinitionKind.Test }) f with Test = true }
-    else f
 
 /// [from, to] for each file mentioning a type or module another declares, where
 /// that file's namespace is visible: shared, imported, enclosing, or global.
-let dependencyEdges (files: FileMetrics list) =
+let dependencyEdges (files: MeasuredFile list) =
     let declaredBy =
         files
         |> List.collect (fun f -> f.Declares |> List.map (fun d -> d, f))
@@ -253,11 +242,11 @@ let dependencyEdges (files: FileMetrics list) =
     // VB finds a type whatever case it is written in; C# and F# only as declared
     let declaredByLower =
         declaredBy |> Map.toList |> List.groupBy (fst >> Syntax.nameKey SourceLanguage.VisualBasic) |> List.map (fun (k, xs) -> k, xs |> List.collect snd) |> Map.ofList
-    let visible (a: FileMetrics) (b: FileMetrics) =
+    let visible (a: MeasuredFile) (b: MeasuredFile) =
         let enclosing = a.Namespaces |> List.collect (fun ns -> let parts = ns.Split '.' in [ for i in 1 .. parts.Length -> String.concat "." parts[.. i - 1] ])
         let scope = (enclosing @ a.Imports) |> List.map (Syntax.nameKey a.Language) |> Set.ofList
         b.Namespaces.IsEmpty || b.Namespaces |> List.exists (Syntax.nameKey a.Language >> scope.Contains)
-    let declaring (a: FileMetrics) name =
+    let declaring (a: MeasuredFile) name =
         if Syntax.caseInsensitive a.Language then Map.tryFind (Syntax.nameKey a.Language name) declaredByLower else Map.tryFind name declaredBy
         |> Option.defaultValue []
     [ for a in files do
@@ -266,29 +255,50 @@ let dependencyEdges (files: FileMetrics list) =
                   if b.Path <> a.Path && visible a b then yield a.Path, b.Path ]
     |> List.distinct
 
-let private withCoupling edges (files: FileMetrics list) =
-    let eff = Coupling.efferent edges
-    let aff = Coupling.afferent edges
-    let count m p = Map.tryFind p m |> Option.map Set.count |> Option.defaultValue 0
-    files
-    |> List.map (fun f ->
-        let ce, ca = count eff f.Path, count aff f.Path
-        let i = if ce + ca > 0 then Some (Coupling.instability ce ca) else None
-        { f with
-            EfferentCoupling = ce
-            AfferentCoupling = ca
-            Instability = i
-            InstabilityBand = i |> Option.map Coupling.band |> Option.defaultValue "isolated" })
+/// Move the measurements into the project without retaining the input record.
+let private linked (f: MeasuredFile) context : FileMetrics =
+    { Path = f.Path
+      Language = f.Language
+      Namespaces = f.Namespaces
+      Imports = f.Imports
+      Declares = f.Declares
+      Mentions = f.Mentions
+      Loc = f.Loc
+      Functions = f.Functions
+      Values = f.Values
+      Halstead = f.Halstead
+      Lloc = f.Lloc
+      Cyclomatic = f.Cyclomatic
+      Cognitive = f.Cognitive
+      Maintainability = f.Maintainability
+      Entropy = f.Entropy
+      WordCounts = f.WordCounts
+      CompressedSize = f.CompressedSize
+      Redundancy = f.Redundancy
+      Words = f.Words
+      Ignores = f.Ignores
+      Lints = f.Lints
+      Context = context }
 
-/// Each file's surprisal against the other files of its group: production
-/// code against production code and, when inTests, test code against test
-/// code. Test vocabulary would skew production's, and the other way round.
-let private withSurprisal inTests (files: FileMetrics list) =
-    let scored (group: FileMetrics list) =
-        List.zip (group |> List.map _.Path) (Entropy.surprisals (group |> List.map _.WordCounts))
-    let code, tests = files |> List.partition (fun f -> not f.Test)
-    let scores = scored code @ (if inTests then scored tests else []) |> Map.ofList
-    files |> List.map (fun f -> { f with Surprisal = Map.tryFind f.Path scores |> Option.flatten })
+/// Test files have their own vocabulary. Keep input order when joining the
+/// two groups' scores back to their measurements.
+let linkFiles (opts: Options) (files: MeasuredFile list) =
+    let edges = dependencyEdges files
+    let coupling = Coupling.byPath edges
+    let classified = files |> List.map (fun f -> f, isTestPath opts (Paths.relative opts.Root f.Path))
+    let tests, code = classified |> List.partition snd
+    let scored (group: (MeasuredFile * bool) list) =
+        List.zip (group |> List.map (fun (f, _) -> f.Path)) (Entropy.surprisals (group |> List.map (fun (f, _) -> f.WordCounts)))
+    let scores = scored code @ (if opts.IncludeTests then scored tests else []) |> Map.ofList
+    let link (f: MeasuredFile, isTest) =
+        let context =
+            { Coupling = coupling f.Path
+              Test = isTest
+              Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0)
+              Surprisal = Map.tryFind f.Path scores |> Option.flatten }
+        let file = linked f context
+        if isTest then withDefinitions (fun fn -> { fn with Kind = DefinitionKind.Test }) file else file
+    edges, List.map link classified
 
 /// The definitions near-duplicate, clone and abstraction search compare: test code only
 /// when inTests.
@@ -359,7 +369,7 @@ let private runSeeds (clones: Clone list) (duplicates: Duplicate list) (repeated
       for group in repeated do
           for other in group.Definitions.Tail do yield entire group.Definitions.Head other ]
 
-let private withoutTerms = withDefinitions (fun fn -> { fn with Term = None })
+let private withoutTerms file = withDefinitions (fun fn -> { fn with Term = None }) file
 
 let private withoutTestTerms = withDefinitions (fun fn -> if fn.Kind = DefinitionKind.Test then { fn with Term = None } else fn)
 
@@ -409,16 +419,12 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let files, errors, generated = timed "load" (fun () -> load opts.Root opts.IncludeGenerated marks opts.Resolved hashes loaders)
     let edges, files =
         timed "annotate" (fun () ->
-            let edges = dependencyEdges files
+            let edges, files = linkFiles opts files
             edges,
             files
-            |> List.map (markTest opts)
             // test code is searched for abstractions only when copies in it are looked for
             |> List.map (if opts.IncludeTests then id else withoutTestTerms)
-            |> withCoupling edges
-            |> List.map (fun f -> { f with Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0) })
-            |> CallGraph.annotate
-            |> withSurprisal opts.IncludeTests)
+            |> CallGraph.annotate)
     let links = timed "test-links" (fun () -> CallGraph.testLinks files)
     let runs, runErrors =
         opts.TestRuns
@@ -489,7 +495,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
       Hotspots = Queue.hotspots limits files riskOf
       UnusualChanges = opts.History |> Option.map (fun h -> h.Length, Entropy.unusualChanges h z)
       UnusualFiles =
-        let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Test = test) |> List.map (fun f -> f.Path, f.Surprisal, f.Words)) z
+        let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Context.Test = test) |> List.map (fun f -> f.Path, f.Context.Surprisal, f.Words)) z
         unusual false @ (if opts.IncludeTests then unusual true else []) |> List.sortBy (fun f -> -f.Z)
       Duplicates = duplicates
       Abstractions = found |> Option.map _.Recurring

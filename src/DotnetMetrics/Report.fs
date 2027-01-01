@@ -563,14 +563,14 @@ let renderFiles (files: FileMetrics list) =
     + (files
        |> List.sortBy _.Path
        |> List.map (fun f ->
-           $"| {cell f.Path} | {f.Loc.Loc} | {f.Loc.Sloc} | {f.Cyclomatic} | {f.Cognitive} | {fmt f.Halstead.Volume} | {fmtOpt (f.Maintainability |> Option.map _.WithoutComments)} | {fmtOpt f.Instability} |\n")
+           $"| {cell f.Path} | {f.Loc.Loc} | {f.Loc.Sloc} | {f.Cyclomatic} | {f.Cognitive} | {fmt f.Halstead.Volume} | {fmtOpt (f.Maintainability |> Option.map _.WithoutComments)} | {fmtOpt f.Context.Coupling.Instability} |\n")
        |> lines)
 
 let renderArchitecture (files: FileMetrics list) (edges: (string * string) list) =
     "## Architecture\n\n### Coupling\n\n| File | Efferent (Ce) | Afferent (Ca) | Instability | Band |\n|---|---|---|---|---|\n"
     + (files
        |> List.sortBy _.Path
-       |> List.map (fun f -> $"| {cell f.Path} | {f.EfferentCoupling} | {f.AfferentCoupling} | {fmtOpt f.Instability} | {f.InstabilityBand} |\n")
+       |> List.map (fun f -> $"| {cell f.Path} | {f.Context.Coupling.Efferent} | {f.Context.Coupling.Afferent} | {fmtOpt f.Context.Coupling.Instability} | {f.Context.Coupling.Band.Label} |\n")
        |> lines)
     + "\n### Dependencies\n\n"
     + if edges.IsEmpty then "_no internal dependencies_\n"

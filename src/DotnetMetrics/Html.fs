@@ -283,13 +283,13 @@ let private filesSection (files: FileMetrics list) =
                       intCell f.Cognitive
                       numCell (Some f.Halstead.Volume)
                       numCell (f.Maintainability |> Option.map _.WithoutComments)
-                      numCell f.Instability ] ] ]
+                      numCell f.Context.Coupling.Instability ] ] ]
 
 let private architectureSection (files: FileMetrics list) (edges: (string * string) list) =
     section "architecture" "Architecture"
         [ el "h3" [ t "Coupling" ]
           table sortable [ "File"; "Efferent (Ce)"; "Afferent (Ca)"; "Instability"; "Band" ]
-              [ for f in files |> List.sortBy _.Path -> [ textCell f.Path; intCell f.EfferentCoupling; intCell f.AfferentCoupling; numCell f.Instability; textCell f.InstabilityBand ] ]
+              [ for f in files |> List.sortBy _.Path -> [ textCell f.Path; intCell f.Context.Coupling.Efferent; intCell f.Context.Coupling.Afferent; numCell f.Context.Coupling.Instability; textCell f.Context.Coupling.Band.Label ] ]
           el "h3" [ t "Dependencies" ]
           (if edges.IsEmpty then em "no internal dependencies"
            else el "ul" [ for a, b in List.sort edges -> el "li" [ codeOf a; t " -> "; codeOf b ] ]) ]

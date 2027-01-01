@@ -70,7 +70,7 @@ let private nodesOf (fs: FileMetrics array) =
     [ for i, f in Array.indexed fs do
           for j, fn in List.indexed f.Functions -> { File = i; Index = j }, fn ]
 
-let private isProduction (fs: FileMetrics array) (n: Node, fn: FunctionMetrics) = not fs[n.File].Test && fn.Kind <> DefinitionKind.Test
+let private isProduction (fs: FileMetrics array) (n: Node, fn: FunctionMetrics) = not fs[n.File].Context.Test && fn.Kind <> DefinitionKind.Test
 
 /// The files with :FanIn, :FanOut and :Reach set on every function that isn't a test.
 let annotate (files: FileMetrics list) =

@@ -72,7 +72,7 @@ let private functionViolations t metrics =
 let private fileViolations t (file: FileMetrics) risk =
     [ check t QueueRule.Hotspot risk
       check t QueueRule.FileLines (Some (float file.Loc.Sloc))
-      check t QueueRule.Efferent (Some (float file.EfferentCoupling)) ]
+      check t QueueRule.Efferent (Some (float file.Context.Coupling.Efferent)) ]
     |> List.choose id
 
 let private weight violations = violations |> List.sumBy (fun v -> bandWeight v.Band)
@@ -114,14 +114,14 @@ let private functionEntries t (file: FileMetrics) risk =
               match functionViolations t metrics with
               | [] -> ()
               | violations ->
-                  let e = entry { blank (QueueKind.Definition f.Kind) f.Name file.Path f.Line f.EndLine file.Changes with Metrics = metrics } violations risk
+                  let e = entry { blank (QueueKind.Definition f.Kind) f.Name file.Path f.Line f.EndLine file.Context.Changes with Metrics = metrics } violations risk
                   // what depends on it breaks with it, so the more that does, the sooner
                   yield { e with Score = e.Score * Calls.reachFactor (Option.defaultValue 0 f.Reach) } ]
 
 let private fileEntry t (file: FileMetrics) risk =
     match fileViolations t file risk with
-    | violations when not violations.IsEmpty && not file.Test ->
-        [ entry (blank QueueKind.File file.Path file.Path 1 file.Loc.Loc file.Changes) violations risk ]
+    | violations when not violations.IsEmpty && not file.Context.Test ->
+        [ entry (blank QueueKind.File file.Path file.Path 1 file.Loc.Loc file.Context.Changes) violations risk ]
     | _ -> []
 
 let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =
@@ -129,7 +129,7 @@ let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =
     |> List.choose (fun f ->
         match riskOf f with
         | Some r when r >= Thresholds.get t QueueRule.Hotspot.Key "warning" ->
-            Some { Path = f.Path; Changes = defaultArg f.Changes 0; Complexity = f.Cyclomatic; Risk = r }
+            Some { Path = f.Path; Changes = defaultArg f.Context.Changes 0; Complexity = f.Cyclomatic; Risk = r }
         | _ -> None)
     |> List.sortBy (fun h -> -h.Risk, h.Path)
 
