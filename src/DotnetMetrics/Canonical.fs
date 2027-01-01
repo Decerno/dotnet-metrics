@@ -8,7 +8,6 @@
 /// token streams keep the source's order, and each node keeps its own span.
 module DotnetMetrics.Canonical
 
-open System.Collections.Concurrent
 open System.Collections.Generic
 
 /// What the node in a shape's slot stands for.
@@ -92,23 +91,13 @@ let rewrites (s: Spelling) =
     for shape in s.Ifs do add (rootLabel shape) (SwapBranches (shape, s.Not, complements))
     { Rules = rules; Null = s.Null }
 
-let private labelHashes = ConcurrentDictionary<int, int64> ()
-
 /// A label's hash by its text: ids depend on the order files were read in.
-let private labelHash label =
-    match labelHashes.TryGetValue label with
-    | true, h -> h
-    | _ -> labelHashes.GetOrAdd (label, Fnv.text Fnv.offset (Terms.labelText label))
+let private labelHash: int -> int64 = FSharpPlus.Memoization.memoizeN (Terms.labelText >> Fnv.text Fnv.offset)
 
 /// What stands in a subtree's hash for any local, so that renamed copies hash alike.
 let private anyLocal = 1L
 
-let private kinds = ConcurrentDictionary<int, string> ()
-
-let private kindOf label =
-    match kinds.TryGetValue label with
-    | true, k -> k
-    | _ -> kinds.GetOrAdd (label, Terms.kindOf (Terms.labelText label))
+let private kindOf: int -> string = FSharpPlus.Memoization.memoizeN (Terms.labelText >> Terms.kindOf)
 
 /// The term with its spellings rewritten.
 let apply (r: Rewrites) (t: Term) =
