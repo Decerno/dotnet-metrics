@@ -181,6 +181,20 @@ let tests =
             Check.stringContains o.Out.Value "1 fixed, 0 improved, 0 worse, 0 new, 1 unchanged." ""
             Check.equal (run [ tree.Root; "--baseline"; Path.Combine (tree.Root, "src/A.cs") ]).Exit 2 "not a report"
         }
+        test "history skips commits confined to directories the source walk skips" {
+            let files =
+                [ "lib/Library.cs", "class Library {}"
+                  "src/.private/A.cs", "class Hidden {}"
+                  "nested/node_modules/B.fs", "module Vendor" ]
+            use tree = new TempTree (files)
+            git tree.Root "init -q"
+            for dir in [ "lib"; "src"; "nested" ] do
+                git tree.Root $"add -f {dir}"
+                git tree.Root $"commit -q -m {dir}"
+            use doc = JsonDocument.Parse (run [ tree.Root; "--format"; "json" ]).Out.Value
+            Check.equal (doc.RootElement.GetProperty("files").GetArrayLength ()) 1 ""
+            Check.equal (doc.RootElement.GetProperty("unusual_changes").GetProperty("commits").GetInt32 ()) 1 "only lib"
+        }
         test "git history gives churn and leaves ignored files out" {
             use tree = new TempTree (("ignored/Gen.cs", "class Gen { }") :: (".gitignore", "ignored/\n") :: project)
             git tree.Root "init -q"

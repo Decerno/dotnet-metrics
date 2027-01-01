@@ -5,9 +5,6 @@ module DotnetMetrics.TestProjects
 open System
 open System.Xml.Linq
 
-let isProjectFile (path: string) =
-    [ ".csproj"; ".fsproj"; ".vbproj" ] |> List.exists (fun e -> path.EndsWith (e, StringComparison.OrdinalIgnoreCase))
-
 let private testPackages =
     set [ "microsoft.net.test.sdk"; "xunit"; "xunit.v3"; "nunit"; "mstest"; "mstest.testframework" ]
 

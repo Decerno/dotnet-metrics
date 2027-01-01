@@ -62,6 +62,8 @@ let testFile patterns path =
 let under (dirs: string seq) (path: string) =
     dirs |> Seq.exists (fun d -> d = "" || path.StartsWith (d + "/"))
 
-/// Is a relative path inside a directory that holds build output or restored packages?
-let buildOutput (path: string) =
-    directories path |> Set.exists (fun d -> d = "bin" || d = "obj" || d = "packages")
+/// Directory names pruned by both the source walk and history selection.
+let skippedDirectory (name: string) =
+    name.StartsWith "." || name = "bin" || name = "obj" || name = "packages" || name = "node_modules"
+
+let underSkippedDirectory path = directories path |> Set.exists skippedDirectory
