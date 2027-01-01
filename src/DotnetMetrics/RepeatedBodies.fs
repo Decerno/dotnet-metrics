@@ -246,12 +246,18 @@ let private fieldGroups minimum (bodies: Body seq) =
             group language count kind (sites |> List.map _.Body.Place)))
     |> Seq.toArray
 
+/// Each list ranked by the tokens repeated beyond the first copy.
+type Found =
+    { /// All kinds. An exact group within a group of the same fields is
+      /// reported as part of it.
+      Groups: RepeatedBody list
+      /// Every group exact by the original key, the trivial too, to seed the
+      /// statement run search.
+      Seeds: RepeatedBody list }
+
 /// Groups of two or more definitions of one language sharing a body of at
-/// least minTokens, all kinds ranked by the tokens repeated beyond the first
-/// copy: those to report, then every group exact by the original key, the
-/// trivial too, which still seed the statement run search. An exact group within a group of the
-/// same fields is reported as part of it.
-let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
+/// least minTokens.
+let find minTokens (bodies: Body seq) : Found =
     let minimum = max 1 minTokens
     let bodies = bodies |> Seq.filter (fun b -> b.Tokens.Length >= minimum) |> Seq.toArray
     let exact = exactGroups reportedKey bodies
@@ -267,8 +273,8 @@ let find minTokens (bodies: Body seq) : RepeatedBody list * RepeatedBody list =
         exact
         |> Seq.filter (fun (g, isTrivial) -> not isTrivial && not (within g))
         |> Seq.map fst
-    let groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
-    groups, (exactGroups exactKey bodies |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq)
+    { Groups = Seq.append reported byField |> Seq.sortBy rank |> List.ofSeq
+      Seeds = exactGroups exactKey bodies |> Seq.map fst |> Seq.sortBy rank |> List.ofSeq }
 
 let private slotted (t: BodyToken) = t.Role = BodyRole.Call || t.Role = BodyRole.TypeName
 

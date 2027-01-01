@@ -324,7 +324,7 @@ let tests =
             testPropertyWithConfig config $"{language} names are fields where nothing nearer declares them" (fun body ->
                 problem language body |> Option.iter (failtestf "%s"))
         testPropertyWithConfig config "no two bodies that could be a group are both left out, and no group swaps fields" (Prop.forAll readers (fun rs ->
-            let groups, _ = RepeatedBodies.find 1 (rs |> List.mapi (fun i r -> bodyOf (i + 1) r))
+            let groups = (RepeatedBodies.find 1 (rs |> List.mapi (fun i r -> bodyOf (i + 1) r))).Groups
             let at (p: Place) = rs[p.Line - 1]
             let byField = groups |> List.filter (fun g -> g.Match <> Exact) |> List.map (fun g -> g.Definitions |> List.map (fun p -> p.Line))
             Check.equal (List.concat byField |> List.distinct |> List.length) (byField |> List.sumBy List.length) "a body in two groups"

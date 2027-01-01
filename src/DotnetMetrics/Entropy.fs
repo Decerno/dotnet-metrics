@@ -94,15 +94,12 @@ let zScores (deltas: float list) =
         (0, 0.0, 0.0)
     |> fst
 
-let unusual z limit =
-    match z with
-    | Some z -> abs z > limit
-    | None -> false
-
 /// The commits whose delta is more than limit deviations from those before
 /// them, oldest first in, most unusual first out.
-let unusualChanges (commits: Commit list) limit =
+let unusualChanges (commits: Commit list) limit : UnusualChange list =
     List.zip commits (zScores (commits |> List.map _.Delta))
-    |> List.map (fun (c, z) -> { c with Z = z })
-    |> List.filter (fun c -> unusual c.Z limit)
-    |> List.sortBy (fun c -> -(abs (Option.defaultValue 0.0 c.Z)))
+    |> List.choose (fun (c, z) ->
+        match z with
+        | Some z when abs z > limit -> Some { Commit = c; Z = z }
+        | _ -> None)
+    |> List.sortBy (fun c -> -(abs c.Z))

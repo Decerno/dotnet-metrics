@@ -225,7 +225,7 @@ let private baselineEntry = baselineFields >> obj
 let private baselineMove (c: Change) =
     obj (baselineFields c.Entry
          @ [ "before_score", num c.BeforeScore
-             "changed", obj (c.Changed |> List.map (fun (k, (a, b)) -> snake k.Key, obj [ "before", num a; "after", num b ])) ])
+             "changed", obj (c.Changed |> List.map (fun m -> snake m.Metric.Key, obj [ "before", num m.Before; "after", num m.After ])) ])
 
 let private report (r: AnalysisResult) =
     obj [ "tool", str "dotnet-metrics"
@@ -246,11 +246,11 @@ let private report (r: AnalysisResult) =
           "unusual_changes",
           (match r.UnusualChanges with
            | None -> Null
-           | Some (n, cs) ->
-               obj [ "commits", int' n
+           | Some found ->
+               obj [ "commits", int' found.Examined
                      "changes",
-                     arr (cs |> Seq.map (fun c ->
-                         obj [ "commit", str c.Sha; "date", str c.Date; "subject", str c.Subject; "delta", num c.Delta; "z", optNum c.Z; "files", arr (c.Files |> Seq.map str) ])) ])
+                     arr (found.Unusual |> Seq.map (fun { Commit = c; Z = z } ->
+                         obj [ "commit", str c.Sha; "date", str c.Date; "subject", str c.Subject; "delta", num c.Delta; "z", num z; "files", arr (c.Files |> Seq.map str) ])) ])
           "unusual_files", arr (r.UnusualFiles |> Seq.map (fun f -> obj [ "path", str f.Path; "surprisal", num f.Surprisal; "z", num f.Z; "words", int' f.Words; "test", bool' f.Test ]))
           "duplicates_in_tests", bool' r.IncludeTests
           "duplicates",

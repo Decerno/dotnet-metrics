@@ -787,8 +787,16 @@ type Commit =
       Date: string
       Subject: string
       Delta: float
-      Files: string list
-      Z: float option }
+      Files: string list }
+
+/// A commit and its z-score against the commits before it.
+type UnusualChange = { Commit: Commit; Z: float }
+
+type UnusualChanges =
+    { /// How many commits were looked at.
+      Examined: int
+      /// Most unusual first.
+      Unusual: UnusualChange list }
 
 type UnusualFile =
     { Path: string
@@ -984,10 +992,12 @@ type CleanupCandidates =
     { UnusedPrivate: CleanupEntry list
       UnusedPublic: CleanupEntry list }
 
+type MetricChange = { Metric: QueueMetric; Before: float; After: float }
+
 type Change =
     { Entry: QueueEntry
       BeforeScore: float
-      Changed: (QueueMetric * (float * float)) list }
+      Changed: MetricChange list }
 
 type SinceBaseline =
     { Fixed: QueueEntry list
@@ -1112,7 +1122,7 @@ type AnalysisResult =
       LeftOut: LeftOut
       Queue: QueueEntry list
       Hotspots: HotspotEntry list
-      UnusualChanges: (int * Commit list) option
+      UnusualChanges: UnusualChanges option
       UnusualFiles: UnusualFile list
       Duplicates: Duplicate list
       /// Most saving first; None when they were not looked for.

@@ -85,7 +85,7 @@ let renderQueue (entries: QueueEntry list) top =
 let private scoreMove (c: Change) =
     let changed =
         if c.Changed.IsEmpty then ""
-        else " (" + (c.Changed |> List.sortBy (fun (k, _) -> k.Key) |> List.map (fun (k, (a, b)) -> $"{k.Key} {fmt a} → {fmt b}") |> String.concat ", ") + ")"
+        else " (" + (c.Changed |> List.sortBy _.Metric.Key |> List.map (fun m -> $"{m.Metric.Key} {fmt m.Before} → {fmt m.After}") |> String.concat ", ") + ")"
     $"- {code c.Entry.Name}{location c.Entry}: score {fmt c.BeforeScore} → {fmt c.Entry.Score}{changed}\n"
 
 let private namedEntry (e: QueueEntry) = $"- {code e.Name}{location e}\n"
@@ -138,13 +138,13 @@ let unusualIntro (limits: Limits) =
 let renderUnusual (r: AnalysisResult) =
     match r.UnusualChanges with
     | None -> ""
-    | Some (commits, changes) ->
+    | Some { Examined = commits; Unusual = changes } ->
         "## Unusual changes\n\n" + unusualIntro r.Thresholds + " Of the last " + plural commits "commit" + $" that changed analyzed code, tests aside.\n\n"
         + (if changes.IsEmpty then "_none_\n"
            else
                "| Commit | Date | Entropy change | z | Files | Subject |\n|---|---|---|---|---|---|\n"
                + (changes
-                  |> List.map (fun c -> $"| {c.Sha.Substring (0, min 8 c.Sha.Length)} | {c.Date} | {signed c.Delta} | {fmtOpt c.Z} | {c.Files.Length} | {cell c.Subject} |\n")
+                  |> List.map (fun { Commit = c; Z = z } -> $"| {c.Sha.Substring (0, min 8 c.Sha.Length)} | {c.Date} | {signed c.Delta} | {fmt z} | {c.Files.Length} | {cell c.Subject} |\n")
                   |> lines))
         + "\n"
 

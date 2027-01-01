@@ -125,17 +125,17 @@ let private hotspotsSection (r: AnalysisResult) =
 let private unusualSection (r: AnalysisResult) =
     match r.UnusualChanges with
     | None -> none
-    | Some (commits, changes) ->
+    | Some { Examined = commits; Unusual = changes } ->
         section "unusual" "Unusual changes"
             [ para (Report.unusualIntro r.Thresholds + " Of the last " + Report.plural commits "commit" + " that changed analyzed code, tests aside.")
               (if changes.IsEmpty then em "none"
                else
                    table sortable [ "Commit"; "Date"; "Entropy change"; "z"; "Files"; "Subject" ]
-                       [ for c in changes ->
+                       [ for { Commit = c; Z = z } in changes ->
                              [ el "td" [ codeOf (c.Sha.Substring (0, min 8 c.Sha.Length)) ]
                                textCell c.Date
                                El ("td", [ "data-value", string c.Delta ], [ t (Report.signed c.Delta) ])
-                               numCell c.Z
+                               numCell (Some z)
                                intCell c.Files.Length
                                textCell c.Subject ] ]) ]
 
