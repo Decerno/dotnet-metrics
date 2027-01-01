@@ -212,9 +212,10 @@ let checkable evaluated = evaluated |> matchReferences |> prune
 /// Raised when a project can't be compiled, or read by one referencing it.
 exception CannotLoad of LoadStage * reason: string
 
-/// What a check found at a place: whether the fact holds there, the type that
-/// declares the field named, if one, and what syntax guessed.
-type Settled = { Holds: bool; DeclaredIn: string option; Guess: bool }
+/// What checks found at a place: whether the fact holds there, the types that
+/// declare the field named, one for each project that has its own, and what
+/// syntax guessed.
+type Settled = { Holds: bool; DeclaredIn: Set<string>; Guess: bool }
 
 /// One file's facts, as one project's check settled them.
 type FileFacts = { Path: string; Fact: Fact; Places: Map<int * int, Settled> }
@@ -254,20 +255,25 @@ module Checked =
     /// Each file's facts. Of a file several projects compile, only what they
     /// agree on: a name can mean another thing in each.
     let agreed (found: Checked) : Map<string, FileFacts> =
-        let both (a: FileFacts) (b: FileFacts) =
-            let differ = a.Places |> Map.filter (fun at s -> match b.Places.TryFind at with Some t -> t.Holds <> s.Holds | None -> false)
-            differ, { a with Places = Map.foldBack Map.add a.Places b.Places }
+        let agreeing (all: Settled list) =
+            if all |> List.forall (fun s -> s.Holds = all.Head.Holds) then Some { all.Head with DeclaredIn = all |> List.map _.DeclaredIn |> Set.unionMany }
+            else None
+        let together (files: FileFacts list) =
+            files
+            |> List.collect (_.Places >> Map.toList)
+            |> List.groupBy fst
+            |> List.choose (fun (at, all) -> all |> List.map snd |> agreeing |> Option.map (fun s -> at, s))
+            |> Map.ofList
         found.Files
         |> List.groupBy _.Path
-        |> List.map (fun (path, all) ->
-            let differ, merged =
-                all.Tail |> List.fold (fun (differ, soFar) f -> let more, merged = both soFar f in Map.foldBack Map.add more differ, merged) (Map.empty, all.Head)
-            path, { merged with Places = merged.Places |> Map.filter (fun at _ -> not (differ.ContainsKey at)) })
+        |> List.map (function
+            | path, [ alone ] -> path, alone
+            | path, files -> path, { files.Head with Places = together files })
         |> Map.ofList
 
     let resolved (f: FileFacts) : Resolved =
         { Facts = Map [ f.Fact, f.Places |> Map.map (fun _ s -> s.Holds) ]
-          DeclaredIn = f.Places |> Map.toSeq |> Seq.choose (fun (at, s) -> s.DeclaredIn |> Option.map (fun t -> at, t)) |> Map.ofSeq }
+          DeclaredIn = f.Places |> Map.filter (fun _ s -> not s.DeclaredIn.IsEmpty) |> Map.map (fun _ s -> s.DeclaredIn) }
 
     /// The places settled otherwise than syntax guessed.
     let overturned (f: FileFacts) =
@@ -276,4 +282,4 @@ module Checked =
 
 /// The guesses settle has an answer to, with it.
 let settledPlaces (settle: int * int -> bool option) (guesses: ((int * int) * bool) list) =
-    guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun holds -> at, { Holds = holds; DeclaredIn = None; Guess = guess })) |> Map.ofList
+    guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun holds -> at, { Holds = holds; DeclaredIn = Set.empty; Guess = guess })) |> Map.ofList

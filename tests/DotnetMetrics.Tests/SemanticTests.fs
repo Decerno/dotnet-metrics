@@ -380,6 +380,126 @@ let tests =
             Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 2, 0) ""
             Check.equal (s.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path, o.Settled)) [ "App/Use.vb", true ] "Store.Take takes n ByRef"
         }
+        test "a shared file's swapped fields, declared by another type in each project, are no copies" {
+            let body name a b = $"int {name}(int[] xs) {{ var n = {a}; foreach (var x in xs) if (x > n) n += x * {b}; return n; }}"
+            let shared = sdkProject "<ItemGroup><Compile Include=\"../Shared/*.cs\" /></ItemGroup>"
+            let range = "class Range { protected int start = 1, end = 2; }"
+            for swapping in [ "A"; "B" ] do
+                use tree =
+                    new TempTree (
+                        [ "Shared/Forward.cs", "class Forward : Range { " + body "Up" "start" "end" + " }"
+                          "A/A.csproj", shared
+                          "A/Range.cs", range
+                          "B/B.csproj", shared
+                          "B/Range.cs", range
+                          $"{swapping}/Backward.cs", "class Backward : Range { " + body "Down" "end" "start" + " }" ]
+                    )
+                let r = analyzed true tree
+                Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked) ([], 4) ""
+                Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name)) [] swapping
+        }
+        test "a file two projects compile keeps each one's declaring type of a field it names again under a condition" {
+            let body name a b more = $"int {name}(int[] xs) {{ var n = {a}; foreach (var x in xs) if (x > n) n += x * {b};\n{more}\nreturn n; }}"
+            let project constants = sdkProject (constants + "<ItemGroup><Compile Include=\"../Shared/*.cs\" /></ItemGroup>")
+            let range = "class Range { protected int start = 1, end = 2; }"
+            use tree =
+                new TempTree (
+                    [ "Shared/Forward.cs", "class Forward : Range { " + body "Up" "start" "end" "#if !EXTRA\nn += start * end;\n#endif" + " }"
+                      "A/A.csproj", project ""
+                      "A/Range.cs", range
+                      "B/B.csproj", project "<PropertyGroup><DefineConstants>$(DefineConstants);EXTRA</DefineConstants></PropertyGroup>"
+                      "B/Range.cs", range
+                      "B/Backward.cs", "class Backward : Range { " + body "Down" "end" "start" "n += end * start;" + " }" ]
+                )
+            let r = analyzed true tree
+            Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked) ([], 4) ""
+            Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name)) [] "start and end are swapped"
+        }
+        test "a field of a partial type is the same field in a project that adds a part to it" {
+            let body name a b = $"int {name}(int[] xs) {{ var n = {a}; foreach (var x in xs) if (x > n) n += x * {b}; return n; }}"
+            let shared = sdkProject "<ItemGroup><Compile Include=\"../Shared/*.cs\" /></ItemGroup>"
+            use tree =
+                new TempTree (
+                    [ "Shared/Range.cs", "partial class Range { protected int start = 1, end = 2; }"
+                      "A/A.csproj", shared
+                      "A/Range.cs", "partial class Range { }"
+                      "A/Forward.cs", "class Forward : Range { " + body "Up" "start" "end" + " }"
+                      "B/B.csproj", shared
+                      "B/Backward.cs", "class Backward : Range { " + body "Down" "end" "start" + " }" ]
+                )
+            let r = analyzed true tree
+            Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked) ([], 4) ""
+            Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name)) [] "start and end are swapped"
+        }
+        test "fields generated for types of the same name in two projects are other fields" {
+            let razor = "<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><RootNamespace>Shop</RootNamespace></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>"
+            let code name a b = $"namespace Shop;\npublic partial class Counter {{ int {name}(int[] xs) {{ var n = {a}; foreach (var x in xs) if (x > n) n += x * {b}; return n; }} }}"
+            use tree =
+                new TempTree (
+                    [ for project, name, a, b in [ "A", "Up", "start", "end"; "B", "Down", "end", "start" ] do
+                          $"{project}/{project}.csproj", razor
+                          $"{project}/Counter.razor", "<p>text</p>\n@code {\n    int start = 1, end = 2;\n}\n"
+                          $"{project}/Counter.razor.cs", code name a b ]
+                )
+            let r = analyzed true tree
+            Check.equal (r.Semantic.Value.Failures, r.Semantic.Value.FilesChecked, r.Semantic.Value.FilesWithTypeErrors) ([], 2, 0) ""
+            Check.equal (r.RepeatedBodies |> List.map (fun g -> g.Match, g.Definitions |> List.map _.Name)) [ FieldsRenamed, [ "Counter.Up"; "Counter.Down" ] ] "each project has a Counter of its own"
+        }
+        test "a C# project whose warnings are errors can be referenced from VB and F#" {
+            let strict = "<PropertyGroup><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>"
+            for options in [ strict; "<PropertyGroup><WarningsAsErrors>CS0618</WarningsAsErrors></PropertyGroup>" ] do
+                use tree =
+                    new TempTree (
+                        [ "Lib/Lib.csproj", sdkProject options
+                          "Lib/Shelf.cs", "[System.Obsolete(\"old\")] public class Old { }\npublic class Shelf : Old { public static void Take(ref int n) { n++; } public static bool Fresh(bool valid) => valid; }"
+                          "Sharp/Sharp.fsproj", sdkProject ("<ItemGroup><Compile Include=\"Use.fs\" /></ItemGroup>" + referencing "Lib/Lib.csproj")
+                          "Sharp/Use.fs", "module Use\nlet run () = Shelf.Fresh (valid = true)\n"
+                          "App/App.vbproj", sdkProject (referencing "Lib/Lib.csproj")
+                          "App/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n" ]
+                    )
+                let s = (analyzed true tree).Semantic.Value
+                Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 3, 0) options
+        }
+        test "a generator failing for a framework only an F# project uses is reported" {
+            let several = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks></PropertyGroup><ItemGroup Condition=\"'$(TargetFramework)' == 'net10.0'\"><Analyzer Include=\"../Missing.dll\" /></ItemGroup></Project>"
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.csproj", several
+                      "Lib/Shelf.cs", "public static class Shelf { public static bool Fresh(bool valid) => valid; }"
+                      "App/App.fsproj", sdkProject ("<ItemGroup><Compile Include=\"Use.fs\" /></ItemGroup>" + referencing "Lib/Lib.csproj")
+                      "App/Use.fs", "module Use\nlet run () = Shelf.Fresh (valid = true)\n" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage)) [ "Lib/Lib.csproj", SourceGeneration ] ""
+        }
+        test "an error a generator reports without throwing is reported" {
+            let razor = "<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>"
+            use tree = new TempTree ([ "Shop/Shop.csproj", razor; "Shop/Counter.razor", "<p>text</p>\n@code {\n    int count;\n"; "Shop/Plain.cs", "class Plain { }" ])
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures |> List.map (fun f -> f.Project, f.Stage)) [ "Shop/Shop.csproj", SourceGeneration ] ""
+            Check.stringStarts s.Failures.Head.Reason "Counter.razor(2): RZ1006: " "the block isn't closed"
+            File.WriteAllText (Path.Combine (tree.Root, "Shop/.globalconfig"), "is_global = true\ndotnet_diagnostic.RZ1006.severity = none\n")
+            Check.equal (analyzed true tree).Semantic.Value.Failures [] "switched off for the project"
+        }
+        test "an error a generator reports is left out where the code or its .editorconfig switches it off" {
+            let project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /></ItemGroup></Project>"
+            let log before = $"using Microsoft.Extensions.Logging;\nstatic partial class Log {{\n{before}\n    [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = \"a\")] static partial void _bad(ILogger logger);\n}}"
+            use tree = new TempTree ([ "Shop/Shop.csproj", project; "Shop/Log.cs", log "" ])
+            let write (name: string) (text: string) = File.WriteAllText (Path.Combine (tree.Root, name), text)
+            let failures () = (analyzed true tree).Semantic.Value.Failures |> List.map (fun f -> f.Stage, f.Reason.Split(": ").[..1])
+            Check.equal (failures ()) [ SourceGeneration, [| "Log.cs(4)"; "SYSLIB1001" |] ] "a logging method's name can't start with _"
+            write "Shop/Log.cs" (log "#pragma warning disable SYSLIB1001")
+            Check.equal (failures ()) [] "#pragma"
+            write "Shop/Log.cs" (log "")
+            write "Shop/.editorconfig" "root = true\n[*.cs]\ndotnet_diagnostic.SYSLIB1001.severity = none\n"
+            Check.equal (failures ()) [] ".editorconfig"
+        }
+        test "a hint of a generator's that the project's settings make an error is no failure" {
+            let regex = "using System.Text.RegularExpressions;\npartial class Code { [GeneratedRegex(@\"(a)\\1\", RegexOptions.IgnoreCase)] private static partial Regex Pattern(); }"
+            use tree = new TempTree ([ "Shop/Shop.csproj", sdkProject ""; "Shop/Code.cs", regex; "Shop/.globalconfig", "is_global = true\ndotnet_diagnostic.SYSLIB1044.severity = error\n" ])
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Failures, s.FilesChecked, s.FilesWithTypeErrors) ([], 1, 0) "the generator still adds Pattern's body"
+        }
         test "a source excluded from a project checked whole adds no place settled or overturned" {
             let tree = copied []
             let s = (Core.analyzeDir tree.Root { Core.defaultOptions with Root = tree.Root; Semantic = true; Exclude = [ "Named/Named.fs" ] }).Semantic.Value

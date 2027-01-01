@@ -247,16 +247,19 @@ let rec private firstDeclared (p: IPropertySymbol) = if isNull p.OverriddenPrope
 
 /// The type that declares what name reads, if that is a field or property of
 /// the type around it or one that type derives from, a primary constructor's
-/// parameter included, with its first file or its assembly; None where the model doesn't know the
-/// name.
+/// parameter included, with the file that declares it there or its assembly;
+/// None where the model doesn't know the name.
 let readsData (model: SemanticModel) (name: IdentifierNameSyntax) =
     let around = name.Ancestors () |> Seq.tryPick (function :? TypeDeclarationSyntax as t when isType t -> Some (model.GetDeclaredSymbol t) | _ -> None)
     let declaring (s: ISymbol) =
         around |> Option.filter (fun t -> derivesFrom s.ContainingType t || t.AllInterfaces |> Seq.exists (fun i -> SymbolEqualityComparer.Default.Equals (i.OriginalDefinition, s.ContainingType.OriginalDefinition)))
         |> Option.map (fun _ ->
             let s = match s with :? IPropertySymbol as p -> firstDeclared p :> ISymbol | _ -> s
-            // several projects may compile a type's files, each into an assembly of its own
-            let files = s.ContainingType.DeclaringSyntaxReferences |> Seq.map _.SyntaxTree.FilePath |> List.ofSeq
+            // several projects may compile a file, each into an assembly of its
+            // own and with other parts of a partial type; generated code has a
+            // relative path, which can be alike in any
+            let filesOf (s: ISymbol) = s.DeclaringSyntaxReferences |> Seq.map _.SyntaxTree.FilePath |> Seq.filter System.IO.Path.IsPathRooted |> List.ofSeq
+            let files = match filesOf s with [] -> filesOf s.ContainingType | files -> files
             (if files.IsEmpty then s.ContainingAssembly.Name else List.min files) + ":" + s.ContainingType.OriginalDefinition.ToDisplayString ())
     match model.GetSymbolInfo(name).Symbol with
     | null -> None
@@ -1477,8 +1480,10 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
         else
             n.DescendantNodes ()
             |> Seq.choose (function
-                | :? IdentifierNameSyntax as id -> resolved.DeclaredIn.TryFind (place id) |> Option.map (fun owner -> id.Identifier.ValueText, owner)
+                | :? IdentifierNameSyntax as id -> resolved.DeclaredIn.TryFind (place id) |> Option.map (fun owners -> id.Identifier.ValueText, owners)
                 | _ -> None)
+            |> Seq.groupBy fst
+            |> Seq.map (fun (name, all) -> name, all |> Seq.map snd |> Set.unionMany)
             |> Map.ofSeq
       Line = startLine n
       Column = startColumn n

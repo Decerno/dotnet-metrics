@@ -66,7 +66,7 @@ let private csharp =
               Places =
                 CSharp.dataGuesses model (tree.GetRoot ())
                 |> List.choose (fun (name, at, guess) ->
-                    CSharp.readsData model name |> Option.map (fun declaredIn -> at, { Holds = declaredIn.IsSome; DeclaredIn = declaredIn; Guess = guess }))
+                    CSharp.readsData model name |> Option.map (fun declaredIn -> at, { Holds = declaredIn.IsSome; DeclaredIn = Option.toList declaredIn |> Set.ofList; Guess = guess }))
                 |> Map.ofList } }
 
 /// MSBuild takes the backslashes of a VB project's /define: for a path's and
@@ -95,7 +95,7 @@ let private metadataOf (compilation: Compilation) =
 
 /// The projects' compilations, made as they are asked for. find tells the
 /// project a reference is to.
-type private Compilations (find: Reference -> Evaluated option) =
+type Compilations (find: Reference -> Evaluated option) =
     let made = Dictionary<struct (string * string), Compilation * SyntaxTree list> ()
     let images = Dictionary<struct (string * string), byte array option> ()
     // shared by the projects that read them, which else each hold a copy
@@ -149,7 +149,8 @@ type private Compilations (find: Reference -> Evaluated option) =
             made[key] <- c
             c
 
-    member _.GeneratorFailures = List.ofSeq generatorFailures
+    /// Why source generators failed in the projects compiled so far.
+    member _.GeneratorFailures = generatorFailures |> Seq.distinct |> List.ofSeq
 
     /// What a project declares, for a compiler of another language.
     member this.Declared (p: Evaluated) : byte array =
@@ -163,18 +164,13 @@ type private Compilations (find: Reference -> Evaluated option) =
                 image
         image |> Option.defaultWith (fun () -> raise (CannotLoad (ReferenceResolution, $"{Path.GetFileName p.File} has errors in its declarations")))
 
-/// What compiling the C# and VB projects among projects settles, and what each
-/// declares, for the F# projects that reference it. find tells the one a
-/// reference is to.
-let check (find: Reference -> Evaluated option) (projects: Evaluated list) : Checked * (Evaluated -> byte array) =
-    let compilations = Compilations find
-    let found =
-        projects
-        |> List.filter (isFSharp >> not)
-        |> Checked.each (fun p ->
-            let compilation, trees = compilations.Of p
-            [ for tree in trees do
-                  let model = compilation.GetSemanticModel tree
-                  let errors = model.GetDiagnostics () |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error && not d.IsWarningAsError)
-                  if errors then Checked.ofTypeErrors tree.FilePath else Checked.ofFile ((languageOf p).Facts model tree) ])
-    { found with Failures = found.Failures @ compilations.GeneratorFailures }, compilations.Declared
+/// What compiling the C# and VB projects among projects settles.
+let check (compilations: Compilations) (projects: Evaluated list) : Checked =
+    projects
+    |> List.filter (isFSharp >> not)
+    |> Checked.each (fun p ->
+        let compilation, trees = compilations.Of p
+        [ for tree in trees do
+              let model = compilation.GetSemanticModel tree
+              let errors = model.GetDiagnostics () |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error && not d.IsWarningAsError)
+              if errors then Checked.ofTypeErrors tree.FilePath else Checked.ofFile ((languageOf p).Facts model tree) ])

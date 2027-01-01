@@ -325,8 +325,8 @@ type ParsedUnit =
       /// The type whose fields its body reads: its namespace, the types around it
       /// and how many type parameters each takes.
       FieldOwner: string
-      /// The type that declares each field its body names, where a type check settled it.
-      FieldsDeclaredIn: Map<string, string>
+      /// The types that declare each field its body names, where a type check settled it.
+      FieldsDeclaredIn: Map<string, Set<string>>
       Line: int
       Column: int
       EndLine: int
@@ -377,8 +377,9 @@ type Fact =
 /// is left to the syntax guess.
 type Resolved =
     { Facts: Map<Fact, Map<int * int, bool>>
-      /// The type that declares the field or property a name reads, and its file or assembly.
-      DeclaredIn: Map<int * int, string> }
+      /// The types that declare the field or property a name reads, each with
+      /// its file or assembly: projects that share the file can have their own.
+      DeclaredIn: Map<int * int, Set<string>> }
 
 module Resolved =
     let none: Resolved = { Facts = Map.empty; DeclaredIn = Map.empty }
@@ -412,8 +413,8 @@ type FunctionMetrics =
       Kind: string
       Container: string
       FieldOwner: string
-      /// The type that declares each field its body names, where a type check settled it.
-      FieldsDeclaredIn: Map<string, string>
+      /// The types that declare each field its body names, where a type check settled it.
+      FieldsDeclaredIn: Map<string, Set<string>>
       Line: int
       Column: int
       EndLine: int
