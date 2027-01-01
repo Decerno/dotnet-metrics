@@ -94,7 +94,7 @@ let tests =
         }
         test "file facts" {
             let file = vb sample
-            Check.equal file.Language "vb" ""
+            Check.equal file.Language.Id "vb" ""
             Check.equal file.Namespaces [ "Shop.Orders" ] ""
             Check.equal file.Imports [ "Shop.Billing" ] ""
             Check.equal file.Declares [ "OrderService" ] ""

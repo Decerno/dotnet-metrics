@@ -29,10 +29,10 @@ let private unitOf language path line (texts: string list) : Clones.Unit =
       Language = language
       Tokens = texts |> List.mapi (fun i text -> token (line + 1 + i) text) |> Array.ofList }
 
-let private csUnitAt path line texts = unitOf "cs" path line texts
+let private csUnitAt path line texts = unitOf SourceLanguage.CSharp path line texts
 
 /// A C# unit at line 1 of path.
-let private csUnit path texts = unitOf "cs" path 1 texts
+let private csUnit path texts = unitOf SourceLanguage.CSharp path 1 texts
 
 let private detectAt minEntropy minDensity minShared units =
     Clones.detectWith { Window = 4; MinDensity = minDensity; MinSharedWindows = (fun _ -> minShared); MinEntropy = minEntropy } units
@@ -201,7 +201,7 @@ let tests =
         testList "structure" [
             test "a window of structure where it occurs counts there for nothing, even when it carries elsewhere" {
                 let tok line text local = { Line = line; Text = text; Local = local; Structure = true; Role = BodyRole.Other }
-                let unit path tokens : Clones.Unit = { Place = place path 1 10; Language = "cs"; Tokens = tokens }
+                let unit path tokens : Clones.Unit = { Place = place path 1 10; Language = SourceLanguage.CSharp; Tokens = tokens }
                 let call path = unit path [| tok 2 "return" false; tok 2 "f" true; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
                 let tuple = unit "c.cs" [| tok 2 "return" false; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
                 let found = detectAt 0.0 0.0 1 [ call "a.cs"; call "b.cs"; tuple ]
@@ -1287,7 +1287,7 @@ let wrapC (x: int) = ignore x
                 let tokens name i = [| for text, role in [ name, BodyRole.Field; ".", BodyRole.Other; "Save", BodyRole.Call; "(", BodyRole.Other; "x", BodyRole.Local; ")", BodyRole.Other; "+", BodyRole.Other; string (i % 2), BodyRole.Other ] ->
                                           { Line = i; Text = text; Local = (role = BodyRole.Local); Structure = false; Role = role } |]
                 let body container name i : RepeatedBodies.Body =
-                    { Place = place "A.cs" i i; Language = "csharp"; Container = container; DeclaredIn = Map.empty; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
+                    { Place = place "A.cs" i i; Language = SourceLanguage.CSharp; Container = container; DeclaredIn = Map.empty; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
                 let count = 20000
                 for kind, name in [ "one field", (fun _ -> "port"); "a field each", (fun i -> $"port{i}") ] do
                     let clock = System.Diagnostics.Stopwatch.StartNew ()
@@ -1764,7 +1764,7 @@ type Store(first: IStore) as self =
             }
             test "thousands of exact groups beside qualified ones report in near-linear time" {
                 let body container line (texts: (string * BodyRole) list) : RepeatedBodies.Body =
-                    { Place = place "A.cs" line line; Language = "csharp"; Container = container; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
+                    { Place = place "A.cs" line line; Language = SourceLanguage.CSharp; Container = container; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
                       Tokens = [| for text, role in texts -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
                       Spellings = Map.empty }
                 let count = 10000
@@ -1781,7 +1781,7 @@ type Store(first: IStore) as self =
             }
             test "thousands of copies that swap two fields report in near-linear time" {
                 let body line first second : RepeatedBodies.Body =
-                    { Place = place "A.cs" line line; Language = "csharp"; Container = "A"; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
+                    { Place = place "A.cs" line line; Language = SourceLanguage.CSharp; Container = "A"; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
                       Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
                       Spellings = Map.empty }
                 let count = 10000
@@ -2276,7 +2276,7 @@ End Class"""
                     Check.equal (analyze files).Clones.Length 2 (fst files.Head)
             }
             test "languages are indexed apart" {
-                let units = [ csUnit "a.cs" shared; unitOf "vb" "b.vb" 1 shared ]
+                let units = [ csUnit "a.cs" shared; unitOf SourceLanguage.VisualBasic "b.vb" 1 shared ]
                 Check.isEmpty (detect 0.0 1 units) ""
             }
             test "a unit alone, or with too few windows, is no clone" {
@@ -2295,7 +2295,7 @@ End Class"""
                 Check.equal (detect 0.5 1 units |> List.map _.Place.Path) [ "b.cs" ] ""
             }
             test "a partner lists the shared lines on both sides" {
-                let units = [ csUnit "a.cs" (uniqueTail @ shared); unitOf "cs" "b.cs" 20 (shared @ [ for i in 1 .. 6 -> $"other {i}" ]) ]
+                let units = [ csUnit "a.cs" (uniqueTail @ shared); unitOf SourceLanguage.CSharp "b.cs" 20 (shared @ [ for i in 1 .. 6 -> $"other {i}" ]) ]
                 let a = detect 0.0 1 units |> List.find (fun c -> c.Place.Path = "a.cs")
                 let p = a.Partners.Head
                 Check.equal (p.OwnLines, p.PartnerLines) ([ range 8 13 ], [ range 21 26 ]) ""
@@ -2356,7 +2356,7 @@ End Class"""
             }
             test "a unit is no partner of one it contains or lies within" {
                 let outer = csUnit "a.cs" (shared @ uniqueTail)
-                let inner = { unitOf "cs" "a.cs" 2 shared with Place = place "a.cs" 2 10 }
+                let inner = { unitOf SourceLanguage.CSharp "a.cs" 2 shared with Place = place "a.cs" 2 10 }
                 Check.isEmpty (detect 0.0 1 [ outer; inner ]) ""
             }
             test "min-shared-windows drops partners that share fewer" {
@@ -2552,9 +2552,9 @@ End Class"""
         test "each language's shared-window floor applies to its own definitions" {
             let units language = [ unitOf language "a" 1 shared; unitOf language "b" 1 shared ]
             let found language =
-                Clones.detectWith { Window = 4; MinDensity = 0.0; MinEntropy = 0.0; MinSharedWindows = fun l -> if l = "fsharp" then 3 else 4 } (units language)
-            Check.equal (found "fsharp").Length 2 "3 shared windows meet F#'s 3"
-            Check.isEmpty (found "csharp") "but not C#'s 4"
+                Clones.detectWith { Window = 4; MinDensity = 0.0; MinEntropy = 0.0; MinSharedWindows = fun l -> if l = SourceLanguage.FSharp then 3 else 4 } (units language)
+            Check.equal (found SourceLanguage.FSharp).Length 2 "3 shared windows meet F#'s 3"
+            Check.isEmpty (found SourceLanguage.CSharp) "but not C#'s 4"
         }
         test "the intro names the entropy floor" {
             Check.stringContains (Report.clonesIntro (Thresholds.withDefaults Map.empty) false) "under 2.5 bits a token" ""

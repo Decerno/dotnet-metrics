@@ -528,7 +528,7 @@ let rec private isLiteral (e: ExpressionSyntax) =
     | _ -> false
 
 let private tests: RoslynTests.Reader =
-    { Language = "cs"
+    { Language = SourceLanguage.CSharp
       Namespace = function :? BaseNamespaceDeclarationSyntax as ns -> Some (RoslynTests.decoded ns.Name) | _ -> None
       Type =
         function
@@ -1454,7 +1454,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let ts = tokensOf helperSpans n
     let name, kind = nameAndKind n
     let attrs = attributes n
-    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks "cs") then DefinitionKind.Test else kind
+    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks SourceLanguage.CSharp) then DefinitionKind.Test else kind
     let code =
         match n with
         | :? BaseMethodDeclarationSyntax as m -> [ m.ParameterList :> SyntaxNode; m.Body; m.ExpressionBody ]
@@ -1493,7 +1493,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
       Params = paramCount n
       Private = isPrivate n
       Pinned = pinned n name
-      Fixture = isFixture "cs" kind name attrs
+      Fixture = isFixture SourceLanguage.CSharp kind name attrs
       Operators = tokensOfKind [ Keyword; Operator ]
       Operands = tokensOfKind [ Identifier; Literal; StringLiteral ]
       Decisions = decisions isHelper n

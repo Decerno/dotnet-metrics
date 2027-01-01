@@ -28,7 +28,7 @@ type private Reach =
 let private resolver (fs: FileMetrics array) (candidates: (Node * FunctionMetrics) list) reach =
     // VB resolves a name whatever its case; C# and F# only as written
     let byName = candidates |> List.groupBy (fun (_, fn) -> fn.SimpleName) |> Map.ofList
-    let byLowerName = candidates |> List.groupBy (fun (_, fn) -> Syntax.nameKey "vb" fn.SimpleName) |> Map.ofList
+    let byLowerName = candidates |> List.groupBy (fun (_, fn) -> Syntax.nameKey SourceLanguage.VisualBasic fn.SimpleName) |> Map.ofList
     // a qualifier names a container when it is the container or a dotted suffix of it
     let suffixes (comparer: System.StringComparer) =
         let set = System.Collections.Generic.HashSet<string> (comparer)
@@ -155,9 +155,9 @@ let testLinks (files: FileMetrics list) =
     let fixturesByType = fixtures |> List.groupBy (fun (n, fn) -> n.File, fn.Container) |> Map.ofList |> Map.map (fun _ xs -> List.map fst xs)
     let fixturesOf (t: Node) = Map.tryFind (t.File, (fnAt t).Container) fixturesByType |> Option.defaultValue []
     let unnamed = production |> List.filter (snd >> calledUnnamed)
-    let typeName (container: string) = Syntax.nameKey "vb" (Syntax.referenceName container)
+    let typeName (container: string) = Syntax.nameKey SourceLanguage.VisualBasic (Syntax.referenceName container)
     let namesIn (nodes: Node seq) =
-        nodes |> Seq.collect (fun n -> (fnAt n).References) |> Seq.collect (fun r -> r.Split '.') |> Seq.map (Syntax.nameKey "vb") |> Set.ofSeq
+        nodes |> Seq.collect (fun n -> (fnAt n).References) |> Seq.collect (fun r -> r.Split '.') |> Seq.map (Syntax.nameKey SourceLanguage.VisualBasic) |> Set.ofSeq
     // what code calls without naming it runs once code has a value of its type;
     // each round walks on only from what the last one added
     let rec reachFrom names (reached: Set<Node>) (starts: Node seq) =

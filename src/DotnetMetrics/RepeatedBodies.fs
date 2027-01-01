@@ -15,7 +15,7 @@ type Body =
       /// The types that declare each field it names, where that is known: one
       /// can be another than Container, or be declared in several files.
       DeclaredIn: Map<string, Set<string>>
-      Language: string
+      Language: SourceLanguage
       /// This, Me and the like: what its language names the object it reaches into by.
       SelfQualifiers: Set<string>
       Tokens: BodyToken array
@@ -74,14 +74,14 @@ let private trivial (body: Body) =
     let language = body.Language
     let ts = withoutSelves body.Tokens |> unqualified body.SelfQualifiers
     // F# assigns with <-: its = compares
-    let plumbing = if language = "fsharp" then plumbing.Remove "=" else plumbing
+    let plumbing = if language = SourceLanguage.FSharp then plumbing.Remove "=" else plumbing
     let compares (t: BodyToken) = t.Role = BodyRole.Comparison
     // F# applies a name to what follows it; C# and VB call, index or reach
     // into it only with a bracket or a dot, and a property's accessors follow
     // each other with nothing between
     let used i =
         i + 1 < ts.Length
-        && if language = "fsharp" then not (plumbing.Contains ts[i + 1].Text)
+        && if language = SourceLanguage.FSharp then not (plumbing.Contains ts[i + 1].Text)
            else Set.contains ts[i + 1].Text reaches
     let plain i =
         let t = ts[i]
@@ -320,7 +320,7 @@ let private hashOf (prefixes: string array) (ids: Dictionary<string, int> array)
 let parameterizedGroups minTokens (bodies: Body seq) =
     let minimum = max 1 minTokens
     let ids = parameterPrefixes |> Array.map (fun _ -> Dictionary<string, int> ())
-    let byHash = Dictionary<struct (string * int64 * int), ResizeArray<Body>> ()
+    let byHash = Dictionary<struct (SourceLanguage * int64 * int), ResizeArray<Body>> ()
     for b in bodies do
         if b.Tokens.Length >= minimum && Array.exists slotted b.Tokens then
             let ts = parameterTokens b

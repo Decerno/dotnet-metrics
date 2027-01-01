@@ -276,10 +276,9 @@ let repeatedIntro (limits: Limits) inTests =
 /// A language as its users write it.
 let languageName =
     function
-    | "csharp" -> "C#"
-    | "fsharp" -> "F#"
-    | "vb" -> "VB"
-    | id -> id
+    | SourceLanguage.CSharp -> "C#"
+    | SourceLanguage.FSharp -> "F#"
+    | SourceLanguage.VisualBasic -> "VB"
 
 let bodyMatch (g: RepeatedBody) =
     match g.Match with

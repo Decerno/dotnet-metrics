@@ -3,7 +3,7 @@
 module DotnetMetrics.Language
 
 type Adapter =
-    { Id: string
+    { Id: SourceLanguage
       Extensions: Set<string>
       Patterns: PatternSyntax
       /// The keywords a member access names its own object by, as body tokens spell them.
@@ -12,10 +12,10 @@ type Adapter =
       Parse: Set<string> -> Resolved -> string -> string -> ParsedFile }
 
 let private languages =
-    [ { Id = "csharp"; Extensions = set [ "cs" ]; Patterns = Braces; SelfQualifiers = set [ "this" ]; Parse = CSharp.parse }
-      { Id = "vb"; Extensions = set [ "vb" ]; Patterns = PatternSyntax.VisualBasic; SelfQualifiers = set [ "me"; "myclass" ]; Parse = VisualBasic.parse }
+    [ { Id = SourceLanguage.CSharp; Extensions = set [ "cs" ]; Patterns = Braces; SelfQualifiers = set [ "this" ]; Parse = CSharp.parse }
+      { Id = SourceLanguage.VisualBasic; Extensions = set [ "vb" ]; Patterns = PatternSyntax.VisualBasic; SelfQualifiers = set [ "me"; "myclass" ]; Parse = VisualBasic.parse }
       // a self identifier is a local, named as each member likes
-      { Id = "fsharp"; Extensions = set [ "fs"; "fsx" ]; Patterns = PatternSyntax.FSharp; SelfQualifiers = Set.empty; Parse = FSharpLang.parse } ]
+      { Id = SourceLanguage.FSharp; Extensions = set [ "fs"; "fsx" ]; Patterns = PatternSyntax.FSharp; SelfQualifiers = Set.empty; Parse = FSharpLang.parse } ]
 
 let private extension (path: string) =
     let name = path.Split('/') |> Array.last

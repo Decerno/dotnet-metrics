@@ -1,5 +1,18 @@
 namespace DotnetMetrics
 
+/// The language of a source file. Several extensions can select one language.
+[<RequireQualifiedAccess>]
+type SourceLanguage =
+    | CSharp
+    | FSharp
+    | VisualBasic
+
+    member language.Id =
+        match language with
+        | SourceLanguage.CSharp -> "csharp"
+        | SourceLanguage.FSharp -> "fsharp"
+        | SourceLanguage.VisualBasic -> "vb"
+
 /// A function body reduced to a tree with fixed branching, so cognitive
 /// complexity and nesting recurse structurally. See Cognitive.
 type Flow =
@@ -479,7 +492,7 @@ type FunctionMetrics =
 
 type FileMetrics =
     { Path: string
-      Language: string
+      Language: SourceLanguage
       Namespaces: string list
       Imports: string list
       Declares: string list
@@ -600,7 +613,7 @@ type BodyMatch =
     /// Fields of the containing type renamed too.
     | FieldsRenamed
 
-type RepeatedBody = { Language: string; TokenCount: int; Match: BodyMatch; Definitions: Place list }
+type RepeatedBody = { Language: SourceLanguage; TokenCount: int; Match: BodyMatch; Definitions: Place list }
 
 /// One body of a parameterized group: the names in its call, type and field
 /// slots, each in first-use order.
@@ -615,7 +628,7 @@ type Varying =
     | Fields = 4
 
 type ParameterizedBody =
-    { Language: string
+    { Language: SourceLanguage
       TokenCount: int
       Varies: Varying
       Instances: BodyInstance list }
@@ -649,7 +662,7 @@ type ClonePartner =
 /// A definition whose body token windows also occur in other definitions.
 type Clone =
     { Place: Place
-      Language: string
+      Language: SourceLanguage
       Density: float
       ClonedWindows: int
       /// Those that hold more than structure, as Clones.carriers reads them.
@@ -672,7 +685,7 @@ type CloneMatch =
 /// Clones that copy the same code: partner pairs joined wherever two of them
 /// meet at a definition and share enough of the same windows to pair on.
 type CloneFamily =
-    { Language: string
+    { Language: SourceLanguage
       /// The lines its members share, summed over them.
       CopiedLines: int
       Pairs: int
@@ -692,7 +705,7 @@ type TestCase =
     { Id: string
       Place: Place
       Column: int
-      Language: string
+      Language: SourceLanguage
       /// xunit, nunit, mstest, expecto or fuchu, from its attributes or the file's imports.
       Framework: string option
       Traits: string list

@@ -142,7 +142,7 @@ let private clones isTest (matches: CloneMatch list) (found: Clone list) =
         |> dict
     arr (found |> Seq.map (fun c ->
         obj [ "definition", copySpan isTest c.Place
-              "language", str c.Language
+              "language", str c.Language.Id
               "density", num c.Density
               "cloned_windows", int' c.ClonedWindows
               "total_windows", int' c.TotalWindows
@@ -162,7 +162,7 @@ let private cloneMatch isTest (m: CloneMatch) =
           "others", arr (m.Others |> Seq.map (matchMember isTest)) ]
 
 let private cloneFamily isTest (f: CloneFamily) =
-    obj [ "language", str f.Language
+    obj [ "language", str f.Language.Id
           "copied_lines", int' f.CopiedLines
           "pairs", int' f.Pairs
           "definitions", arr (f.Members |> Seq.map (cloneMember isTest)) ]
@@ -174,7 +174,7 @@ let private testCase (c: TestCase) =
           "line", int' c.Place.Line
           "column", int' c.Column
           "end_line", int' c.Place.EndLine
-          "language", str c.Language
+          "language", str c.Language.Id
           "framework", optStr c.Framework
           "traits", arr (c.Traits |> Seq.map str)
           "parameterized", bool' c.Parameterized
@@ -198,7 +198,7 @@ let private tests (t: TestInventory) =
 
 let private fileRow (f: FileMetrics) =
     obj [ "path", str f.Path
-          "language", str f.Language
+          "language", str f.Language.Id
           "namespaces", arr (f.Namespaces |> Seq.map str)
           "loc", int' f.Loc.Loc
           "sloc", int' f.Loc.Sloc
@@ -261,12 +261,12 @@ let private report (r: AnalysisResult) =
           "repeated_bodies",
           (let span = copySpan (Report.isTestPlace r)
            arr (r.RepeatedBodies |> Seq.map (fun g ->
-               obj [ "language", str g.Language; "tokens", int' g.TokenCount; "match", str (Report.bodyMatchKey g.Match)
+               obj [ "language", str g.Language.Id; "tokens", int' g.TokenCount; "match", str (Report.bodyMatchKey g.Match)
                      "definitions", arr (g.Definitions |> Seq.map span) ])))
           "parameterized_bodies",
           (let span = copySpan (Report.isTestPlace r)
            arr (r.ParameterizedBodies |> Seq.map (fun g ->
-               obj [ "language", str g.Language; "tokens", int' g.TokenCount
+               obj [ "language", str g.Language.Id; "tokens", int' g.TokenCount
                      "varies", arr (Report.varyingKeys g.Varies |> Seq.map str)
                      "instances", arr (g.Instances |> Seq.map (fun s ->
                          obj [ "definition", span s.Definition

@@ -185,7 +185,7 @@ let referenceName (reference: string) =
     | i -> reference.Substring (i + 1)
 
 /// Does code in a language name things regardless of case, as VB does?
-let caseInsensitive (language: string) = language = "vb"
+let caseInsensitive (language: SourceLanguage) = language = SourceLanguage.VisualBasic
 
 let private comparison language =
     if caseInsensitive language then System.StringComparison.OrdinalIgnoreCase else System.StringComparison.Ordinal
@@ -208,12 +208,14 @@ let testAttributes =
     set [ "Fact"; "Theory"; "Test"; "TestCase"; "TestCaseSource"; "TestMethod"; "DataTestMethod"; "Property"; "Tests" ]
 
 /// An attribute's name as written, without namespace or Attribute suffix, to code in language.
-let attributeNameIn language (name: string) =
+let private shortAttributeName (comparison: System.StringComparison) (name: string) =
     let last = name.Split('.') |> Array.last
-    if last.EndsWith ("Attribute", comparison language) && last.Length > 9 then last.Substring (0, last.Length - 9) else last
+    if last.EndsWith ("Attribute", comparison) && last.Length > 9 then last.Substring (0, last.Length - 9) else last
 
 /// An attribute's name as written, without namespace or Attribute suffix.
-let attributeName (name: string) = attributeNameIn "" name
+let attributeName name = shortAttributeName System.StringComparison.Ordinal name
+
+let attributeNameIn language name = shortAttributeName (comparison language) name
 
 /// Does an attribute name mark a test, to code in language, given the names that do?
 let isTestAttribute (marks: Set<string>) language (name: string) = marks |> Set.exists (sameName language name)
