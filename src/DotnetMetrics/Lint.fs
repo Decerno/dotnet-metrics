@@ -15,6 +15,7 @@ let rules =
       { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
       { Id = LintRule.InterchangeableParameters; Level = LintLevel.Info; Message = "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types" }
       { Id = LintRule.OverlappingLiteralSets; Level = LintLevel.Info; Message = "Another function uses an almost identical set of literals. Check whether the difference is intentional" }
+      { Id = LintRule.InconsistentBoundary; Level = LintLevel.Warning; Message = "Another function treats equality at this boundary differently. Check whether the limit is inclusive" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
@@ -54,6 +55,30 @@ let predicate position (tokens: string seq) =
         key.Append(text.Length).Append(':').Append(text) |> ignore
     if key.Length = 0 || key.Length > 4096 then None
     else Some (position, LintEvidence.Predicate (key.ToString ()))
+
+/// Order the operands from smaller to larger, so age > 18 and 18 < age
+/// have one key. Only include pairs of names with a plausible named limit.
+let boundary language operand strictness lower upper =
+    let namedLimit = function
+        | (root: string) :: _ -> root.Length > 1 && System.Char.IsUpper root[0]
+        | [] -> false
+    let normalize = function
+        | BoundaryOperand.Path names when language = SourceLanguage.VisualBasic ->
+            BoundaryOperand.Path (names |> List.map _.ToUpperInvariant())
+        | (BoundaryOperand.Path _ | BoundaryOperand.Number _) as other -> other
+    match operand lower, operand upper with
+    | Some a, Some b ->
+        let plausible =
+            match a, b with
+            | BoundaryOperand.Path _, BoundaryOperand.Number n
+            | BoundaryOperand.Number n, BoundaryOperand.Path _ -> n > 1
+            | BoundaryOperand.Path x, BoundaryOperand.Path y -> namedLimit x || namedLimit y
+            | BoundaryOperand.Number _, BoundaryOperand.Number _ -> false
+        let low, high = normalize a, normalize b
+        if plausible && low <> high then
+            Some (LintEvidence.Boundary (low, high, strictness))
+        else None
+    | _ -> None
 
 /// A single identifier compared with alternatives, or with exclusions.
 type Membership = Include | Exclude
@@ -122,18 +147,16 @@ let private owned (file: MeasuredFile) =
 
 /// Two distinct sets sharing at least three values can differ by one
 /// addition, deletion or substitution. Index each possible common core.
-let private signatures ((language, fact), owner, position) =
-    match fact with
-    | LintEvidence.Predicate _ -> [ (language, fact), (None, owner, position) ]
-    | LintEvidence.LiteralSet values ->
-        [ yield (language, fact), (None, owner, position)
-          if values.Count > 3 then
-              for value in values do
-                  yield (language, LintEvidence.LiteralSet (values.Remove value)), (Some value, owner, position) ]
+let private signatures (values: Set<LiteralValue>) =
+    [ yield values, None
+      if values.Count > 3 then
+          for value in values do
+              yield values.Remove value, Some value ]
 
-/// Count sites outside both the current owner and the current set, without
-/// comparing every pair. The removed value identifies a set within its core.
-let private overlaps sites =
+/// Count sites outside both the current owner and the current variant,
+/// without comparing every pair. A variant is the value removed from a set
+/// to obtain the common core, or the strictness of a comparison.
+let private conflicts sites =
     let counts key = sites |> List.countBy key |> dict
     let owners = counts (fun (_, owner, _) -> owner)
     let variants = counts (fun (variant, _, _) -> variant)
@@ -142,25 +165,36 @@ let private overlaps sites =
     sites |> List.filter (fun (variant, owner, _) ->
         total - owners[owner] > variants[variant] - both[(variant, owner)])
 
+let private repeated sites =
+    match sites with
+    | (_, first, _) :: rest when rest |> List.exists (fun (_, owner, _) -> owner <> first) -> sites
+    | _ -> []
+
+let private linked rule select entries =
+    [ for _, group in Seq.groupBy fst entries do
+          let sites = Seq.map snd group |> List.ofSeq
+          if sites.Length > 1 then
+              for _, (path, _), position in select sites do
+                  yield finding path position rule ]
+
 let crossFunction files =
-    let groups =
-        files
-        |> List.filter (fun (file: MeasuredFile) -> not file.Context.IsEmpty)
-        |> List.collect owned
-        |> List.collect signatures
-        |> List.groupBy fst
-    [ for (_, fact), group in groups do
-          if group.Length > 1 then
-              let sites = List.map snd group
-              match fact with
-              | LintEvidence.Predicate _ ->
-                  let _, first, _ = sites.Head
-                  if sites |> List.exists (fun (_, owner, _) -> owner <> first) then
-                      for _, (path, _), position in sites do
-                          yield finding path position LintRule.DuplicatePredicate
-              | LintEvidence.LiteralSet _ ->
-                  for _, (path, _), position in overlaps sites do
-                      yield finding path position LintRule.OverlappingLiteralSets ]
+    let predicates = ResizeArray<_> ()
+    let sets = ResizeArray<_> ()
+    let boundaries = ResizeArray<_> ()
+    for file: MeasuredFile in files do
+        if not file.Context.IsEmpty then
+            for (language, fact), owner, position in owned file do
+                let entry key variant = (language, key), (variant, owner, position)
+                match fact with
+                | LintEvidence.Predicate tokens -> predicates.Add (entry tokens ())
+                | LintEvidence.LiteralSet values ->
+                    for core, removed in signatures values do
+                        sets.Add (entry core removed)
+                | LintEvidence.Boundary (lower, upper, strictness) ->
+                    boundaries.Add (entry (lower, upper) strictness)
+    [ yield! linked LintRule.DuplicatePredicate repeated predicates
+      yield! linked LintRule.OverlappingLiteralSets conflicts sets
+      yield! linked LintRule.InconsistentBoundary conflicts boundaries ]
     |> List.distinct
     |> List.groupBy _.Path
     |> Map.ofList

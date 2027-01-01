@@ -1320,6 +1320,27 @@ let private literal (e: ExpressionSyntax) =
     | :? LiteralExpressionSyntax as l -> literalValue l.Token
     | _ -> None
 
+let private boundaryOperand expression =
+    let rec path names e =
+        LargeStack.guard ()
+        match unparenthesized e with
+        | :? IdentifierNameSyntax as id -> Some (BoundaryOperand.Path (id.Identifier.ValueText :: names))
+        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+            path (m.Name.Identifier.ValueText :: names) m.Expression
+        | _ -> None
+    match literal expression with
+    | Some (LiteralValue.Integer n) -> Some (BoundaryOperand.Number n)
+    | _ -> path [] expression
+
+let private boundary (b: BinaryExpressionSyntax) =
+    let compare = Lint.boundary SourceLanguage.VisualBasic boundaryOperand
+    match b.Kind () with
+    | SyntaxKind.LessThanExpression -> compare Strict b.Left b.Right
+    | SyntaxKind.LessThanOrEqualExpression -> compare Inclusive b.Left b.Right
+    | SyntaxKind.GreaterThanExpression -> compare Strict b.Right b.Left
+    | SyntaxKind.GreaterThanOrEqualExpression -> compare Inclusive b.Right b.Left
+    | _ -> None
+
 let private classify (e: ExpressionSyntax) =
     let name (e: ExpressionSyntax) =
         match unparenthesized e with
@@ -1344,7 +1365,11 @@ let private observations (nodes: SyntaxNode list) =
           match n with
           | :? CollectionInitializerSyntax as c ->
               yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Initializers) |> Option.toList
-          | :? BinaryExpressionSyntax as b -> yield! observe b
+          | :? BinaryExpressionSyntax as b ->
+              yield! observe b
+              match boundary b with
+              | Some fact -> yield (sourceSpan b).Start, fact
+              | None -> ()
           | _ -> () ]
 
 let private lints path (root: SyntaxNode) =

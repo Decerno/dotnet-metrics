@@ -17,6 +17,34 @@ let private interchangeable path source =
 [<Tests>]
 let tests =
     testList "design lints" [
+        test "inconsistent-boundary links strict and inclusive comparisons in either operand order" {
+            let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "inconsistent-boundary" |> List.sort
+            Check.equal (sites [ "A.cs", "class A { bool F(int age) =>\nage >= (18); }"
+                                 "B.cs", "class B { bool G(int age) =>\n18 < age; }" ])
+                [ 2, 1; 2, 1 ] "C#"
+            Check.equal (sites [ "A.vb", "Class A\nFunction F(age As Integer) As Boolean\nReturn age < 18\nEnd Function\nFunction G(age As Integer) As Boolean\nReturn 18 >= Age\nEnd Function\nEnd Class" ])
+                [ 3, 8; 6, 8 ] "VB"
+            Check.equal (sites [ "A.fs", "module A\nlet f user = user.Age > 18\nlet g user = 18 <= user.Age" ])
+                [ 2, 14; 3, 14 ] "F#"
+        }
+        test "inconsistent-boundary compares named limits and preserves receiver names" {
+            let code = "class A { bool F() =>\nitem.Depth <= Limits.MaxDepth; bool G() =>\nLimits.MaxDepth > item.Depth; bool H() =>\nother.Depth < Limits.MaxDepth; }"
+            Check.equal (Core.analyzeFiles [ "A.cs", code ] Core.defaultOptions |> findings "inconsistent-boundary" |> List.sort)
+                [ 2, 1; 3, 1 ] "named limit"
+        }
+        test "inconsistent-boundary excludes different subjects, limits, directions and trivial thresholds" {
+            let source = "module A\nlet f age = age >= 18\nlet g age = 18 <= age\nlet h age = age < 18 || age > 19\nlet i other = other > 18\nlet j age = age >= 0 && age <= 1\nlet k age = age > 0 && age < 1\nlet l age = age < 50 || age <= 50"
+            Check.isEmpty (Core.analyzeFiles [ "A.fs", source ] Core.defaultOptions |> findings "inconsistent-boundary") "unrelated"
+        }
+        test "inconsistent-boundary warns only on sites with a conflicting comparison in another function" {
+            let files = [ "A.fs", "module A\nlet f age = age > 18 || age >= 18\n// dotnet-metrics:ignore inconsistent-boundary\nlet g age = age > 18" ]
+            let levels options =
+                (Core.analyzeFiles files options).Lints
+                |> List.map (fun l -> l.Rule.Key, l.Line, l.Column, l.Level)
+            Check.equal (levels Core.defaultOptions) [ "inconsistent-boundary", 2, 25, LintLevel.Warning ] "visible site"
+            let info = Lint.parseLevels (Map.ofList [ "inconsistent-boundary", "info" ]) |> Result.defaultValue Map.empty
+            Check.equal (levels { Core.defaultOptions with Linters = info }) [ "inconsistent-boundary", 2, 25, LintLevel.Info ] "configured level"
+        }
         test "overlapping-literal-sets links comparisons and collections across functions" {
             let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "overlapping-literal-sets" |> List.sort
             Check.equal (sites [ "A.fs", "module A\nlet skip dirs = List.exists (fun d -> d = \"bin\" || d = \"obj\" || d = \"packages\") dirs"

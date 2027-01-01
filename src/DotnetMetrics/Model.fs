@@ -96,6 +96,7 @@ type LintRule =
     | GcCollect
     | BlockingWait
     | InterchangeableParameters
+    | InconsistentBoundary
     | DuplicatePredicate
     | OverlappingLiteralSets
     | PositionalBoolean
@@ -124,6 +125,7 @@ type LintRule =
         | LintRule.BlockingWait -> "blocking-wait"
         | LintRule.InterchangeableParameters -> "interchangeable-parameters"
         | LintRule.OverlappingLiteralSets -> "overlapping-literal-sets"
+        | LintRule.InconsistentBoundary -> "inconsistent-boundary"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
@@ -633,9 +635,17 @@ type LiteralValue =
     | Character of char
     | Integer of int
 
+[<RequireQualifiedAccess>]
+type BoundaryOperand =
+    | Path of string list
+    | Number of int
+
+type Strictness = Strict | Inclusive
+
 /// Syntax facts awaiting comparison across functions, discarded after linking.
 [<RequireQualifiedAccess>]
 type LintEvidence =
+    | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
     | Predicate of tokens: string
     | LiteralSet of Set<LiteralValue>
 

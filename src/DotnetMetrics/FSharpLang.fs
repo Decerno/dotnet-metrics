@@ -3695,6 +3695,14 @@ let private literal expr =
     | SynExpr.Const (SynConst.Char c, _) -> Some (LiteralValue.Character c)
     | _ -> None
 
+let private boundaryOperand expr =
+    match stripTyped expr with
+    | SynExpr.Const (SynConst.Int32 n, _) -> Some (BoundaryOperand.Number n)
+    | SynExpr.Ident id -> Some (BoundaryOperand.Path [ id.idText ])
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = names)) ->
+        Some (BoundaryOperand.Path (names |> List.map _.idText))
+    | _ -> None
+
 let private classify expr =
     let name e =
         match stripTyped e with
@@ -3771,6 +3779,16 @@ let private lints path code (nodes: obj seq) =
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
                       yield at LintRule.LengthForEmpty x.Range
                   | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
+                  | Infix (op, l, r) ->
+                      let compare = Lint.boundary SourceLanguage.FSharp boundaryOperand
+                      let fact =
+                          match op with
+                          | "op_LessThan" -> compare Strict l r
+                          | "op_LessThanOrEqual" -> compare Inclusive l r
+                          | "op_GreaterThan" -> compare Strict r l
+                          | "op_GreaterThanOrEqual" -> compare Inclusive r l
+                          | _ -> None
+                      fact |> Option.iter (fun f -> evidence.Add ((sourceSpan x.Range).Start, f))
                   // Both halves of an infix expression are applications in the syntax tree.
                   | SynExpr.App (funcExpr = SynExpr.App (isInfix = true)) -> ()
                   | SynExpr.App (isInfix = false; argExpr = arg)
