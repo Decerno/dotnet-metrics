@@ -154,10 +154,7 @@ let private resolve (labels: int array) (children: int array) (flags: TermFlags 
             while stack.Count > 0 && scopeEnd[stack.Peek ()] <= i do stack.Pop () |> ignore
             if stack.Count > 0 then Bound starts[stack.Peek ()] else Free label
         | _ -> Free label
-    let show binder =
-        match inSight.TryGetValue labels[binder] with
-        | true, stack -> stack.Push binder
-        | _ -> inSight[labels[binder]] <- Stack [ binder ]
+    let show binder = (getOrAdd inSight labels[binder] Stack).Push binder
     let waiting = Dictionary<int, List<int>> ()
     for i in 0 .. n - 1 do
         match waiting.TryGetValue i with
@@ -165,10 +162,7 @@ let private resolve (labels: int array) (children: int array) (flags: TermFlags 
         | _ -> ()
         if hasAny TermFlags.Binder flags[i] then
             if seenFrom[i] = i then show i
-            else
-                match waiting.TryGetValue seenFrom[i] with
-                | true, binders -> binders.Add i
-                | _ -> waiting[seenFrom[i]] <- List [ i ]
+            else (getOrAdd waiting seenFrom[i] List).Add i
         if hasAny TermFlags.Local flags[i] then
             refs[i] <- ValueSome (if hasAny TermFlags.Binder flags[i] then Bound starts[i] else placeOf i labels[i])
         match asked.TryGetValue i with
@@ -259,9 +253,7 @@ type Builder () =
             exits[parent] <- exits[parent] ||| exits[node]
         if hasAny TermFlags.Local f then
             locals.Add node
-            match named.TryGetValue label with
-            | true, nodes -> nodes.Add node
-            | _ -> named[label] <- List [ node ]
+            (getOrAdd named label List).Add node
 
     member _.Count = labels.Count
 
@@ -351,10 +343,7 @@ type Builder () =
     member _.Term =
         let labels, children, flags, starts = labels.ToArray (), children.ToArray (), flags.ToArray (), starts.ToArray ()
         let asked = Dictionary<int, List<int>> ()
-        let ask node label =
-            match asked.TryGetValue node with
-            | true, ls -> ls.Add label
-            | _ -> asked[node] <- List [ label ]
+        let ask node label = (getOrAdd asked node List).Add label
         for struct (node, _, target) in told do
             match target with
             | LocalNamed label -> ask node label

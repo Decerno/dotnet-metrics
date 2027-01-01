@@ -178,17 +178,8 @@ let private stretches (a: Statement array) (b: Statement array) =
     let firstPair = b.Length >= 2
     let pairs = Dictionary<struct (int64 * int64), Dictionary<int64, List<int>>> ()
     for j in 1 .. b.Length - 2 do
-        let pair = struct (b[j].Key, b[j + 1].Key)
-        let byPrevious =
-            match pairs.TryGetValue pair with
-            | true, d -> d
-            | _ ->
-                let d = Dictionary<int64, List<int>> ()
-                pairs[pair] <- d
-                d
-        match byPrevious.TryGetValue b[j - 1].Key with
-        | true, js -> js.Add j
-        | _ -> byPrevious[b[j - 1].Key] <- List [ j ]
+        let byPrevious = getOrAdd pairs (struct (b[j].Key, b[j + 1].Key)) Dictionary
+        (getOrAdd byPrevious b[j - 1].Key List).Add j
     let left = Array.create a.Length (struct (0, 0))
     let right = Array.create b.Length (struct (0, 0))
     let consider i j =
@@ -367,13 +358,10 @@ let internal add (g: Graph) (rigid: int64 array) (nodeClasses: Dictionary<int, i
         let slots = nodes |> Array.map (fun n -> slotOf (snd units[u]).Flags[n])
         let key = struct (Terms.runLabel, kids, slots)
         let r =
-            match ids.TryGetValue key with
-            | true, r -> r
-            | _ ->
+            getOrAdd ids key (fun () ->
                 let r = { Id = g.Own + classes.Count; Kids = kids; Slots = slots; Unit = u; Nodes = nodes; Occurrences = HashSet (); Units = List () }
-                ids[key] <- r
                 classes.Add r
-                r
+                r)
         if r.Occurrences.Add (struct (u, nodes[0])) then r.Units.Add u
         r.Id
     let starts: string -> int array = FSharpPlus.Memoization.memoizeN (read >> lineStarts)

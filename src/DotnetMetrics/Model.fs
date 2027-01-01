@@ -226,6 +226,20 @@ module Flags =
     /// Is any of the flags f among x's?
     let inline hasAny (f: 'T when 'T: enum<_>) (x: 'T) = x &&& f <> Unchecked.defaultof<'T>
 
+[<AutoOpen>]
+module Tables =
+    /// d's value for k, made and kept when there is none.
+    let inline getOrAdd (d: System.Collections.Generic.Dictionary<'K, 'V>) (k: 'K) ([<InlineIfLambda>] make: unit -> 'V) =
+        match d.TryGetValue k with
+        | true, v -> v
+        | _ ->
+            let v = make ()
+            d[k] <- v
+            v
+
+    /// k's number, from 0 by first appearance.
+    let inline number (ids: System.Collections.Generic.Dictionary<'K, int>) k = getOrAdd ids k (fun () -> ids.Count)
+
 /// What a term node is, as abstraction search reads it.
 [<System.Flags>]
 type TermFlags =

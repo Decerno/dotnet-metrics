@@ -39,10 +39,7 @@ let private checkedWithoutErrors (parsed: FSharpParseFileResults) (check: FSharp
 let private optionsOf (checker: FSharpChecker) (find: Reference -> Evaluated option) (declared: Evaluated -> byte array) =
     let made = Dictionary<struct (string * string option), FSharpProjectOptions> ()
     let rec options (p: Evaluated) =
-        let key = p.Key
-        match made.TryGetValue key with
-        | true, o -> o
-        | _ ->
+        getOrAdd made p.Key (fun () ->
             let dir = Path.GetDirectoryName p.File
             let sources, flags = p.Arguments |> List.partition (fun a -> not (a.StartsWith "-"))
             // a warning made an error is still no type error
@@ -57,12 +54,9 @@ let private optionsOf (checker: FSharpChecker) (find: Reference -> Evaluated opt
                             let image = declared q
                             let reader = DelayedILModuleReader (r.Path, fun _ -> Some (new MemoryStream (image)))
                             FSharpReferencedProject.PEReference ((fun () -> DateTime.UnixEpoch), reader)))
-            let o =
-                { checker.GetProjectOptionsFromCommandLineArgs (p.File, Array.ofList (flags @ (p.References |> List.map (fun r -> "-r:" + r.Path)))) with
-                    SourceFiles = sources |> List.map (fun s -> Path.GetFullPath (s, dir)) |> List.filter File.Exists |> Array.ofList
-                    ReferencedProjects = Array.ofList referenced }
-            made[key] <- o
-            o
+            { checker.GetProjectOptionsFromCommandLineArgs (p.File, Array.ofList (flags @ (p.References |> List.map (fun r -> "-r:" + r.Path)))) with
+                SourceFiles = sources |> List.map (fun s -> Path.GetFullPath (s, dir)) |> List.filter File.Exists |> Array.ofList
+                ReferencedProjects = Array.ofList referenced })
     options
 
 /// What checking the F# projects among projects settles. find tells the one a

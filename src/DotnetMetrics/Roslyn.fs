@@ -67,9 +67,7 @@ let fieldsByType<'t when 't :> SyntaxNode> (isType: 't -> bool) (owner: 't -> st
     for n in nodes do
         match n with
         | :? 't as t when isType t ->
-            let key = owner t
-            if not (declared.ContainsKey key) then declared[key] <- HashSet<string> ()
-            declared[key].UnionWith (fields t)
+            (getOrAdd declared (owner t) HashSet).UnionWith (fields t)
         | _ -> ()
     fun (n: SyntaxNode) ->
         n.Ancestors ()

@@ -133,9 +133,7 @@ let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) a
             let shown =
                 match variable with
                 | ValueNone -> mark
-                | ValueSome v ->
-                    if not (names.ContainsKey v) then names[v] <- varName names.Count
-                    names[v]
+                | ValueSome v -> getOrAdd names v (fun () -> varName names.Count)
             text.Append(source, from, s - from).Append shown |> ignore
             from <- s + l
     text.Append (source, from, stop - from) |> ignore

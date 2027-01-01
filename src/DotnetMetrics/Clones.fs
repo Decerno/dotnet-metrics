@@ -62,16 +62,7 @@ let private textCode = Fnv.text Fnv.offset
 /// first appearance within it, in the order the windows start.
 let keys size (tokens: BodyToken array) : int64 array =
     let ids = Dictionary<string, int> ()
-    let local =
-        tokens
-        |> Array.map (fun t ->
-            if not t.IsWindowLocal then -1
-            else
-                match ids.TryGetValue t.Text with
-                | true, i -> i
-                | _ ->
-                    ids[t.Text] <- ids.Count
-                    ids.Count - 1)
+    let local = tokens |> Array.map (fun t -> if t.IsWindowLocal then number ids t.Text else -1)
     let codes = tokens |> Array.map (fun t -> textCode t.Text)
     let numberCodes = Array.init size (fun i -> textCode $"${i}")
     let numbered = Array.zeroCreate ids.Count
@@ -157,14 +148,7 @@ let private bodyKey (tokens: BodyToken array) =
     let locals = Dictionary<string, int> ()
     tokens
     |> Array.map (fun t ->
-        let text =
-            if not t.IsWindowLocal then t.Text
-            else
-                match locals.TryGetValue t.Text with
-                | true, i -> $"\u0001{i}"
-                | _ ->
-                    locals[t.Text] <- locals.Count
-                    $"\u0001{locals.Count - 1}"
+        let text = if t.IsWindowLocal then $"\u0001{number locals t.Text}" else t.Text
         if not t.IsContent then "\u0002" + text else text)
     |> String.concat "\u0000"
 
@@ -181,10 +165,7 @@ let private copiesIn size (units: Unit array) =
             Array.map fst members, keys size tokens |> Array.indexed |> Array.filter (fun (start, _) -> carry[start]))
     let holders = Dictionary<int64, ResizeArray<int>> ()
     bodies |> Array.iteri (fun i (_, windows) ->
-        for key in windows |> Seq.map snd |> Seq.distinct do
-            match holders.TryGetValue key with
-            | true, found -> found.Add i
-            | _ -> holders.Add (key, ResizeArray [ i ]))
+        for key in windows |> Seq.map snd |> Seq.distinct do (getOrAdd holders key ResizeArray).Add i)
     let shared key = holders[key].Count > 1 || (fst bodies[holders[key][0]]).Length > 1
     let copies =
         bodies |> Array.map (fun (members, windows) ->
@@ -313,13 +294,7 @@ let private lineCount (ranges: LineRange list) = ranges |> List.sumBy (fun r -> 
 /// listed or not, but only pairs with a listed clone at one end make families.
 let private familiesOf minShared (units: Unit array) (listed: Set<int>) (scored: Scored list) : CloneFamily list =
     let ids = Dictionary<struct (int * int), int> ()
-    let pairId i j =
-        let key = struct (min i j, max i j)
-        match ids.TryGetValue key with
-        | true, id -> id
-        | _ ->
-            ids[key] <- ids.Count
-            ids.Count - 1
+    let pairId i j = number ids (struct (min i j, max i j))
     let rows =
         scored
         |> List.map (fun c ->
@@ -351,13 +326,7 @@ let private familiesOf minShared (units: Unit array) (listed: Set<int>) (scored:
             if find px <> find py && common sx sy >= floor then join px py
     let lines = Dictionary<int, Dictionary<int, LineRange list>> ()
     let add family unit ranges =
-        let members =
-            match lines.TryGetValue family with
-            | true, m -> m
-            | _ ->
-                let m = Dictionary<int, LineRange list> ()
-                lines[family] <- m
-                m
+        let members = getOrAdd lines family Dictionary
         members[unit] <- ranges @ members.GetValueOrDefault (unit, [])
     for c, pairs in rows do
         for p, (id, j, _) in pairs do

@@ -76,13 +76,7 @@ let private components (next: int array array) =
 let reach (edges: ('a * 'a) seq) : Map<'a, int> =
     let ids = System.Collections.Generic.Dictionary<'a, int> HashIdentity.Structural
     let nodes = ResizeArray<'a> ()
-    let id x =
-        match ids.TryGetValue x with
-        | true, i -> i
-        | _ ->
-            ids.Add (x, nodes.Count)
-            nodes.Add x
-            nodes.Count - 1
+    let id x = getOrAdd ids x (fun () -> nodes.Add x; nodes.Count - 1)
     let pairs = others edges |> Seq.map (fun (a, b) -> id a, id b) |> Array.ofSeq
     let n = nodes.Count
     let callers = Array.init n (fun _ -> ResizeArray<int> ())

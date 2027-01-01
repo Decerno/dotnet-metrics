@@ -36,7 +36,7 @@ type private Vector = { Words: int array; Weights: float array }
 /// and how many words there are.
 let private numbered (docs: string list seq) =
     let ids = Dictionary<string, int> ()
-    let docs = docs |> Seq.map (List.map (fun w -> match ids.TryGetValue w with | true, i -> i | _ -> ids.Add (w, ids.Count); ids.Count - 1) >> Array.ofList) |> Array.ofSeq
+    let docs = docs |> Seq.map (List.map (number ids) >> Array.ofList) |> Array.ofSeq
     let rank = Array.zeroCreate ids.Count
     ids |> Seq.sortWith (fun a b -> System.String.CompareOrdinal (a.Key, b.Key)) |> Seq.iteri (fun r (KeyValue (_, i)) -> rank[i] <- r)
     docs |> Array.map (Array.map (fun i -> rank[i])), ids.Count
@@ -112,13 +112,7 @@ let pairs minSim maxN (cases: TestCase list) : SimilarTests list =
     // chunks of tests are scored apart and their closest merged
     let scoreChunk (first, last) =
         let closest = Dictionary<int, Closest> ()
-        let offer k (s, other) =
-            match closest.TryGetValue k with
-            | true, c -> c.Offer (s, other)
-            | _ ->
-                let c = Closest (max maxN 0)
-                closest.Add (k, c)
-                c.Offer (s, other)
+        let offer k (s, other) = (getOrAdd closest k (fun () -> Closest (max maxN 0))).Offer (s, other)
         let proposedBy = Array.create vs.Length -1
         for i in first .. last do
             for w in probed (fun w -> postings[w].Count) minSim vs[i] do

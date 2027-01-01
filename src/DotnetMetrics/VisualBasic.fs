@@ -220,9 +220,7 @@ let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
 let private staticsOf (nodes: SyntaxNode seq) =
     let statics = Dictionary<string, HashSet<string>> (System.StringComparer.OrdinalIgnoreCase)
     let add (name: SyntaxToken) (names: string seq) =
-        let key = name.ValueText
-        if not (statics.ContainsKey key) then statics[key] <- HashSet<string> (System.StringComparer.OrdinalIgnoreCase)
-        statics[key].UnionWith names
+        (getOrAdd statics name.ValueText (fun () -> HashSet System.StringComparer.OrdinalIgnoreCase)).UnionWith names
     let shared (modifiers: SyntaxTokenList) = modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.SharedKeyword || t.IsKind SyntaxKind.ConstKeyword)
     let membersOf all (members: SyntaxList<StatementSyntax>) =
         [ for m in members do

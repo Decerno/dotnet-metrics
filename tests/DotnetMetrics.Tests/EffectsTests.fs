@@ -349,6 +349,17 @@ let tests =
             Check.isFalse (hasAny TermFlags.None TermFlags.Local) "none asked for"
             Check.isTrue (hasAny Exits.Entered (Exits.Leaves ||| Exits.Entered)) "another enum"
         }
+        test "getOrAdd makes a missing value once and keeps it, and number counts names from 0 as they first appear" {
+            let table = System.Collections.Generic.Dictionary<string, int list> ()
+            let mutable made = 0
+            let get k = getOrAdd table k (fun () -> made <- made + 1; [ table.Count ])
+            Check.equal [ get "a"; get "b"; get "a" ] [ [ 0 ]; [ 1 ]; [ 0 ] ] "made with the table as it was, then kept"
+            Check.equal made 2 "not made again on a hit"
+            Check.throws (fun () -> getOrAdd table "c" (fun () -> failwith "no value") |> ignore) "the maker's exception"
+            Check.equal (List.ofSeq table.Keys) [ "a"; "b" ] "nothing kept when the maker throws"
+            let ids = System.Collections.Generic.Dictionary<string, int> ()
+            Check.equal (List.map (number ids) [ "x"; "y"; "x"; "z" ]) [ 0; 1; 0; 2 ] ""
+        }
         test "This overlaps every Outer place, which overlap only themselves" {
             Check.isTrue (Ref.overlaps This (outer "Total")) ""
             Check.isTrue (Ref.overlaps (outer "Total") This) ""

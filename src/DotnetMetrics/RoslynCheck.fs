@@ -117,10 +117,7 @@ type Compilations (find: Reference -> Evaluated option) =
     /// is loaded too is read as it now is, so it need not be built, but for an
     /// F# one; any other reference is read from its file, if there is one.
     member this.Of (p: Evaluated) : Compilation * SyntaxTree list =
-        let key = p.Key
-        match made.TryGetValue key with
-        | true, c -> c
-        | _ ->
+        getOrAdd made p.Key (fun () ->
             let language = compilerOf p
             let dir = Path.GetDirectoryName p.File
             let parsed = language.Parse p.Arguments dir
@@ -146,24 +143,15 @@ type Compilations (find: Reference -> Evaluated option) =
             let options = parsed.CompilationOptions.WithStrongNameProvider (DesktopStrongNameProvider parsed.KeyFileSearchPaths)
             let compilation, failures = language.Create name trees references options |> generators.Run parsed
             generatorFailures.AddRange (failures |> List.map (fun why -> { Project = p.File; Stage = SourceGeneration; Reason = why }))
-            let c = compilation, trees
-            made[key] <- c
-            c
+            compilation, trees)
 
     /// Why source generators failed in the projects compiled so far.
     member _.GeneratorFailures = generatorFailures |> Seq.distinct |> List.ofSeq
 
     /// What a project declares, for a compiler of another language.
     member this.Declared (p: Evaluated) : byte array =
-        let key = p.Key
-        let image =
-            match images.TryGetValue key with
-            | true, image -> image
-            | _ ->
-                let image = metadataOf (fst (this.Of p))
-                images[key] <- image
-                image
-        image |> Option.defaultWith (fun () -> raise (CannotLoad (ReferenceResolution, $"{Path.GetFileName p.File} has errors in its declarations")))
+        getOrAdd images p.Key (fun () -> metadataOf (fst (this.Of p)))
+        |> Option.defaultWith (fun () -> raise (CannotLoad (ReferenceResolution, $"{Path.GetFileName p.File} has errors in its declarations")))
 
 /// What compiling the C# and VB projects among projects settles.
 let check (compilations: Compilations) (projects: Evaluated list) : Checked =
