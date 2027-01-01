@@ -107,11 +107,22 @@ let analyzeSourceWith (marks: Set<string>) (resolved: Resolved) (path: string) (
 
 let analyzeSource path source = analyzeSourceWith Syntax.testAttributes Resolved.none path source
 
-let summarize (files: FileMetrics list) unreadable duplicates abstractions sharedRuns clones families (repeated: RepeatedBody list) parameterized (tests: TestInventory) lints : Summary =
+/// What the searches for copies found.
+type CopyFindings =
+    { Duplicates: Duplicate list
+      Clones: Clone list
+      CloneFamilies: CloneFamily list
+      RepeatedBodies: RepeatedBody list
+      ParameterizedBodies: ParameterizedBody list
+      /// None when they were not looked for.
+      Abstractions: Abstractions.Found option }
+
+let summarize (files: FileMetrics list) (errors: FileError list) (copies: CopyFindings) (tests: TestInventory) (lints: LintFinding list) : Summary =
+    let bodies how = copies.RepeatedBodies |> List.filter (fun g -> g.Match = how) |> List.length
     let fns = files |> List.collect _.Functions
     let code = files |> List.filter (fun f -> not f.Context.Test)
     { Files = files.Length
-      Unreadable = unreadable
+      Unreadable = errors.Length
       Loc = files |> List.sumBy _.Loc.Loc
       Sloc = files |> List.sumBy _.Loc.Sloc
       Cloc = files |> List.sumBy _.Loc.Cloc
@@ -123,19 +134,19 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
       AvgInstability = files |> List.choose _.Context.Coupling.Instability |> average
       AvgEntropy = code |> List.map _.Entropy |> average
       AvgRedundancy = code |> List.choose _.Redundancy |> average
-      Duplicates = duplicates
-      Abstractions = abstractions
-      SharedRuns = sharedRuns
-      Clones = clones
-      CloneFamilies = families
-      RepeatedBodies = repeated |> List.filter (fun g -> g.Match = Exact) |> List.length
-      QualifiersDifferBodies = repeated |> List.filter (fun g -> g.Match = QualifiersDiffer) |> List.length
-      FieldRenamedBodies = repeated |> List.filter (fun g -> g.Match = FieldsRenamed) |> List.length
-      ParameterizedBodies = parameterized
+      Duplicates = copies.Duplicates.Length
+      Abstractions = copies.Abstractions |> Option.map _.Recurring.Length
+      SharedRuns = copies.Abstractions |> Option.map _.Runs.Length
+      Clones = copies.Clones.Length
+      CloneFamilies = copies.CloneFamilies.Length
+      RepeatedBodies = bodies Exact
+      QualifiersDifferBodies = bodies QualifiersDiffer
+      FieldRenamedBodies = bodies FieldsRenamed
+      ParameterizedBodies = copies.ParameterizedBodies.Length
       Tests = tests.Cases.Length
       TestFiles = tests.Cases |> List.distinctBy _.Place.Path |> List.length
       SimilarTests = tests.Similar.Length
-      Lints = lints }
+      Lints = lints.Length }
 
 /// A function giving a file's hotspot risk, or None with too few changes. Test
 /// files aren't hotspots and don't set the scale.
@@ -481,10 +492,17 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
           Runs = runs.Length
           Similar = timed "similar-tests" (fun () -> TestSimilarity.pairs limits.MinSimilarity (int limits.MaxNeighbours) cases)
           Unreached = links.Unreached }
+    let copies: CopyFindings =
+        { Duplicates = duplicates
+          Clones = clones
+          CloneFamilies = families
+          RepeatedBodies = repeated
+          ParameterizedBodies = parameterized
+          Abstractions = found }
     { Files = files
       Errors = errors
       Edges = edges
-      Summary = summarize files errors.Length duplicates.Length (found |> Option.map _.Recurring.Length) (found |> Option.map _.Runs.Length) clones.Length families.Length repeated parameterized.Length tests lints.Length
+      Summary = summarize files errors copies tests lints
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
