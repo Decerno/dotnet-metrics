@@ -156,6 +156,35 @@ let tests =
             test "all default thresholds survive conversion to analysis settings" {
                 Check.equal (Thresholds.withDefaults Map.empty |> Thresholds.entries) Thresholds.defaults ""
             }
+            test "each explicit threshold changes its own reported value" {
+                // Supply the other defaults explicitly so language limits do not scale.
+                let defaults = Thresholds.defaults
+                let baseValues = defaults.Add ("duplicates", defaults["duplicates"].Add ("min-token-overlap", 0.25))
+                for KeyValue (group, settings) in baseValues do
+                    for KeyValue (key, value) in settings do
+                        let own =
+                            [ value + 1.0; value - 1.0; 0.1; 0.9 ]
+                            |> List.filter ((<>) value)
+                            |> List.map (fun x -> baseValues.Add (group, settings.Add (key, x)))
+                            |> List.find (Thresholds.problems >> List.isEmpty)
+                        Check.equal (Thresholds.withDefaults own |> Thresholds.entries) own $"{group}.{key}"
+            }
+            test "threshold descriptions use the same boundaries as queue rules" {
+                let limits = Thresholds.withDefaults Map.empty
+                let rows = Report.thresholdRows limits
+                for rule, (_, warning, critical) in List.zip Rules.all rows do
+                    let scale, bands = Rules.scaleOf rule, limits.Rules[rule]
+                    let signs, expected =
+                        match rule with
+                        | QueueRule.Hotspot -> (">=", ">="), [ Fine; Warning; Warning; Warning; Critical; Critical ]
+                        | QueueRule.Function FunctionRule.Maintainability -> ("<=", "<"), [ Warning; Warning; Fine; Critical; Warning; Warning ]
+                        | QueueRule.Function (FunctionRule.Cyclomatic | FunctionRule.Cognitive | FunctionRule.Nesting | FunctionRule.Lines | FunctionRule.Params)
+                        | QueueRule.FileLines | QueueRule.Efferent -> (">", ">"), [ Fine; Fine; Warning; Warning; Warning; Critical ]
+                    let sign (text: string) = text.Split(' ')[0]
+                    Check.equal (sign warning, sign critical) signs rule.Key
+                    let values = [ for limit in [ bands.Warning; bands.Critical ] do yield! [ limit - 0.01; limit; limit + 0.01 ] ]
+                    Check.equal (values |> List.map (scale.Band bands.Warning bands.Critical)) expected rule.Key
+            }
             test "a project names only what it changes" {
                 let t = Thresholds.withDefaults (limit "cyclomatic" "warning" 8.0)
                 Check.equal (t.Rules[QueueRule.Function FunctionRule.Cyclomatic].Warning, t.Rules[QueueRule.Function FunctionRule.Cyclomatic].Critical) (8.0, 20.0) ""

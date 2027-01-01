@@ -573,16 +573,21 @@ let renderArchitecture (files: FileMetrics list) (edges: (string * string) list)
       else edges |> List.sort |> List.map (fun (a, b) -> $"- {code a} -> {code b}\n") |> lines
 
 let thresholdRows (limits: Limits) =
-    let over label k = label, "> " + fmt (limits.Rules[k].Warning), "> " + fmt (limits.Rules[k].Critical)
-    [ over "Cyclomatic complexity" (QueueRule.Function FunctionRule.Cyclomatic)
-      over "Cognitive complexity" (QueueRule.Function FunctionRule.Cognitive)
-      over "Nesting depth" (QueueRule.Function FunctionRule.Nesting)
-      over "Function source lines" (QueueRule.Function FunctionRule.Lines)
-      over "Function parameters" (QueueRule.Function FunctionRule.Params)
-      "Maintainability index (comment-free)", "<= " + fmt (limits.Rules[QueueRule.Function FunctionRule.Maintainability].Warning), "< " + fmt (limits.Rules[QueueRule.Function FunctionRule.Maintainability].Critical)
-      over "File source lines" QueueRule.FileLines
-      over "File dependencies" QueueRule.Efferent
-      "Hotspot risk (at least " + fmt limits.MinChanges + " changes)", ">= " + fmt (limits.Rules[QueueRule.Hotspot].Warning), ">= " + fmt (limits.Rules[QueueRule.Hotspot].Critical) ]
+    let label =
+        function
+        | QueueRule.Function FunctionRule.Cyclomatic -> "Cyclomatic complexity"
+        | QueueRule.Function FunctionRule.Cognitive -> "Cognitive complexity"
+        | QueueRule.Function FunctionRule.Nesting -> "Nesting depth"
+        | QueueRule.Function FunctionRule.Lines -> "Function source lines"
+        | QueueRule.Function FunctionRule.Params -> "Function parameters"
+        | QueueRule.Function FunctionRule.Maintainability -> "Maintainability index (comment-free)"
+        | QueueRule.FileLines -> "File source lines"
+        | QueueRule.Efferent -> "File dependencies"
+        | QueueRule.Hotspot -> "Hotspot risk (at least " + fmt limits.MinChanges + " changes)"
+    [ for rule in Rules.all do
+          let warn, fail = (Rules.scaleOf rule).Boundaries
+          let bands = limits.Rules[rule]
+          label rule, warn.Symbol + " " + fmt bands.Warning, fail.Symbol + " " + fmt bands.Critical ]
 
 let renderThresholds (r: AnalysisResult) =
     "## Thresholds\n\n| Rule | Warning | Critical |\n|---|---|---|\n"

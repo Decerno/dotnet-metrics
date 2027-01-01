@@ -37,20 +37,10 @@ let private violation rule value band (limits: RuleLimits) =
         Some { Rule = rule; Value = value; Limit = limit; Band = band }
     else None
 
-/// A value's violation of a rule, banded by band between its warning and critical limits.
-let private bandedViolation band (t: Limits) (rule: QueueRule) value =
+let private check (t: Limits) rule value =
     let limits = t.Rules[rule]
-    value |> Option.bind (fun v -> violation rule v (band limits.Warning limits.Critical v) limits)
-
-let private check t rule value =
-    let band =
-        match rule with
-        | QueueRule.Hotspot -> Rules.fromBand
-        | QueueRule.Function FunctionRule.Maintainability -> Rules.lowBand
-        | QueueRule.Function (FunctionRule.Cyclomatic | FunctionRule.Cognitive | FunctionRule.Nesting | FunctionRule.Lines | FunctionRule.Params)
-        | QueueRule.FileLines
-        | QueueRule.Efferent -> Rules.band
-    bandedViolation band t rule value
+    let scale = Rules.scaleOf rule
+    value |> Option.bind (fun v -> violation rule v (scale.Band limits.Warning limits.Critical v) limits)
 
 let functionMetrics (f: FunctionMetrics) =
     [ QueueMetric.Checked FunctionRule.Cyclomatic, Some (float f.Cyclomatic)
@@ -127,7 +117,7 @@ let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =
     files
     |> List.choose (fun f ->
         match riskOf f with
-        | Some r when r >= t.Rules[QueueRule.Hotspot].Warning ->
+        | Some r when (check t QueueRule.Hotspot (Some r)).IsSome ->
             Some { Path = f.Path; Changes = defaultArg f.Context.Changes 0; Complexity = f.Cyclomatic; Risk = r }
         | _ -> None)
     |> List.sortBy (fun h -> -h.Risk, h.Path)
