@@ -34,6 +34,13 @@ let spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
     let s = tree.GetLineSpan span
     [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
 
+let literalValue (token: SyntaxToken) =
+    match token.Value with
+    | :? string as s -> Some (LiteralValue.Text s)
+    | :? int as n -> Some (LiteralValue.Integer n)
+    | :? char as c -> Some (LiteralValue.Character c)
+    | _ -> None
+
 /// A lint finding where n starts.
 let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startPosition n) ruleId
 

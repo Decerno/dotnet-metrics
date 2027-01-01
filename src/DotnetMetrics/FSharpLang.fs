@@ -3688,7 +3688,27 @@ let private interchangeable path patterns =
         | _ -> None
     patterns |> Seq.collect group |> Lint.interchangeable path primitive (fun p -> (sourceSpan p.Range).Start)
 
+let private literal expr =
+    match stripTyped expr with
+    | SynExpr.Const (SynConst.String (text = text), _) -> Some (LiteralValue.Text text)
+    | SynExpr.Const (SynConst.Int32 n, _) -> Some (LiteralValue.Integer n)
+    | SynExpr.Const (SynConst.Char c, _) -> Some (LiteralValue.Character c)
+    | _ -> None
+
+let private classify expr =
+    let name e =
+        match stripTyped e with
+        | SynExpr.Ident id -> Some id.idText
+        | _ -> None
+    match expr with
+    | Infix ("op_BooleanOr", l, r) -> Lint.Chain (Lint.Include, stripTyped l, stripTyped r)
+    | Infix ("op_BooleanAnd", l, r) -> Lint.Chain (Lint.Exclude, stripTyped l, stripTyped r)
+    | Infix ("op_Equality", l, r) -> Lint.comparison Lint.Include name literal l r
+    | Infix ("op_Inequality", l, r) -> Lint.comparison Lint.Exclude name literal l r
+    | _ -> Lint.Other
+
 let private lints path code (nodes: obj seq) =
+    let observe = Lint.classifications classify (fun e -> (sourceSpan e.Range).Start)
     let evidence = ResizeArray<_> ()
     let predicate expr =
         let e = stripTyped expr
@@ -3738,6 +3758,11 @@ let private lints path code (nodes: obj seq) =
               | :? SynMatchClause as SynMatchClause (whenExpr = Some guard) -> yield! complex guard
               | :? SynExpr as x ->
                   match x with
+                  | SynExpr.ArrayOrListComputed _ | SynExpr.ArrayOrList _ ->
+                      match items x with
+                      | Some (xs, []) -> Lint.collection (sourceSpan x.Range).Start (Seq.map literal xs) |> Option.iter evidence.Add
+                      | _ -> ()
+                  | Infix (op, _, _) when logicalOps.Contains op -> evidence.AddRange (observe x)
                   | SynExpr.Lambda (parsedData = Some (pats, _)) -> yield! interchangeable path pats
                   | SynExpr.IfThenElse (ifExpr = c)
                   | SynExpr.While (whileExpr = c)

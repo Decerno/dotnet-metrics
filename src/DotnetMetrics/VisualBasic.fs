@@ -1315,6 +1315,38 @@ let private evidence (n: SyntaxNode) =
         Lint.predicate (sourceSpan e).Start (e.DescendantTokens () |> Seq.map spelling)
     | _ -> None
 
+let private literal (e: ExpressionSyntax) =
+    match unparenthesized e with
+    | :? LiteralExpressionSyntax as l -> literalValue l.Token
+    | _ -> None
+
+let private classify (e: ExpressionSyntax) =
+    let name (e: ExpressionSyntax) =
+        match unparenthesized e with
+        | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText.ToUpperInvariant ())
+        | _ -> None
+    match e with
+    | :? BinaryExpressionSyntax as b ->
+        let chain kind = Lint.Chain (kind, unparenthesized b.Left, unparenthesized b.Right)
+        let compare kind = Lint.comparison kind name literal b.Left b.Right
+        match b.Kind () with
+        | SyntaxKind.OrElseExpression | SyntaxKind.OrExpression -> chain Lint.Include
+        | SyntaxKind.AndAlsoExpression | SyntaxKind.AndExpression -> chain Lint.Exclude
+        | SyntaxKind.EqualsExpression -> compare Lint.Include
+        | SyntaxKind.NotEqualsExpression -> compare Lint.Exclude
+        | _ -> Lint.Other
+    | _ -> Lint.Other
+
+let private observations (nodes: SyntaxNode list) =
+    let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
+    [ for n in nodes do
+          yield! evidence n |> Option.toList
+          match n with
+          | :? CollectionInitializerSyntax as c ->
+              yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Initializers) |> Option.toList
+          | :? BinaryExpressionSyntax as b -> yield! observe b
+          | _ -> () ]
+
 let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
@@ -1420,5 +1452,5 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
-      Evidence = nodes |> List.choose evidence
+      Evidence = observations nodes
       Lints = lints path root }

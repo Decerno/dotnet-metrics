@@ -97,6 +97,7 @@ type LintRule =
     | BlockingWait
     | InterchangeableParameters
     | DuplicatePredicate
+    | OverlappingLiteralSets
     | PositionalBoolean
     | BoolLiteralComparison
     | CountForAny
@@ -122,6 +123,7 @@ type LintRule =
         | LintRule.GcCollect -> "gc-collect"
         | LintRule.BlockingWait -> "blocking-wait"
         | LintRule.InterchangeableParameters -> "interchangeable-parameters"
+        | LintRule.OverlappingLiteralSets -> "overlapping-literal-sets"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
@@ -625,10 +627,17 @@ module Resolved =
         | Some answer when answer.Fact = fact -> answer.Holds
         | Some _ | None -> guess ()
 
+[<RequireQualifiedAccess>]
+type LiteralValue =
+    | Text of string
+    | Character of char
+    | Integer of int
+
 /// Syntax facts awaiting comparison across functions, discarded after linking.
 [<RequireQualifiedAccess>]
 type LintEvidence =
     | Predicate of tokens: string
+    | LiteralSet of Set<LiteralValue>
 
 /// One file as a language adapter reads it.
 type ParsedFile =

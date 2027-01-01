@@ -17,6 +17,26 @@ let private interchangeable path source =
 [<Tests>]
 let tests =
     testList "design lints" [
+        test "overlapping-literal-sets links comparisons and collections across functions" {
+            let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "overlapping-literal-sets" |> List.sort
+            Check.equal (sites [ "A.fs", "module A\nlet skip dirs = List.exists (fun d -> d = \"bin\" || d = \"obj\" || d = \"packages\") dirs"
+                                 "B.fs", "module B\nlet keep name link = not link && name <> \"bin\" && name <> \"obj\" && name <> \"packages\" && name <> \"node_modules\"" ])
+                [ 2, 34; 2, 39 ] "F#"
+            Check.equal (sites [ "A.cs", "class A { bool F(string x) =>\nx == \"a\" || x == \"b\" || x == \"c\" || x == \"d\"; string[] G() => new[]\n{ \"e\", \"b\", \"c\", \"a\" }; }" ])
+                [ 2, 1; 3, 1 ] "C#"
+            Check.equal (sites [ "A.vb", "Class A\nFunction F(x As String) As Boolean\nReturn x = \"a\" OrElse X = \"b\" OrElse x = \"c\"\nEnd Function\nFunction G() As String()\nReturn {\"a\", \"b\", \"c\", \"d\"}\nEnd Function\nEnd Class" ])
+                [ 3, 8; 6, 8 ] "VB"
+        }
+        test "overlapping-literal-sets excludes identical, small, mixed and single-function sets" {
+            let files = [ "A.fs", "module A\nlet f x = [\"a\";\"b\";\"c\"]\nlet g x = [\"c\";\"a\";\"b\";\"a\"]\nlet h x = [\"a\";\"b\";\"d\"]\nlet i x y = x = \"a\" || x = \"b\" || y = \"c\" || y = \"d\"\nlet j x = [1;2;3], [1;2;3;4]" ]
+            Check.isEmpty (Core.analyzeFiles files Core.defaultOptions |> findings "overlapping-literal-sets") "unrelated"
+        }
+        test "overlapping-literal-sets applies ignores and levels once per site" {
+            let files = [ "A.fs", "module A\n// dotnet-metrics:ignore overlapping-literal-sets\nlet f x = [1;2;3]\nlet g x = [|1;2;3;4|]" ]
+            let levels = Lint.parseLevels (Map.ofList [ "overlapping-literal-sets", "warning" ]) |> Result.defaultValue Map.empty
+            let report = Core.analyzeFiles files { Core.defaultOptions with Linters = levels }
+            Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "overlapping-literal-sets", 4, LintLevel.Warning ] "visible set"
+        }
         test "duplicate-predicate links compound conditions by tokens across functions and files" {
             let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "duplicate-predicate" |> List.sort
             Check.equal (sites [ "A.cs", "class A { void F() {\nif (age >= 18 && paid) Go(); } }"

@@ -14,6 +14,7 @@ let rules =
       { Id = LintRule.GcCollect; Level = LintLevel.Warning; Message = "GC.Collect is almost never needed" }
       { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
       { Id = LintRule.InterchangeableParameters; Level = LintLevel.Info; Message = "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types" }
+      { Id = LintRule.OverlappingLiteralSets; Level = LintLevel.Info; Message = "Another function uses an almost identical set of literals. Check whether the difference is intentional" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
@@ -54,6 +55,57 @@ let predicate position (tokens: string seq) =
     if key.Length = 0 || key.Length > 4096 then None
     else Some (position, LintEvidence.Predicate (key.ToString ()))
 
+/// A single identifier compared with alternatives, or with exclusions.
+type Membership = Include | Exclude
+
+type Classification<'expr> =
+    | Chain of Membership * 'expr * 'expr
+    | Comparison of Membership * string * LiteralValue
+    | Other
+
+let comparison membership name literal left right =
+    match name left, literal right, name right, literal left with
+    | Some id, Some value, _, _
+    | _, _, Some id, Some value -> Comparison (membership, id, value)
+    | _ -> Other
+
+/// Bound the number of deletion keys per site, including generated tables.
+let private literalSet position values =
+    let distinct = Set.ofSeq values
+    if distinct.Count >= 3 && distinct.Count <= 32 then
+        Some (position, LintEvidence.LiteralSet distinct)
+    else None
+
+let collection position literals =
+    let values = literals |> Seq.truncate 33 |> Seq.toList
+    if values.Length <= 32 && List.forall Option.isSome values then
+        literalSet position (List.choose id values)
+    else None
+
+/// Adapters visit parents first. Consume each maximal chain once, keeping
+/// comparisons of different identifiers separate and skipping other tests.
+let classifications classify position =
+    let nested = System.Collections.Generic.HashSet<_> (HashIdentity.Reference)
+    fun expr ->
+        match classify expr with
+        | Chain (kind, left, right) when not (nested.Remove expr) ->
+            let pending = System.Collections.Generic.Stack<_> [ right; left ]
+            let matches = ResizeArray<_> ()
+            while pending.Count > 0 do
+                let child = pending.Pop ()
+                match classify child with
+                | Chain (k, l, r) when k = kind ->
+                    nested.Add child |> ignore
+                    pending.Push r
+                    pending.Push l
+                | Comparison (k, name, value) when k = kind ->
+                    matches.Add (name, position child, value)
+                | Other | Comparison _ | Chain _ -> ()
+            [ for _, group in Seq.groupBy (fun (name, _, _) -> name) matches do
+                  let _, first, _ = Seq.head group
+                  yield! literalSet first (group |> Seq.map (fun (_, _, v) -> v)) |> Option.toList ]
+        | Other | Comparison _ | Chain _ -> []
+
 /// Walk nested definitions in source order once. Each observation belongs to
 /// its innermost function, even for overloads or helpers on the same line.
 let private owned (file: MeasuredFile) =
@@ -68,19 +120,50 @@ let private owned (file: MeasuredFile) =
           if owners.Count > 0 then
               yield (file.Language, fact), (file.Path, owners.Peek().Start), position ]
 
-/// Group identical observations once, without comparing every pair of sites.
+/// Two distinct sets sharing at least three values can differ by one
+/// addition, deletion or substitution. Index each possible common core.
+let private signatures ((language, fact), owner, position) =
+    match fact with
+    | LintEvidence.Predicate _ -> [ (language, fact), (None, owner, position) ]
+    | LintEvidence.LiteralSet values ->
+        [ yield (language, fact), (None, owner, position)
+          if values.Count > 3 then
+              for value in values do
+                  yield (language, LintEvidence.LiteralSet (values.Remove value)), (Some value, owner, position) ]
+
+/// Count sites outside both the current owner and the current set, without
+/// comparing every pair. The removed value identifies a set within its core.
+let private overlaps sites =
+    let counts key = sites |> List.countBy key |> dict
+    let owners = counts (fun (_, owner, _) -> owner)
+    let variants = counts (fun (variant, _, _) -> variant)
+    let both = counts (fun (variant, owner, _) -> variant, owner)
+    let total = sites.Length
+    sites |> List.filter (fun (variant, owner, _) ->
+        total - owners[owner] > variants[variant] - both[(variant, owner)])
+
 let crossFunction files =
-    [ for (_, fact), sites in files |> List.filter (fun (file: MeasuredFile) -> not file.Context.IsEmpty) |> List.collect owned |> List.groupBy (fun (key, _, _) -> key) do
-          let _, first, _ = sites.Head
-          if sites |> List.exists (fun (_, owner, _) -> owner <> first) then
-              let rule =
-                  match fact with
-                  | LintEvidence.Predicate _ -> LintRule.DuplicatePredicate
-              for _, (path, _), position in sites do
-                  yield finding path position rule ]
+    let groups =
+        files
+        |> List.filter (fun (file: MeasuredFile) -> not file.Context.IsEmpty)
+        |> List.collect owned
+        |> List.collect signatures
+        |> List.groupBy fst
+    [ for (_, fact), group in groups do
+          if group.Length > 1 then
+              let sites = List.map snd group
+              match fact with
+              | LintEvidence.Predicate _ ->
+                  let _, first, _ = sites.Head
+                  if sites |> List.exists (fun (_, owner, _) -> owner <> first) then
+                      for _, (path, _), position in sites do
+                          yield finding path position LintRule.DuplicatePredicate
+              | LintEvidence.LiteralSet _ ->
+                  for _, (path, _), position in overlaps sites do
+                      yield finding path position LintRule.OverlappingLiteralSets ]
+    |> List.distinct
     |> List.groupBy _.Path
     |> Map.ofList
-
 
 /// Report the start when a run reaches three. An unknown type breaks the run.
 let interchangeable path primitive position parameters =
