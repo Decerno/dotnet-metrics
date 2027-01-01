@@ -70,7 +70,16 @@ let private signingKey () =
 
 /// The project at file, evaluated, whose one reference is to project, not built.
 let private evaluatedWith project file : Projects.Evaluated =
-    { File = file; Framework = ""; HasSeveral = false; OnlyReferenced = false; Arguments = []; References = [ { Path = Path.ChangeExtension (project, ".dll"); Project = Some project; Framework = "" } ] }
+    { File = file
+      Language = SourceLanguage.VisualBasic
+      Framework = None
+      HasSeveral = false
+      Purpose = Projects.ItsFiles
+      Arguments = []
+      References = [ { Path = Path.ChangeExtension (project, ".dll"); Project = Some { File = project; Framework = None } } ] }
+
+/// The project file its first reference is to.
+let private firstReferenced (p: Projects.Evaluated) = p.References.Head.Project |> Option.map _.File
 
 [<Tests>]
 let tests =
@@ -95,14 +104,14 @@ let tests =
                 let link = Path.Combine (tree.Root, "alias")
                 Directory.CreateSymbolicLink (link, Path.Combine (tree.Root, "lib")) |> ignore
                 let lib: Projects.Evaluated =
-                    { File = Path.Combine (link, "src/Lib.vbproj"); Framework = ""; HasSeveral = false; OnlyReferenced = false; Arguments = []; References = [] }
+                    { File = Path.Combine (link, "src/Lib.vbproj"); Language = SourceLanguage.VisualBasic; Framework = None; HasSeveral = false; Purpose = Projects.ItsFiles; Arguments = []; References = [] }
                 let app =
                     { lib with File = Path.Combine (tree.Root, "App.vbproj")
                                References = [ { Path = Path.Combine (tree.Root, "Lib.dll")
-                                                Project = Some (Path.Combine (tree.Root, "lib/src/Lib.vbproj")); Framework = "" } ] }
+                                                Project = Some { File = Path.Combine (tree.Root, "lib/src/Lib.vbproj"); Framework = None } } ] }
                 let projects, failures = Projects.checkable [ app; lib ]
                 Check.equal failures [] "the library is checked from source"
-                Check.equal projects.Head.References.Head.Project (Some lib.File) "the checker can find the compilation"
+                Check.equal (firstReferenced projects.Head) (Some lib.File) "the checker can find the compilation"
             }
             test "a project reference is followed through one directory link after another" {
                 use tree = new TempTree ([ "real/lib/Lib.vbproj", ""; "real/links/keep", "" ])
@@ -113,7 +122,7 @@ let tests =
                 let app = evaluatedWith (at "real/lib/Lib.vbproj") (at "App.vbproj")
                 let projects, failures = Projects.checkable [ app; { app with File = at "alias/Lib.vbproj"; References = [] } ]
                 Check.equal failures [] ""
-                Check.equal projects.Head.References.Head.Project (Some (at "alias/Lib.vbproj")) ""
+                Check.equal (firstReferenced projects.Head) (Some (at "alias/Lib.vbproj")) ""
             }
             test "a .. after a link in a link's target leaves the directory that link leads to" {
                 use tree = new TempTree ([ "real/Lib.vbproj", ""; "real/folder/keep", "" ])
@@ -125,7 +134,7 @@ let tests =
                 for link in [ "alias/Lib.vbproj"; "whole/Lib.vbproj" ] do
                     let projects, failures = Projects.checkable [ app; { app with File = at link; References = [] } ]
                     Check.equal failures [] link
-                    Check.equal projects.Head.References.Head.Project (Some (at link)) link
+                    Check.equal (firstReferenced projects.Head) (Some (at link)) link
             }
             test "links that lead to each other leave a reference as it is" {
                 use tree = new TempTree ([ "real/Lib.vbproj", "" ])
@@ -282,6 +291,31 @@ let tests =
             File.WriteAllText (project, File.ReadAllText(project).Replace ("Lib.csproj\"", "Lib.csproj\" SetTargetFramework=\"TargetFramework=net10.0\" SkipGetTargetFrameworkProperties=\"true\""))
             let s = (analyzed true tree).Semantic.Value
             Check.equal (s.Failures, s.Overturned.Length) ([], 1) "the reference sets the framework itself"
+        }
+        test "a reference that sets an empty target framework is to the project as it is evaluated for its own" {
+            let reference = "<ItemGroup><ProjectReference Include=\"../Lib/Lib.csproj\" SetTargetFramework=\"TargetFramework=\" SkipGetTargetFrameworkProperties=\"true\" /></ItemGroup>"
+            use tree =
+                new TempTree (
+                    [ "Lib/Lib.csproj", sdkProject ""
+                      "Lib/Shelf.cs", "public static class Shelf { public static void Take(ref int n) { n++; } }"
+                      "Basic/Basic.vbproj", sdkProject reference
+                      "Basic/Use.vb", "Module Use\n    Sub Run()\n        Dim n = 0\n        Shelf.Take(n)\n    End Sub\nEnd Module\n" ]
+                )
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesWithTypeErrors) (2, [], 2, 0) ""
+            Check.equal (s.Overturned |> List.map (fun o -> Paths.relative tree.Root o.Path, o.Settled)) [ "Basic/Use.vb", true ] "Take takes n by reference"
+        }
+        test "a project that names no target framework is checked" {
+            // no SDK project: its own targets give the compiler's command line
+            let empty = [ "Restore"; "ResolveAssemblyReferencesDesignTime"; "ResolveProjectReferencesDesignTime"; "ResolvePackageDependenciesDesignTime"; "ResolveKeySource" ]
+            let arguments = $"/reference:{typeof<obj>.Assembly.Location};Code.cs"
+            let project =
+                "<Project>"
+                + (empty |> List.map (fun t -> $"<Target Name=\"{t}\" />") |> String.concat "")
+                + $"<Target Name=\"CoreCompile\"><ItemGroup><CscCommandLineArgs Include=\"{arguments}\" /></ItemGroup></Target></Project>"
+            use tree = new TempTree ([ "Bare/Bare.csproj", project; "Bare/Code.cs", "class Code { int low = 1; int Run() => low; }" ])
+            let s = (analyzed true tree).Semantic.Value
+            Check.equal (s.Projects, s.Failures, s.FilesChecked, s.FilesWithTypeErrors) (1, [], 1, 0) ""
         }
         test "a project is reported, not checked against an old DLL, when one it references has errors in its declarations" {
             use tree =

@@ -86,7 +86,11 @@ let private visualBasic =
       Create = fun name trees references options -> VisualBasicCompilation.Create (name, trees, references, options :?> VisualBasicCompilationOptions)
       Facts = fun model tree -> { Path = tree.FilePath; Places = VisualBasic.byRefGuesses (tree.GetRoot ()) |> settledPlaces Resolution.ByRef (byRefIn model) } }
 
-let private languageOf (p: Evaluated) = if p.File.EndsWith (".vbproj", System.StringComparison.OrdinalIgnoreCase) then visualBasic else csharp
+let private compilerOf (p: Evaluated) =
+    match p.Language with
+    | SourceLanguage.CSharp -> csharp
+    | SourceLanguage.VisualBasic -> visualBasic
+    | SourceLanguage.FSharp -> invalidOp $"{Path.GetFileName p.File} is an F# project, which Roslyn doesn't compile"
 
 /// What a compilation declares, as the assembly another language's compiler
 /// reads; None when its declarations have errors. Its public key goes when the
@@ -101,8 +105,8 @@ let private metadataOf (compilation: Compilation) =
 /// The projects' compilations, made as they are asked for. find tells the
 /// project a reference is to.
 type Compilations (find: Reference -> Evaluated option) =
-    let made = Dictionary<struct (string * string), Compilation * SyntaxTree list> ()
-    let images = Dictionary<struct (string * string), byte array option> ()
+    let made = Dictionary<struct (string * string option), Compilation * SyntaxTree list> ()
+    let images = Dictionary<struct (string * string option), byte array option> ()
     // shared by the projects that read them, which else each hold a copy
     let files = Dictionary<string, PortableExecutableReference> ()
     let generators = SourceGenerators.Runner ()
@@ -121,11 +125,11 @@ type Compilations (find: Reference -> Evaluated option) =
     /// is loaded too is read as it now is, so it need not be built, but for an
     /// F# one; any other reference is read from its file, if there is one.
     member this.Of (p: Evaluated) : Compilation * SyntaxTree list =
-        let key = struct (p.File, p.Framework)
+        let key = p.Key
         match made.TryGetValue key with
         | true, c -> c
         | _ ->
-            let language = languageOf p
+            let language = compilerOf p
             let dir = Path.GetDirectoryName p.File
             let parsed = language.Parse p.Arguments dir
             for e in parsed.Errors do
@@ -136,7 +140,7 @@ type Compilations (find: Reference -> Evaluated option) =
                 [ for r in parsed.MetadataReferences do
                       let path = Path.GetFullPath (r.Reference, dir)
                       match fromProjects.TryFind path with
-                      | Some q when (languageOf q).Name = language.Name -> (fst (this.Of q)).ToMetadataReference (r.Properties.Aliases, r.Properties.EmbedInteropTypes) :> MetadataReference
+                      | Some q when (compilerOf q).Name = language.Name -> (fst (this.Of q)).ToMetadataReference (r.Properties.Aliases, r.Properties.EmbedInteropTypes) :> MetadataReference
                       | Some q -> MetadataReference.CreateFromImage (ImmutableArray.Create<byte> (this.Declared q), r.Properties)
                       | None when File.Exists path -> file path r.Properties
                       | None -> () ]
@@ -159,7 +163,7 @@ type Compilations (find: Reference -> Evaluated option) =
 
     /// What a project declares, for a compiler of another language.
     member this.Declared (p: Evaluated) : byte array =
-        let key = struct (p.File, p.Framework)
+        let key = p.Key
         let image =
             match images.TryGetValue key with
             | true, image -> image
@@ -178,4 +182,4 @@ let check (compilations: Compilations) (projects: Evaluated list) : Checked =
         [ for tree in trees do
               let model = compilation.GetSemanticModel tree
               let errors = model.GetDiagnostics () |> Seq.exists (fun d -> d.Severity = DiagnosticSeverity.Error && not d.IsWarningAsError)
-              if errors then Checked.ofTypeErrors tree.FilePath else Checked.ofFile ((languageOf p).Facts model tree) ])
+              if errors then Checked.ofTypeErrors tree.FilePath else Checked.ofFile ((compilerOf p).Facts model tree) ])

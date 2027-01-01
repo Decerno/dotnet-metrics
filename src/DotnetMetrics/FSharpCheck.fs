@@ -37,9 +37,9 @@ let private checkedWithoutErrors (parsed: FSharpParseFileResults) (check: FSharp
     && Array.append parsed.Diagnostics check.Diagnostics |> Array.forall (fun d -> d.Severity <> FSharpDiagnosticSeverity.Error)
 
 let private optionsOf (checker: FSharpChecker) (find: Reference -> Evaluated option) (declared: Evaluated -> byte array) =
-    let made = Dictionary<struct (string * string), FSharpProjectOptions> ()
+    let made = Dictionary<struct (string * string option), FSharpProjectOptions> ()
     let rec options (p: Evaluated) =
-        let key = struct (p.File, p.Framework)
+        let key = p.Key
         match made.TryGetValue key with
         | true, o -> o
         | _ ->
