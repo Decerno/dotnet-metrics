@@ -4,6 +4,7 @@ module DotnetMetrics.Report
 open System
 open System.Globalization
 open System.Text.RegularExpressions
+open FSharpPlus
 
 let defaultTop = 25
 
@@ -12,7 +13,7 @@ let fmt (x: float) =
     if x = Math.Round x && abs x < 1e15 then string (int64 x)
     else x.ToString ("0.0", CultureInfo.InvariantCulture)
 
-let fmtOpt = Option.map fmt >> Option.defaultValue "-"
+let fmtOpt = option fmt "-"
 
 let fixed2 (x: float) = x.ToString ("0.00", CultureInfo.InvariantCulture)
 
@@ -28,6 +29,20 @@ let cell (s: string) = s.Replace ("|", "\\|")
 let plural n (noun: string) = $"{n} {noun}" + (if n = 1 then "" else "s")
 
 let private lines (xs: string seq) = String.concat "" xs
+
+/// The first top of xs, a line each, then how many more there are.
+let private capped top (xs: 'T list) line =
+    (xs |> List.truncate top |> List.map line |> lines)
+    + if xs.Length > top then $"\nand {xs.Length - top} more; use `--format json` for all.\n" else ""
+
+/// A table of the first top of xs, a row each, then how many more there are; _none_ when xs is empty.
+let private topRows top header (xs: 'T list) row =
+    if xs.IsEmpty then "_none_\n"
+    else
+        header + (xs |> List.truncate top |> List.map row |> lines)
+        + if xs.Length > top then $"\n{xs.Length - top} more in the JSON output.\n" else ""
+
+let private allRows header xs row = topRows Int32.MaxValue header xs row
 
 // --- the queue ------------------------------------------------------------
 
@@ -61,24 +76,21 @@ let fileFigure (v: Violation) =
     | QueueRule.Efferent -> $"**{fmt v.Value} dependencies**"
     | QueueRule.Function rule -> $"**{rule.Key} {fmt v.Value}**"
 
-let private location (e: QueueEntry) = if e.Kind = QueueKind.File then "" else $" ({e.Path}:{e.Line}-{e.EndLine})"
+let location (e: QueueEntry) = if e.Kind = QueueKind.File then "" else $" ({e.Path}:{e.Line}-{e.EndLine})"
 
-let private changesNote (e: QueueEntry) =
+let changesNote (e: QueueEntry) =
     match e.Changes with
     | Some c when c > 0 -> ", " + plural c "change"
     | _ -> ""
 
-let private queueLine i (e: QueueEntry) =
+let private queueLine (i, e: QueueEntry) =
     let figures = if e.Kind = QueueKind.File then e.Violations |> List.map fileFigure |> String.concat ", " else markdownFigures e
     let actions = String.concat " " e.Actions
     $"{i + 1}. **{Rules.bandName e.Severity}** {code e.Name}{location e}: {figures}{changesNote e}. {actions}\n"
 
 let renderQueue (entries: QueueEntry list) top =
     "## Refactoring queue\n\n"
-    + if entries.IsEmpty then "_nothing over the thresholds_\n"
-      else
-          (entries |> List.truncate top |> List.mapi queueLine |> lines)
-          + if entries.Length > top then $"\nand {entries.Length - top} more; use `--format json` for all.\n" else ""
+    + if entries.IsEmpty then "_nothing over the thresholds_\n" else capped top (List.indexed entries) queueLine
 
 // --- since the baseline -------------------------------------------------
 
@@ -96,14 +108,15 @@ let private baselineGroup title (ls: string list) top =
         $"\n### {title}\n\n" + lines (List.truncate top ls)
         + if ls.Length > top then $"- and {ls.Length - top} more\n" else ""
 
+let baselineCounts (s: SinceBaseline) =
+    $"{s.Fixed.Length} fixed, {s.Improved.Length} improved, {s.Worse.Length} worse, {s.New.Length} new, {s.Unchanged} unchanged."
+    + if s.NotAnalyzed.IsEmpty then "" else $" {s.NotAnalyzed.Length} in files not analyzed this time, so not judged."
+
 let renderSinceBaseline (since: SinceBaseline option) top =
     match since with
     | None -> ""
     | Some s ->
-        let notAnalyzed =
-            if s.NotAnalyzed.IsEmpty then "" else $" {s.NotAnalyzed.Length} in files not analyzed this time, so not judged."
-        "## Since the baseline\n\n"
-        + $"{s.Fixed.Length} fixed, {s.Improved.Length} improved, {s.Worse.Length} worse, {s.New.Length} new, {s.Unchanged} unchanged.{notAnalyzed}\n"
+        "## Since the baseline\n\n" + baselineCounts s + "\n"
         + baselineGroup "Fixed" (s.Fixed |> List.map namedEntry) top
         + baselineGroup "Worse" (s.Worse |> List.map scoreMove) top
         + baselineGroup "Improved" (s.Improved |> List.map scoreMove) top
@@ -122,30 +135,27 @@ let renderHotspots (r: AnalysisResult) =
     | None -> ""
     | Some churn ->
         "## Hotspots\n\n" + hotspotsIntro r.Thresholds churn.Days + "\n\n"
-        + (if r.Hotspots.IsEmpty then "_none_\n"
-           else
-               "| File | Changes | Cyclomatic | Risk |\n|---|---|---|---|\n"
-               + (r.Hotspots |> List.map (fun h -> $"| {cell h.Path} | {h.Changes} | {h.Complexity} | {fmt h.Risk} |\n") |> lines))
+        + allRows "| File | Changes | Cyclomatic | Risk |\n|---|---|---|---|\n" r.Hotspots (fun h ->
+              $"| {cell h.Path} | {h.Changes} | {h.Complexity} | {fmt h.Risk} |\n")
         + "\n"
 
 let signed x = (if x > 0.0 then "+" else "") + fmt x
 
-let unusualIntro (limits: Limits) =
+let unusualIntro (limits: Limits) commits =
     "Commits whose change to the code's information content, the entropy of its words in bits, was more than "
     + fmt limits.UnusualZ
     + " standard deviations from the commits before them. Usually a feature landing, a removal or imported code: worth a closer review."
+    + " Of the last " + plural commits "commit" + " that changed analyzed code, tests aside."
 
 let renderUnusual (r: AnalysisResult) =
     match r.UnusualChanges with
     | None -> ""
     | Some { Examined = commits; Unusual = changes } ->
-        "## Unusual changes\n\n" + unusualIntro r.Thresholds + " Of the last " + plural commits "commit" + $" that changed analyzed code, tests aside.\n\n"
-        + (if changes.IsEmpty then "_none_\n"
-           else
-               "| Commit | Date | Entropy change | z | Files | Subject |\n|---|---|---|---|---|---|\n"
-               + (changes
-                  |> List.map (fun { Commit = c; Z = z } -> $"| {c.Sha.Substring (0, min 8 c.Sha.Length)} | {c.Date} | {signed c.Delta} | {fmt z} | {c.Files.Length} | {cell c.Subject} |\n")
-                  |> lines))
+        let header = "| Commit | Date | Entropy change | z | Files | Subject |\n|---|---|---|---|---|---|\n"
+        "## Unusual changes\n\n" + unusualIntro r.Thresholds commits + "\n\n"
+        + allRows header changes (fun { Commit = c; Z = z } ->
+              let sha = c.Sha.Substring (0, min 8 c.Sha.Length)
+              $"| {sha} | {c.Date} | {signed c.Delta} | {fmt z} | {c.Files.Length} | {cell c.Subject} |\n")
         + "\n"
 
 /// What marks test code among findings.
@@ -160,14 +170,9 @@ let unusualFilesIntro (limits: Limits) inTests =
 
 let renderUnusualFiles (r: AnalysisResult) =
     "## Unusual files\n\n" + unusualFilesIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (if r.UnusualFiles.IsEmpty then "_none_\n"
-       else
-           "| File | Surprisal (bits a word) | z | Words |\n|---|---|---|---|\n"
-           + (r.UnusualFiles
-              |> List.map (fun f ->
-                  let path = f.Path + if f.Test then testMark else ""
-                  $"| {cell path} | {fmt f.Surprisal} | {fmt f.Z} | {f.Words} |\n")
-              |> lines))
+    + allRows "| File | Surprisal (bits a word) | z | Words |\n|---|---|---|---|\n" r.UnusualFiles (fun f ->
+          let path = f.Path + if f.Test then testMark else ""
+          $"| {cell path} | {fmt f.Surprisal} | {fmt f.Z} | {f.Words} |\n")
     + "\n"
 
 /// What copy detection leaves out: test code unless inTests, and definitions under the given size.
@@ -193,30 +198,29 @@ let place (p: Place) = $"{code p.Name} ({p.Path}:{p.Line}-{p.EndLine})"
 /// Is p a test definition among r's files?
 let isTestPlace (r: AnalysisResult) =
     let tests =
-        set [ for f in r.Files do
-                  for fn in f.Functions @ f.Values do
-                      if fn.Kind = DefinitionKind.Test then yield f.Path, fn.Line, fn.Column ]
-    fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Column)
+        lazy set [ for f in r.Files do
+                       for fn in f.Functions @ f.Values do
+                           if fn.Kind = DefinitionKind.Test then yield f.Path, fn.Line, fn.Column ]
+    fun (p: Place) -> tests.Value.Contains (p.Path, p.Line, p.Column)
 
 let private markedPlace isTest (p: Place) = place p + (if isTest p then testMark else "")
 
 /// The share of tokens an ordered check found in order, or nothing.
 let orderedScore (d: Duplicate) =
-    d.OrderedOverlap |> Option.map (fun x -> fmt (100.0 * x) + "%") |> Option.defaultValue ""
+    d.OrderedOverlap |> option (fun x -> fmt (100.0 * x) + "%") ""
 
 /// Whether near-duplicates show the Ordered column.
 let ordered (limits: Limits) = limits.MinOrderedOverlap > 0.0
 
 let renderDuplicates (r: AnalysisResult) top =
+    let place = markedPlace (isTestPlace r)
     let ordered = ordered r.Thresholds
+    let header =
+        if ordered then "| Distance | Ordered | Definition | Near-copy |\n|---|---|---|---|\n"
+        else "| Distance | Definition | Near-copy |\n|---|---|---|\n"
+    let score d = if ordered then $" {orderedScore d} |" else ""
     "## Near-duplicates\n\n" + duplicatesIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (if r.Duplicates.IsEmpty then "_none_\n"
-       else
-           (if ordered then "| Distance | Ordered | Definition | Near-copy |\n|---|---|---|---|\n" else "| Distance | Definition | Near-copy |\n|---|---|---|\n")
-           + (let place = markedPlace (isTestPlace r)
-              let score d = if ordered then $" {orderedScore d} |" else ""
-              r.Duplicates |> List.truncate top |> List.map (fun d -> $"| {fixed2 d.Distance} |{score d} {cell (place d.A)} | {cell (place d.B)} |\n") |> lines)
-           + if r.Duplicates.Length > top then $"\n{r.Duplicates.Length - top} more in the JSON output.\n" else "")
+    + topRows top header r.Duplicates (fun d -> $"| {fixed2 d.Distance} |{score d} {cell (place d.A)} | {cell (place d.B)} |\n")
     + "\n"
 
 let abstractionsIntro (limits: Limits) inTests =
@@ -242,17 +246,12 @@ let sitesText isTest (sites: Place list) =
     String.concat ", " shown + if sites.Length > sitesShown then $" and {sites.Length - sitesShown} more" else ""
 
 let private patternTable (r: AnalysisResult) top (found: Abstraction list option) =
+    let isTest = isTestPlace r
     (match found with
-       | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
-       | Some [] -> "_none_\n"
-       | Some found ->
-           let isTest = isTestPlace r
-           "| Saves | Uses | Params | Pattern | Where |\n|---|---|---|---|---|\n"
-           + (found
-              |> List.truncate top
-              |> List.map (fun a -> $"| {a.Saving} | {a.Uses} | {a.Arity} | {cell (code a.Pattern)} | {cell (sitesText isTest a.Sites)} |\n")
-              |> lines)
-           + if found.Length > top then $"\n{found.Length - top} more in the JSON output.\n" else "")
+     | None -> $"Not looked for (`{Abstractions.SkipFlag}`).\n"
+     | Some found ->
+         topRows top "| Saves | Uses | Params | Pattern | Where |\n|---|---|---|---|---|\n" found (fun a ->
+             $"| {a.Saving} | {a.Uses} | {a.Arity} | {cell (code a.Pattern)} | {cell (sitesText isTest a.Sites)} |\n"))
     + "\n"
 
 let renderAbstractions (r: AnalysisResult) top =
@@ -294,12 +293,8 @@ let bodyMatchKey =
 let renderRepeatedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)
     "## Repeated bodies\n\n" + repeatedIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (if r.RepeatedBodies.IsEmpty then "_none_\n"
-       else
-           "| Match | Language | Tokens | Copies | Definitions |\n|---|---|---|---|---|\n"
-           + (r.RepeatedBodies |> List.truncate top |> List.map (fun g ->
-                $"| {bodyMatch g} | {languageName g.Language} | {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n") |> lines)
-           + if r.RepeatedBodies.Length > top then $"\n{r.RepeatedBodies.Length - top} more in the JSON output.\n" else "")
+    + topRows top "| Match | Language | Tokens | Copies | Definitions |\n|---|---|---|---|---|\n" r.RepeatedBodies (fun g ->
+          $"| {bodyMatch g} | {languageName g.Language} | {g.TokenCount} | {g.Definitions.Length} | {cell (sites g.Definitions)} |\n")
     + "\n"
 
 let parameterizedIntro (limits: Limits) inTests =
@@ -335,12 +330,8 @@ let varyingKeys (v: Varying) =
 let renderParameterizedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)
     "## Parameterized bodies\n\n" + parameterizedIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (if r.ParameterizedBodies.IsEmpty then "_none_\n"
-       else
-           "| Varies | Tokens | Copies | Definitions |\n|---|---|---|---|\n"
-           + (r.ParameterizedBodies |> List.truncate top |> List.map (fun g ->
-                $"| {cell (variations g)} | {g.TokenCount} | {g.Instances.Length} | {cell (sites (g.Instances |> List.map _.Definition))} |\n") |> lines)
-           + if r.ParameterizedBodies.Length > top then $"\n{r.ParameterizedBodies.Length - top} more in the JSON output.\n" else "")
+    + topRows top "| Varies | Tokens | Copies | Definitions |\n|---|---|---|---|\n" r.ParameterizedBodies (fun g ->
+          $"| {cell (variations g)} | {g.TokenCount} | {g.Instances.Length} | {cell (sites (g.Instances |> List.map _.Definition))} |\n")
     + "\n"
 
 let private windows n = plural n "window"
@@ -375,18 +366,12 @@ let renderClones (r: AnalysisResult) top =
         let more = f.Members.Length - shown.Length
         String.concat "<br>" (shown @ (if more > 0 then [ $"and {more} more" ] else []))
     let families = r.CloneFamilies
+    let count = if families.Length = 1 then "1 family" else $"{families.Length} families"
+    let clones = plural r.Clones.Length "cloned definition"
+    let header = "| Copied lines | Definitions | Pairs | Definitions and the lines they share |\n|---|---|---|---|\n"
     "## Cloned code\n\n" + clonesIntro r.Thresholds r.IncludeTests + "\n\n"
-    + (if families.IsEmpty then "_none_\n"
-       else
-           let count = if families.Length = 1 then "1 family" else $"{families.Length} families"
-           let clones = plural r.Clones.Length "cloned definition"
-           $"{count} among {clones} and their partners.\n\n"
-           + "| Copied lines | Definitions | Pairs | Definitions and the lines they share |\n|---|---|---|---|\n"
-           + (families
-              |> List.truncate top
-              |> List.map (fun f -> $"| {f.CopiedLines} | {f.Members.Length} | {f.Pairs} | {cell (members f)} |\n")
-              |> lines)
-           + if families.Length > top then $"\n{families.Length - top} more in the JSON output.\n" else "")
+    + topRows top ($"{count} among {clones} and their partners.\n\n" + header) families (fun f ->
+          $"| {f.CopiedLines} | {f.Members.Length} | {f.Pairs} | {cell (members f)} |\n")
     + "\n"
 
 // --- tests ----------------------------------------------------------------
@@ -442,17 +427,8 @@ let renderTests (r: AnalysisResult) top =
 " + similarTestsIntro r.Thresholds + "
 
 "
-          + (if t.Similar.IsEmpty then "_none_
-"
-             else
-                 "| Similarity | Test | Similar test |
-|---|---|---|
-"
-                 + (t.Similar |> List.truncate top |> List.map (fun s -> $"| {fixed2 s.Similarity} | {cell (testLabel s.A)} | {cell (testLabel s.B)} |
-") |> lines)
-                 + if t.Similar.Length > top then $"
-{t.Similar.Length - top} more in the JSON output.
-" else "")
+          + topRows top "| Similarity | Test | Similar test |\n|---|---|---|\n" t.Similar (fun s ->
+                $"| {fixed2 s.Similarity} | {cell (testLabel s.A)} | {cell (testLabel s.B)} |\n")
           + "
 ### Not reached by tests
 
@@ -460,34 +436,24 @@ let renderTests (r: AnalysisResult) top =
           + (if t.Unreached.IsEmpty then "_none_
 "
              else
-                 unreachedIntro + "
-
-"
-                 + lines (t.Unreached |> List.truncate defaultTop |> List.map (fun p -> $"- {place p}
-"))
-                 + if t.Unreached.Length > defaultTop then $"
-and {t.Unreached.Length - defaultTop} more; use `--format json` for all.
-" else "")
+                 unreachedIntro + "\n\n" + capped defaultTop t.Unreached (fun p -> $"- {place p}\n"))
           + "
 "
 
 // --- cleanup and lint ----------------------------------------------------
 
-let private capped (ls: string list) =
-    lines (List.truncate defaultTop ls)
-    + if ls.Length > defaultTop then $"\nand {ls.Length - defaultTop} more; use `--format json` for all.\n" else ""
-
 let private functionLine (c: CleanupEntry) = $"- {code c.Name} ({c.Path}:{c.Line})\n"
 
-let private cleanupPart title (ls: string list) = if ls.IsEmpty then "" else $"### {title}\n\n{capped ls}\n"
+let private cleanupPart title (entries: CleanupEntry list) =
+    if entries.IsEmpty then "" else $"### {title}\n\n{capped defaultTop entries functionLine}\n"
 
 let renderCleanup (c: CleanupCandidates) =
     "## Cleanup candidates\n\n"
     + if c.UnusedPrivate.IsEmpty && c.UnusedPublic.IsEmpty then "_none_\n\n"
       else
           "No mention of these was found in the analyzed files. Reflection, serializers and outside callers can't be seen, so check public methods before removing them.\n\n"
-          + cleanupPart "Unused private methods" (c.UnusedPrivate |> List.map functionLine)
-          + cleanupPart "Unreferenced public methods" (c.UnusedPublic |> List.map functionLine)
+          + cleanupPart "Unused private methods" c.UnusedPrivate
+          + cleanupPart "Unreferenced public methods" c.UnusedPublic
 
 let lintsIntro =
     "Idioms that have a simpler form, likely bugs and needless work. Set a rule's level, or turn it off, with \"linters\" in .dotnet-metrics.json; "
@@ -498,7 +464,7 @@ let private lintLine (l: LintFinding) =
     $"- {at} {l.Level.Key} {code l.Rule.Key}: {l.Message}\n"
 
 let renderLints (ls: LintFinding list) =
-    "## Lint findings\n\n" + if ls.IsEmpty then "_none_\n\n" else lintsIntro + "\n\n" + capped (ls |> List.map lintLine) + "\n"
+    "## Lint findings\n\n" + if ls.IsEmpty then "_none_\n\n" else lintsIntro + "\n\n" + capped defaultTop ls lintLine + "\n"
 
 // --- the numbers --------------------------------------------------------
 
@@ -524,8 +490,8 @@ let summaryRows (s: Summary) (queue: QueueEntry list) =
       "Average entropy per file", fmtOpt s.AvgEntropy
       "Average redundancy per file", fmtOpt s.AvgRedundancy
       "Near-duplicate pairs", string s.Duplicates
-      "Abstraction opportunities", s.Abstractions |> Option.map string |> Option.defaultValue "skipped"
-      "Shared statement runs", s.SharedRuns |> Option.map string |> Option.defaultValue "skipped"
+      "Abstraction opportunities", s.Abstractions |> option string "skipped"
+      "Shared statement runs", s.SharedRuns |> option string "skipped"
       "Cloned definitions", string s.Clones
       "Clone families", string s.CloneFamilies
       "Exact repeated body groups", string s.RepeatedBodies
