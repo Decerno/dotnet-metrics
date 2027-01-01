@@ -117,8 +117,6 @@ let mergeRanges (ranges: LineRange list) : LineRange list =
         []
     |> List.rev
 
-let private nested (a: Place) (b: Place) = Compression.within a b || Compression.within b a
-
 /// Where the first windows of each key start, as many as matches allows.
 let private matchedStarts (matches: Map<int64, int>) (windows: (int * int64) array) =
     let left = Dictionary<int64, int> (matches)
@@ -246,7 +244,7 @@ let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list *
             let unit = units[i]
             let partners =
                 [| for m, others in matches do
-                       let others = others |> Array.filter (fun (j, _) -> j <> i && not (nested unit.Place units[j].Place))
+                       let others = others |> Array.filter (fun (j, _) -> j <> i && not (Place.nested unit.Place units[j].Place))
                        if others.Length > 0 then
                            let ownLines = linesOf i m.OwnStarts
                            for j, lines in others do
@@ -274,8 +272,8 @@ let private scoreAll (s: Settings) minShared (units: Unit array) : Scored list *
                           Partners = [ for _, _, partner in partners -> partner ] }
                       Shared = [ for m, j, _ in partners -> j, m.Shared ] }
         let matched (m: Match, others) =
-            let partners i = others |> Array.exists (fun (j, _) -> j <> i && not (nested units[i].Place units[j].Place))
-            let partnered j = own.Members |> Array.exists (fun i -> j <> i && not (nested units[i].Place units[j].Place))
+            let partners i = others |> Array.exists (fun (j, _) -> j <> i && not (Place.nested units[i].Place units[j].Place))
+            let partnered j = own.Members |> Array.exists (fun i -> j <> i && not (Place.nested units[i].Place units[j].Place))
             struct (min a m.With, max a m.With),
             { Windows = m.Shared.Windows
               Entropy = m.Bits

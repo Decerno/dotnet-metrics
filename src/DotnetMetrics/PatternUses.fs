@@ -49,7 +49,7 @@ let rec private matches (g: Graph) (binder: bool array) (bound: int array) p c =
             while ok && i < kids.Length do
                 let fits =
                     match kids[i] with
-                    | PVar v -> binder[v] || has (TermFlags.Hole ||| TermFlags.Binder) (g.Slots[c][i])
+                    | PVar v -> binder[v] || takesVariable (g.Slots[c][i])
                     | _ -> true
                 ok <- fits && matches g binder bound kids[i] ks[i]
                 i <- i + 1
@@ -112,7 +112,7 @@ let matched (g: Graph) (index: Index) (s: Shaped) =
         if s.Binders.Length = 0 then true
         else
             let declared = s.Binders |> Seq.map (fun i -> g.Label[bound[i]]) |> HashSet
-            bound |> Array.indexed |> Array.forall (fun (i, c) -> binder[i] || not (hasLocal g c) || not ((localsIn g c).Overlaps declared))
+            bound |> Array.indexed |> Array.forall (fun (i, c) -> binder[i] || not (usesAny g declared c))
     candidates g index s.Pattern
     |> Array.filter (fun c ->
         flagged ClassFlags.Root g.Flags[c]

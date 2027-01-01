@@ -45,7 +45,7 @@ let private statementsOf (t: Term) (ends: int array) (chained: HashSet<int>) seq
         for _ in 1 .. t.Children[node] do
             kids.Add k
             k <- ends[k]
-        if t.Statements = Chained && kids.Count = 2 && has TermFlags.Sequence t.Flags[kids[1]] then
+        if t.Statements = Chained && kids.Count = 2 && Terms.has TermFlags.Sequence t.Flags[kids[1]] then
             out.Add kids[0]
             node <- kids[1]
             chained.Add node |> ignore
@@ -69,7 +69,7 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
     let shadowed = Dictionary<int, int> ()
     nodes |> Array.iteri (fun j node ->
         // what a nested block's statements leave behind ends with the block
-        let declares = has TermFlags.Declares t.Flags[node]
+        let declares = Terms.has TermFlags.Declares t.Flags[node]
         scopes.Clear ()
         inner.Clear ()
         shadowed.Clear ()
@@ -79,20 +79,20 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
                 let struct (_, local) = inner.Pop ()
                 shadowed[local] <- shadowed[local] - 1
             let local, flags = t.Labels[i], t.Flags[i]
-            if has TermFlags.Scope flags then scopes.Push ends[i]
-            if declares && has TermFlags.Outlives flags then
+            if Terms.has TermFlags.Scope flags then scopes.Push ends[i]
+            if declares && Terms.has TermFlags.Outlives flags then
                 match namedAt.TryGetValue local with
                 | true, k when k < j -> mostBefore[j] <- min mostBefore[j] (j - k - 1)
                 | _ -> ()
                 declaredAt[local] <- j
-            if has TermFlags.Binder flags then
-                if declares && has TermFlags.Outlives flags then boundAt[local] <- j
+            if Terms.has TermFlags.Binder flags then
+                if declares && Terms.has TermFlags.Outlives flags then boundAt[local] <- j
                 else
                     inner.Push (struct ((if scopes.Count > 0 then scopes.Peek () else ends[node]), local))
                     shadowed[local] <- shadowed.GetValueOrDefault local + 1
-            elif has TermFlags.Local flags && not (has TermFlags.Hole flags) && shadowed.GetValueOrDefault local = 0 then
+            elif Terms.has TermFlags.Local flags && not (Terms.has TermFlags.Hole flags) && shadowed.GetValueOrDefault local = 0 then
                 before[j] <- max before[j] (match boundAt.TryGetValue local with | true, k -> j - k | _ -> System.Int32.MaxValue)
-            if has TermFlags.Local flags then
+            if Terms.has TermFlags.Local flags then
                 match declaredAt.TryGetValue local with
                 | true, k -> after[k] <- j - k
                 | _ -> ()
@@ -110,12 +110,12 @@ let private coverOf (lines: LineRange list) first last =
 let private runsAround (t: Term) (classes: int array) (rigid: int64 array) (lineOf: int -> int) lines =
     let ends = Terms.ends t
     let chained = HashSet<int> ()
-    let movable node = has (TermFlags.Root ||| TermFlags.Declares) t.Flags[node]
+    let movable node = Terms.has (TermFlags.Root ||| TermFlags.Declares) t.Flags[node]
     let cover node =
         if movable node then coverOf lines (lineOf t.Starts[node]) (lineOf (t.Starts[node] + max 0 (t.Lengths[node] - 1)))
         else Cover.None
     [ for i in 0 .. t.Labels.Length - 1 do
-          if t.Children[i] >= 2 && has TermFlags.Sequence t.Flags[i] && not (chained.Contains i) then
+          if t.Children[i] >= 2 && Terms.has TermFlags.Sequence t.Flags[i] && not (chained.Contains i) then
               let nodes = statementsOf t ends chained i
               let covers = Array.map cover nodes
               if covers |> Array.exists (fun c -> c <> Cover.None) then

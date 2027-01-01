@@ -1979,8 +1979,24 @@ End Class"""
                 let source = "class A { void Run() { void Inner() { Log(); } Inner(); } }"
                 let functions = (Core.analyzeSource "A.cs" source).Functions
                 let place name = functions |> List.find (fun fn -> fn.SimpleName = name) |> Place.ofFunction "A.cs"
-                Check.isTrue (Compression.within (place "Run") (place "Inner")) "nested helper"
-                Check.isFalse (Compression.within (place "Inner") (place "Run")) "outer body extends beyond the helper"
+                Check.isTrue ((place "Run").Span.Contains (place "Inner").Span) "nested helper"
+                Check.isFalse ((place "Inner").Span.Contains (place "Run").Span) "outer body extends beyond the helper"
+            }
+            test "places nest when one's span holds the other's in the same file, ends included" {
+                let at path line column endLine endColumn =
+                    { Path = path
+                      Name = "f"
+                      Span =
+                        { SourceSpan.Start = { SourcePosition.Line = line; SourcePosition.Column = column }
+                          SourceSpan.End = { SourcePosition.Line = endLine; SourcePosition.Column = endColumn } } }
+                let outer = at "a.cs" 2 9 6 4
+                Check.isTrue (Place.nested outer outer) "the same span"
+                Check.isTrue (Place.nested outer (at "a.cs" 2 9 3 1) && Place.nested (at "a.cs" 5 1 6 4) outer) "sharing a start or an end, either way round"
+                Check.isTrue (Place.nested outer (at "a.cs" 3 1 5 80)) "lines decide before columns"
+                Check.isFalse (Place.nested outer (at "a.cs" 2 8 6 3)) "starting and ending a column earlier"
+                Check.isFalse (Place.nested outer (at "a.cs" 4 1 6 5)) "overlapping past its end"
+                Check.isFalse (Place.nested outer { outer with Path = "b.cs" }) "another file"
+                Check.isFalse (outer.Span.StrictlyContains outer.Span) "a span doesn't strictly contain itself"
             }
             test "renamed copies group, however short, unless a minimum is set" {
                 let files =

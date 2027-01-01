@@ -110,8 +110,6 @@ let private kindOf label =
     | true, k -> k
     | _ -> kinds.GetOrAdd (label, Terms.kindOf (Terms.labelText label))
 
-let private has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
-
 /// The term with its spellings rewritten.
 let apply (r: Rewrites) (t: Term) =
     let n = t.Labels.Length
@@ -136,8 +134,7 @@ let apply (r: Rewrites) (t: Term) =
                 ks[j] <- k
                 k <- ends[k]
             ks
-    /// The nodes of the code as written that node j stands for, its subtree aside.
-    let weight j = (if has TermFlags.Wrapper flags[j] then 0 else 1) + folded[j]
+    let weight j = Terms.weight flags[j] folded[j]
     /// Folds the nodes a rewrite at i leaves out into i, so that sizes still count them.
     let fold i (dropped: int seq) =
         for j in dropped do folded[i] <- folded[i] + weight j
@@ -152,7 +149,7 @@ let apply (r: Rewrites) (t: Term) =
         found
     let rehash i =
         let ks = kidsOf i
-        let mutable h = if has TermFlags.Local flags[i] then anyLocal else labelHash labels[i]
+        let mutable h = if Terms.has TermFlags.Local flags[i] then anyLocal else labelHash labels[i]
         h <- Fnv.step h (int64 ks.Length)
         for k in ks do h <- Fnv.step h hashes[k]
         hashes[i] <- h
@@ -174,8 +171,8 @@ let apply (r: Rewrites) (t: Term) =
     let localsIn i =
         let bound, used = HashSet<int> (), HashSet<int> ()
         for j in i .. ends[i] - 1 do
-            if has TermFlags.Binder t.Flags[j] then bound.Add t.Labels[j] |> ignore
-            elif has TermFlags.Local t.Flags[j] then used.Add t.Labels[j] |> ignore
+            if Terms.has TermFlags.Binder t.Flags[j] then bound.Add t.Labels[j] |> ignore
+            elif Terms.has TermFlags.Local t.Flags[j] then used.Add t.Labels[j] |> ignore
         bound, used
     /// Would putting b before a move a use of a local before what binds it?
     let crosses a b =
@@ -254,7 +251,7 @@ let apply (r: Rewrites) (t: Term) =
                 let nul = own |> Seq.filter (fun j -> t.Children[j] = 0) |> Seq.last
                 fold i (own |> Seq.filter (fun j -> j <> i && j <> nul))
                 labels[nul] <- r.Null
-                flags[nul] <- TermFlags.Respelled ||| (if has TermFlags.Hole flags[x] then TermFlags.Hole ||| TermFlags.Root else TermFlags.None)
+                flags[nul] <- TermFlags.Respelled ||| (if Terms.has TermFlags.Hole flags[x] then TermFlags.Hole ||| TermFlags.Root else TermFlags.None)
                 rehash nul
                 labels[i] <- comparison
                 rewritten[i] <- [| x; nul |]
@@ -263,7 +260,7 @@ let apply (r: Rewrites) (t: Term) =
         | Compound (compounds, initializers, plain) ->
             match binary i with
             | ValueSome (struct (target, value)) when not (initializers.Contains labels[parents.Value[i]]) ->
-                let readOnce j = has TermFlags.Local flags[j] || plain.Contains (kindOf labels[j])
+                let readOnce j = Terms.has TermFlags.Local flags[j] || plain.Contains (kindOf labels[j])
                 match compounds.TryGetValue labels[value], binary value with
                 | (true, compound), ValueSome (struct (again, e)) when same target again && Seq.forall readOnce (subtree target) ->
                     fold i (Seq.append [ value ] (subtree again))
@@ -314,7 +311,7 @@ let apply (r: Rewrites) (t: Term) =
             | None -> false
     let mutable changed = false
     for i in n - 1 .. -1 .. 0 do
-        let mutable b = has TermFlags.Binder t.Flags[i]
+        let mutable b = Terms.has TermFlags.Binder t.Flags[i]
         let mutable k = i + 1
         for _ in 1 .. t.Children[i] do
             b <- b || binds[k]
