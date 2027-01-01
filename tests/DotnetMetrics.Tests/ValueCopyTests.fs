@@ -168,7 +168,7 @@ let tests =
             let r = analyze source
             Check.isNonEmpty r.RepeatedBodies "the values are compared"
             let unread = { f with Values = [] }
-            let counted (f: FileMetrics) = Core.summarize [ f ] 0 0 None None 0 0 [] 0 r.Tests r.Lints.Length
+            let counted f = Core.summarize (Core.linkFiles Core.defaultOptions [ f ] |> snd) 0 0 None None 0 0 [] 0 r.Tests r.Lints.Length
             Check.equal (withoutCopies r.Summary) (withoutCopies (counted unread)) ""
             Check.isEmpty (r.Cleanup.UnusedPrivate |> List.filter (fun c -> c.Name.Contains "again")) "an unused value isn't cleanup"
         }

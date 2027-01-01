@@ -173,7 +173,7 @@ let tests =
             use tree = new TempTree (files)
             for testPaths in [ None; Some [ "nothing" ] ] do
                 let r = Core.analyzeDir tree.Root { Core.defaultOptions with TestPaths = testPaths }
-                let tests = r.Files |> List.filter _.Test |> List.map (fun f -> Path.GetFileName f.Path) |> List.sort
+                let tests = r.Files |> List.filter _.Context.Test |> List.map (fun f -> Path.GetFileName f.Path) |> List.sort
                 Check.equal tests [ "Fixture.cs"; "Fixture.vb" ] $"%A{testPaths}"
         }
         test "project files that mark test projects" {

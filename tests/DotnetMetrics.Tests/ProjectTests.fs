@@ -45,7 +45,7 @@ let tests =
             let r = analyze true
             Check.containsAll r.Edges [ "src/Billing/Invoice.cs", "src/Billing/Tax.cs"; "src/Orders/Order.cs", "src/Billing/Invoice.cs" ] ""
             let order = r.Files |> List.find (fun f -> f.Path = "src/Orders/Order.cs")
-            Check.equal (order.EfferentCoupling, order.InstabilityBand) (1, "unstable") ""
+            Check.equal (order.Context.Coupling.Efferent, order.Context.Coupling.Band.Label) (1, "unstable") ""
         }
         test "the call graph resolves by name and container" {
             let r = analyze true
@@ -55,7 +55,7 @@ let tests =
         test "tests are measured but never queued or unused" {
             let r = analyze true
             let tests = r.Files |> List.find (fun f -> f.Path.StartsWith "tests/")
-            Check.isTrue tests.Test ""
+            Check.isTrue tests.Context.Test ""
             Check.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "Invoice.Orphan" ] ""
             Check.isEmpty r.Cleanup.UnusedPublic "Charge is called from the tests"
         }

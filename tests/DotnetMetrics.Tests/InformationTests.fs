@@ -34,10 +34,10 @@ let tests =
                       yield "tests/Odd.cs", $"class T {{ void Check() {{ {odd} }} }}" ]
                 let run inTests = Core.analyzeFiles files { Core.defaultOptions with IncludeTests = inTests }
                 let off = run false
-                Check.isTrue (off.Files |> List.forall (fun f -> f.Surprisal.IsNone)) "tests aside"
+                Check.isTrue (off.Files |> List.forall (fun f -> f.Context.Surprisal.IsNone)) "tests aside"
                 Check.isEmpty off.UnusualFiles ""
                 let on = run true
-                Check.isTrue (on.Files |> List.forall (fun f -> f.Surprisal.IsSome)) "each test file scored"
+                Check.isTrue (on.Files |> List.forall (fun f -> f.Context.Surprisal.IsSome)) "each test file scored"
                 Check.equal (on.UnusualFiles |> List.map (fun f -> f.Path, f.Test)) [ "tests/Odd.cs", true ] ""
                 Check.stringContains (Report.render on 10) "| tests/Odd.cs (test) |" "marked"
             }

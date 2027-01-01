@@ -59,7 +59,18 @@ let tests =
             test "instability" {
                 Check.equal (Coupling.instability 3 1) 0.75 ""
                 Check.equal (Coupling.instability 0 0) 0.0 ""
-                Check.equal (Coupling.band 0.2, Coupling.band 0.5, Coupling.band 0.9) ("stable", "neutral", "unstable") ""
+                Check.equal ((Coupling.band 0.2).Label, (Coupling.band 0.5).Label, (Coupling.band 0.9).Label) ("stable", "neutral", "unstable") ""
+            }
+            test "the same measurement can be isolated or linked to another file" {
+                let client = Core.analyzeSource "Client.cs" "class Client { Service service; }"
+                let service = Core.analyzeSource "Service.cs" "class Service { }"
+                let coupling files =
+                    Core.linkFiles Core.defaultOptions files |> snd |> List.map _.Context.Coupling
+                let alone = (coupling [ client ]).Head
+                Check.equal (alone.Instability, alone.Band) (None, Coupling.Stability.Isolated) ""
+                let linked = coupling [ client; service ]
+                Check.equal (linked[0].Efferent, linked[0].Instability, linked[0].Band) (1, Some 1.0, Coupling.Stability.Unstable) ""
+                Check.equal (linked[1].Afferent, linked[1].Instability, linked[1].Band) (1, Some 0.0, Coupling.Stability.Stable) ""
             }
             test "efferent and afferent invert each other" {
                 let edges = [ "a", "b"; "a", "c"; "b", "c" ]
