@@ -17,6 +17,29 @@ let private interchangeable path source =
 [<Tests>]
 let tests =
     testList "design lints" [
+        test "duplicate-predicate links compound conditions by tokens across functions and files" {
+            let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "duplicate-predicate" |> List.sort
+            Check.equal (sites [ "A.cs", "class A { void F() {\nif (age >= 18 && paid) Go(); } }"
+                                 "B.cs", "class B { bool F() =>\nage>=18 /* adult */ && paid; }" ])
+                [ 2, 1; 2, 5 ] "C#"
+            Check.equal (sites [ "A.vb", "Class A\nSub F()\nIf age >= 18 AndAlso paid Then Go()\nEnd Sub\nFunction G() As Boolean\nReturn age>=18 AndAlso paid\nEnd Function\nEnd Class" ])
+                [ 3, 4; 6, 8 ] "VB"
+            Check.equal (sites [ "A.fs", "module A\nlet f age paid = if age >= 18 && paid then 1 else 0\nlet g age paid = age>=18 && paid" ])
+                [ 2, 21; 3, 18 ] "F#"
+        }
+        test "duplicate-predicate preserves operands and excludes simple or single-function repeats" {
+            for path, code in
+                [ "A.cs", "class A { void F() { if (x && y) Go(); if (x && y) Stop(); if (age >= 18) Go(); } void G() { if (y && x) Go(); if (age >= 18) Go(); } }"
+                  "A.vb", "Class A\nSub F()\nIf age >= 18 AndAlso paid Then Go()\nEnd Sub\nSub G()\nIf age >= 19 AndAlso paid Then Go()\nEnd Sub\nEnd Class"
+                  "A.fs", "module A\nlet f s ok = s = \"a b\" && ok\nlet g s ok = s = \"ab\" && ok" ] do
+                Check.isEmpty (Core.analyzeFiles [ path, code ] Core.defaultOptions |> findings "duplicate-predicate") path
+        }
+        test "duplicate-predicate honors levels and local ignores after linking" {
+            let files = [ "A.fs", "module A\n// dotnet-metrics:ignore duplicate-predicate\nlet f x = x > 0 && x < 5\nlet g x = x > 0 && x < 5" ]
+            let levels = Lint.parseLevels (Map.ofList [ "duplicate-predicate", "warning" ]) |> Result.defaultValue Map.empty
+            let report = Core.analyzeFiles files { Core.defaultOptions with Linters = levels }
+            Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "duplicate-predicate", 4, LintLevel.Warning ] "visible copy"
+        }
         test "positional-boolean points to each literal in calls and constructors" {
             Check.equal (positional "A.cs" "class A { void F() {\nSave((true), false);\nvar x = new B(false); } }")
                 [ 2, 7; 2, 14; 3, 15 ] "C#"

@@ -493,6 +493,7 @@ JSON schema version 3 added `parameterized_bodies`, counted in
 | `list-append-single` | info | F# `acc @ [x]` |
 | `length-for-empty` | info | F# `List.length xs = 0` |
 | `complex-condition` | info | a condition with 4 or more `&&`/`\|\|` (VB `AndAlso`, `OrElse`, `And`, `Or`) in an `if`, `elif`/`ElseIf`, loop, ternary or `when`, lambdas in it left out (philips-software PH2092) |
+| `duplicate-predicate` | info | the same compound condition in two or more functions of one language, even across files. Checks logical AND or OR at the root of conditions, direct returns, C# expression bodies and F# bindings. Compares tokens in order, ignoring comments, whitespace and outer parentheses, and keeps names and literal values. Skips token keys over 4096 characters |
 | `commented-out-code` | info | a run of whole-line comments, at least half of which read as code and not as prose, reported at its first line; doc comments left out. An ignore marker covers the code after it, not comments, so turn the rule off instead (philips-software PH2132) |
 | `interchangeable-parameters` | info | the first parameter in each run of three or more consecutive parameters with the same explicit primitive type (numbers, characters, strings or Booleans). Uses built-in type spellings, including annotations on F# tupled and curried parameters |
 | `positional-boolean` | info | each unnamed Boolean literal in a call or constructor, including F# curried and tupled calls. Syntax alone cannot tell a mode switch from a data value |

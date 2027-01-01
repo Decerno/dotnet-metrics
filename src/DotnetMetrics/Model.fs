@@ -96,6 +96,7 @@ type LintRule =
     | GcCollect
     | BlockingWait
     | InterchangeableParameters
+    | DuplicatePredicate
     | PositionalBoolean
     | BoolLiteralComparison
     | CountForAny
@@ -121,6 +122,7 @@ type LintRule =
         | LintRule.GcCollect -> "gc-collect"
         | LintRule.BlockingWait -> "blocking-wait"
         | LintRule.InterchangeableParameters -> "interchangeable-parameters"
+        | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
         | LintRule.CountForAny -> "count-for-any"
@@ -623,6 +625,11 @@ module Resolved =
         | Some answer when answer.Fact = fact -> answer.Holds
         | Some _ | None -> guess ()
 
+/// Syntax facts awaiting comparison across functions, discarded after linking.
+[<RequireQualifiedAccess>]
+type LintEvidence =
+    | Predicate of tokens: string
+
 /// One file as a language adapter reads it.
 type ParsedFile =
     { Namespaces: string list
@@ -637,6 +644,7 @@ type ParsedFile =
       Tokens: string list
       Classes: LineClass array
       Ignores: IgnoreMarker list
+      Evidence: (SourcePosition * LintEvidence) list
       Lints: LintFinding list }
 
 /// A function's place in the call graph, as Calls counts it.
@@ -716,7 +724,7 @@ type FileData<'context> =
       Lints: LintFinding list
       Context: 'context }
 
-type MeasuredFile = FileData<unit>
+type MeasuredFile = FileData<(SourcePosition * LintEvidence) list>
 type FileMetrics = FileData<FileContext>
 
 /// Only these function metrics have thresholds and suggested actions.

@@ -14,6 +14,7 @@ let rules =
       { Id = LintRule.GcCollect; Level = LintLevel.Warning; Message = "GC.Collect is almost never needed" }
       { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
       { Id = LintRule.InterchangeableParameters; Level = LintLevel.Info; Message = "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types" }
+      { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
       { Id = LintRule.CountForAny; Level = LintLevel.Info; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
@@ -41,6 +42,45 @@ let private levelKeys = levels |> List.map (fun l -> l.Key, l) |> Map.ofList
 let finding path position ruleId =
     let r = byId[ruleId]
     { Path = path; Position = position; Rule = ruleId; Message = r.Message; Level = r.Level }
+
+/// Keep token boundaries and literal spellings. Bound the work per expression
+/// even for deeply nested conditions and skip oversized keys in generated code.
+let predicate position (tokens: string seq) =
+    let key = System.Text.StringBuilder ()
+    use it = tokens.GetEnumerator ()
+    while key.Length <= 4096 && it.MoveNext () do
+        let text = it.Current
+        key.Append(text.Length).Append(':').Append(text) |> ignore
+    if key.Length = 0 || key.Length > 4096 then None
+    else Some (position, LintEvidence.Predicate (key.ToString ()))
+
+/// Walk nested definitions in source order once. Each observation belongs to
+/// its innermost function, even for overloads or helpers on the same line.
+let private owned (file: MeasuredFile) =
+    let owners = System.Collections.Generic.Stack<SourceSpan> ()
+    let mutable remaining = file.Functions |> List.map _.Span |> List.sortBy _.Start
+    [ for position, fact in List.sortBy fst file.Context do
+          while not remaining.IsEmpty && remaining.Head.Start <= position do
+              owners.Push remaining.Head
+              remaining <- remaining.Tail
+          while owners.Count > 0 && owners.Peek().End <= position do
+              owners.Pop () |> ignore
+          if owners.Count > 0 then
+              yield (file.Language, fact), (file.Path, owners.Peek().Start), position ]
+
+/// Group identical observations once, without comparing every pair of sites.
+let crossFunction files =
+    [ for (_, fact), sites in files |> List.filter (fun (file: MeasuredFile) -> not file.Context.IsEmpty) |> List.collect owned |> List.groupBy (fun (key, _, _) -> key) do
+          let _, first, _ = sites.Head
+          if sites |> List.exists (fun (_, owner, _) -> owner <> first) then
+              let rule =
+                  match fact with
+                  | LintEvidence.Predicate _ -> LintRule.DuplicatePredicate
+              for _, (path, _), position in sites do
+                  yield finding path position rule ]
+    |> List.groupBy _.Path
+    |> Map.ofList
+
 
 /// Report the start when a run reaches three. An unknown type breaks the run.
 let interchangeable path primitive position parameters =

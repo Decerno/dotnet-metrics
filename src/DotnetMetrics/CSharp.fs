@@ -1619,6 +1619,19 @@ let private primitiveParameter (p: ParameterSyntax) =
     | :? PredefinedTypeSyntax as t when not (t.Keyword.IsKind SyntaxKind.ObjectKeyword) -> Some (t.Keyword.Kind ())
     | _ -> None
 
+let private evidence (n: SyntaxNode) =
+    let candidate =
+        match n with
+        | :? ReturnStatementSyntax as r -> Option.ofObj r.Expression
+        | :? ArrowExpressionClauseSyntax as a -> Some a.Expression
+        | :? ForStatementSyntax as f -> Option.ofObj f.Condition
+        | _ -> conditionOf n |> Option.bind (function :? ExpressionSyntax as e -> Some e | _ -> None)
+    match candidate |> Option.map unparenthesized with
+    | Some e when e.IsKind SyntaxKind.LogicalAndExpression || e.IsKind SyntaxKind.LogicalOrExpression ->
+        let spelling (t: SyntaxToken) = t.Text
+        Lint.predicate (sourceSpan e).Start (e.DescendantTokens () |> Seq.map spelling)
+    | _ -> None
+
 let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
@@ -1730,4 +1743,5 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
+      Evidence = nodes |> List.choose evidence
       Lints = lints path root }

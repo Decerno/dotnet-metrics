@@ -86,7 +86,7 @@ let private measure (lang: Language.Adapter) (marks: Set<string>) (resolved: Res
       WordCounts = words |> List.countBy id |> Map.ofList
       CompressedSize = Compression.sizeOf parsed.Tokens
       Redundancy = Compression.redundancy parsed.Tokens
-      Context = ()
+      Context = parsed.Evidence
       Words = List.length words
       Ignores = parsed.Ignores
       Lints = parsed.Lints }
@@ -261,7 +261,7 @@ let dependencyEdges (files: MeasuredFile list) =
     |> List.distinct
 
 /// Move the measurements into the project without retaining the input record.
-let private linked (f: MeasuredFile) context : FileMetrics =
+let private linked (f: MeasuredFile) extraLints context : FileMetrics =
     { Path = f.Path
       Language = f.Language
       Namespaces = f.Namespaces
@@ -282,13 +282,14 @@ let private linked (f: MeasuredFile) context : FileMetrics =
       Redundancy = f.Redundancy
       Words = f.Words
       Ignores = f.Ignores
-      Lints = f.Lints
+      Lints = f.Lints @ extraLints
       Context = context }
 
 /// Test files have their own vocabulary. Keep input order when joining the
 /// two groups' scores back to their measurements.
 let linkFiles (opts: Options) (files: MeasuredFile list) =
     let edges = dependencyEdges files
+    let crossFunction = Lint.crossFunction files
     let coupling = Coupling.byPath edges
     let classified = files |> List.map (fun f -> f, isTestPath opts (Paths.relative opts.Root f.Path))
     let tests, code = classified |> List.partition snd
@@ -301,7 +302,7 @@ let linkFiles (opts: Options) (files: MeasuredFile list) =
               Test = isTest
               Changes = opts.Churn |> Option.map (fun c -> Map.tryFind f.Path c.Counts |> Option.defaultValue 0)
               Surprisal = Map.tryFind f.Path scores |> Option.flatten }
-        let file = linked f context
+        let file = linked f (Map.tryFind f.Path crossFunction |> Option.defaultValue []) context
         if isTest then withDefinitions (fun fn -> { fn with Kind = DefinitionKind.Test }) file else file
     edges, List.map link classified
 

@@ -1021,13 +1021,16 @@ let private inRange (r: range) (t: Token) =
     (t.Line > r.StartLine || t.Line = r.StartLine && t.Column - 1 >= r.StartColumn)
     && (t.Line < r.EndLine || t.Line = r.EndLine && t.Column - 1 < r.EndColumn)
 
-/// The tokens of code, in order by line, that are in r and pass keep.
-let private tokensIn (code: Token array) (r: range) keep =
-    [ let mutable i = firstNotBefore _.Line code r.StartLine
-      while i < code.Length && code[i].Line <= r.EndLine do
-          let t = code[i]
-          if inRange r t && keep t then yield t
-          i <- i + 1 ]
+/// The tokens of code, in order by line, that are in r.
+let private rangeTokens (code: Token array) (r: range) =
+    seq {
+        let mutable i = firstNotBefore _.Line code r.StartLine
+        while i < code.Length && code[i].Line <= r.EndLine do
+            if inRange r code[i] then yield code[i]
+            i <- i + 1
+    }
+
+let private tokensIn code r keep = rangeTokens code r |> Seq.filter keep |> List.ofSeq
 
 // --- units ----------------------------------------------------------------
 
@@ -3685,7 +3688,16 @@ let private interchangeable path patterns =
         | _ -> None
     patterns |> Seq.collect group |> Lint.interchangeable path primitive (fun p -> (sourceSpan p.Range).Start)
 
-let private lints path (nodes: obj seq) =
+let private lints path code (nodes: obj seq) =
+    let evidence = ResizeArray<_> ()
+    let predicate expr =
+        let e = stripTyped expr
+        match e with
+        | Infix (op, _, _) when logicalOps.Contains op ->
+            rangeTokens code e.Range |> Seq.map _.Text
+            |> Lint.predicate (startPosition e.Range)
+            |> Option.iter evidence.Add
+        | _ -> ()
     let at rule (r: range) = Lint.finding path (startPosition r) rule
     let isBool =
         function
@@ -3711,12 +3723,15 @@ let private lints path (nodes: obj seq) =
         && (match p with SynPat.Wild _ -> true | _ -> false)
         && (match result with SynExpr.Const (SynConst.Unit, _) -> true | _ -> false)
     let complex (c: SynExpr) =
+        predicate c
         match logicalCount c with
         | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path (startPosition c.Range) count ]
         | _ -> []
-    [ for o in nodes do
+    let findings =
+        [ for o in nodes do
               match o with
-              | :? SynBinding as SynBinding (headPat = head) ->
+              | :? SynBinding as SynBinding (headPat = head; expr = body) ->
+                  predicate body
                   yield! interchangeable path (parametersOf head)
               | :? SynMemberDefn as SynMemberDefn.ImplicitCtor (ctorArgs = args) ->
                   yield! interchangeable path [ args ]
@@ -3749,7 +3764,7 @@ let private lints path (nodes: obj seq) =
                           yield if canCarry then f else { f with Message = "failwith can't carry the caught exception: raise one built with it as the inner exception" }
                   | _ -> ()
               | _ -> () ]
-    |> List.distinct
+    List.distinct findings, List.distinct (List.ofSeq evidence)
 
 // --- the file -------------------------------------------------------------
 
@@ -3783,6 +3798,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         let fromUnits = collected.Units |> List.map _.Span.Lines
         let fromTop = collected.Top |> List.map (fun e -> (sourceSpan e.Range).Lines)
         fromUnits @ fromTop
+    let findings, evidence = lints path ctx.Code (everything (fun _ -> true) tree)
     { Namespaces = collected.Namespaces |> List.filter ((<>) "") |> List.distinct
       Imports = collected.Imports |> List.distinct
       Declares = collected.Declares |> List.distinct
@@ -3794,4 +3810,5 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Tokens = normalize (boundNames tree) code
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
-      Lints = lints path (everything (fun _ -> true) tree) @ Lint.commentedOutCode path looksLikeCode (lineComments lines lexemes) }
+      Evidence = evidence
+      Lints = findings @ Lint.commentedOutCode path looksLikeCode (lineComments lines lexemes) }
