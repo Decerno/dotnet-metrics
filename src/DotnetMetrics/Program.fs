@@ -199,8 +199,7 @@ let private analyze (dir: string) (config: Config.Config) opts testRuns unread =
         | None -> core
         | Some git ->
             { core with
-                Days = git.Days
-                Changes = Git.changes dir git.Days
+                Churn = Git.changes dir git.Days |> Option.map (fun counts -> { Days = git.Days; Counts = counts })
                 History = Git.history dir git.Commits (Core.codePath { core with TestProjects = Core.testProjects dir }) }
     Core.analyzeDir dir core
 

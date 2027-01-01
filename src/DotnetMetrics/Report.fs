@@ -113,15 +113,15 @@ let renderSinceBaseline (since: SinceBaseline option) top =
 
 // --- hotspots and information -------------------------------------------
 
-let hotspotsIntro (limits: Limits) days =
+let hotspotsIntro (limits: Limits) (days: int) =
     let minChanges = fmt limits.MinChanges
     $"Complex files that changed at least {minChanges} times in the last {days} days."
 
 let renderHotspots (r: AnalysisResult) =
-    match r.Changes with
+    match r.Churn with
     | None -> ""
-    | Some _ ->
-        "## Hotspots\n\n" + hotspotsIntro r.Thresholds (defaultArg r.Days 0) + "\n\n"
+    | Some churn ->
+        "## Hotspots\n\n" + hotspotsIntro r.Thresholds churn.Days + "\n\n"
         + (if r.Hotspots.IsEmpty then "_none_\n"
            else
                "| File | Changes | Cyclomatic | Risk |\n|---|---|---|---|\n"

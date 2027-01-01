@@ -240,7 +240,7 @@ let private report (r: AnalysisResult) =
           "dependencies", arr (r.Edges |> List.sort |> Seq.map (fun (a, b) -> obj [ "from", str a; "to", str b ]))
           "findings", arr (r.Queue |> Seq.mapi finding)
           "hotspots",
-          (match r.Changes with
+          (match r.Churn with
            | None -> Null
            | Some _ -> arr (r.Hotspots |> Seq.map (fun h -> obj [ "path", str h.Path; "changes", int' h.Changes; "complexity", int' h.Complexity; "risk", num h.Risk ])))
           "unusual_changes",

@@ -779,6 +779,9 @@ type HotspotEntry =
       Complexity: int
       Risk: float }
 
+/// How many commits touched each file in the last Days days.
+type Churn = { Days: int; Counts: Map<string, int> }
+
 type Commit =
     { Sha: string
       Date: string
@@ -1131,8 +1134,8 @@ type AnalysisResult =
       Tests: TestInventory
       Cleanup: CleanupCandidates
       Lints: LintFinding list
-      Changes: Map<string, int> option
-      Days: int option
+      /// None when the changes were not read from git.
+      Churn: Churn option
       Thresholds: Limits
       SinceBaseline: SinceBaseline option
       /// None without `--semantic`.
