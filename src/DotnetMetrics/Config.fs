@@ -57,15 +57,16 @@ let private knownKeys = set [ "exclude"; "testPaths"; "apiNamespaces"; "apiPaths
 
 let private property (root: JsonElement) (key: string) = Option.ofPair (root.TryGetProperty key)
 
-let private stringItem key (e: JsonElement) : Result<string, string list> =
-    if e.ValueKind = JsonValueKind.String then Ok (e.GetString ()) else Error [ $"{key} takes a list of strings" ]
+let private stringOr problem (e: JsonElement) : Result<string, string list> =
+    if e.ValueKind = JsonValueKind.String then Ok (e.GetString ()) else Error [ problem ]
 
 /// What read makes of key's value, or what key takes when the value's kind does not fit.
 let private optional fits takes (read: JsonElement -> Result<'T, string list>) root key : Result<'T option, string list> =
     property root key |> traverse (fun v -> if fits v.ValueKind then read v else Error [ $"{key} takes {takes}" ])
 
 let private strings root key : Result<string list option, string list> =
-    optional ((=) JsonValueKind.Array) "a list of strings" (fun v -> v.EnumerateArray () |> List.ofSeq |> traverse (stringItem key)) root key
+    let items (v: JsonElement) = v.EnumerateArray () |> List.ofSeq |> List.indexed |> gather (fun (i, e) -> stringOr $"{key}[{i}] should be a string" e)
+    optional ((=) JsonValueKind.Array) "a list of strings" items root key
 
 let private text root key : Result<string option, string list> =
     optional ((=) JsonValueKind.String) "a string" (fun v -> Ok (v.GetString ())) root key
@@ -85,7 +86,7 @@ let private objectEntries (v: JsonElement) = v.EnumerateObject () |> Seq.map (fu
 /// What read makes of each entry of an object, or problem when v isn't one.
 let private entries problem (read: string -> JsonElement -> Result<'T, string list>) (v: JsonElement) : Result<Map<string, 'T>, string list> =
     if v.ValueKind <> JsonValueKind.Object then Error [ problem ]
-    else objectEntries v |> traverse (fun (key, x) -> read key x |>> tuple2 key) |>> Map.ofList
+    else objectEntries v |> gather (fun (key, x) -> read key x |>> tuple2 key) |>> Map.ofList
 
 let private limitsOf rule : JsonElement -> Result<Map<string, float>, string list> =
     entries $"thresholds.{rule} should be an object, like {{ \"warning\": 8 }}" (fun key x ->
@@ -99,11 +100,8 @@ let private thresholds root : Result<ThresholdOverrides, string list> =
         | [] -> Ok own
         | ps -> Error (ps |> List.map (fun p -> "thresholds: " + p))
 
-let private levelOf rule (x: JsonElement) : Result<string, string list> =
-    if x.ValueKind = JsonValueKind.String then Ok (x.GetString ()) else Error [ $"linters.{rule} should be a level string" ]
-
 let private linters root : Result<Map<LintRule, LintLevel>, string list> =
-    property root "linters" |> option (entries "linters should be an object" levelOf) (Ok Map.empty) >>= Lint.parseLevels
+    property root "linters" |> option (entries "linters should be an object" (fun rule -> stringOr $"linters.{rule} should be a level string")) (Ok Map.empty) >>= Lint.parseLevels
 
 let private keys (root: JsonElement) : Result<unit, string list> =
     match objectEntries root |> List.map fst |> List.filter (knownKeys.Contains >> not) with
