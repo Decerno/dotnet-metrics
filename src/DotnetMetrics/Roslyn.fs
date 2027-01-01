@@ -25,6 +25,13 @@ let startColumn (n: SyntaxNode) = (startPosition n).Column
 /// Just past the node's last character.
 let endColumn (n: SyntaxNode) = (sourceSpan n).End.Column
 
+/// Include every pair of parentheses around n when matching its use in the parent.
+let rec includingParentheses<'p when 'p :> SyntaxNode> (n: SyntaxNode) : SyntaxNode =
+    LargeStack.guard ()
+    match n.Parent with
+    | :? 'p as p -> includingParentheses<'p> p
+    | _ -> n
+
 /// The nodes under n, not descending into (nor yielding) those stop picks.
 let within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
     n.DescendantNodes (fun d -> d = n || not (stop d)) |> Seq.filter (stop >> not)

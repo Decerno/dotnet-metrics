@@ -1736,8 +1736,9 @@ let private observations units (nodes: SyntaxNode list) =
           yield! evidence n |> Option.toList
           match n with
           | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
-              match m.Parent with
-              | :? InvocationExpressionSyntax as call when obj.ReferenceEquals (call.Expression, m) -> ()
+              let target = includingParentheses<ParenthesizedExpressionSyntax> m
+              match target.Parent with
+              | :? InvocationExpressionSyntax as call when obj.ReferenceEquals (call.Expression, target) -> ()
               | _ ->
                   let receiver () =
                       if useOf m false = Read && not (m.Ancestors () |> Seq.exists isNameofCall) then namePath m.Expression

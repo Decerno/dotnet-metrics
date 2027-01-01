@@ -54,11 +54,20 @@ let tests =
               "F# writes", "A.fs", "module A\nlet f (i: Item) = i.Kind <- resolveKind i.Name"
               "F# parenthesized writes", "A.fs", "module A\nlet f (i: Item) = (i.Kind) <- resolveKind i.Name"
               "F# nameof", "A.fs", "module A\nlet f (i: Item) = nameof(i.Kind), resolveKind i.Name"
+              "VB AddressOf", "A.vb", "Class A\nFunction F(i As Item) As String\nDim callback As Action = AddressOf i.Kind\nReturn ResolveKind(i.Name)\nEnd Function\nEnd Class"
+              "VB parenthesized calls", "A.vb", "Class A\nFunction F(i As Item) As String\nCall ((i.Kind))()\nReturn ResolveKind(i.Name)\nEnd Function\nEnd Class"
+              "C# parenthesized calls", "A.cs", "class A { string F(Item i) { ((i.Kind))(); return ResolveKind(i.Name); } }"
               "VB NameOf", "A.vb", "Class A\nFunction F(i As Item) As String\nReturn NameOf(i.Kind) & ResolveKind(i.Name)\nEnd Function\nEnd Class"
               "C# nameof", "A.cs", "class A { string F(Item i) => nameof(i.Kind) + ResolveKind(i.Name); }" ] do
             test ("redundant-resolution skips " + label) {
                 Check.isEmpty (Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution") label
             }
+        test "redundant-resolution counts parenthesized argument reads" {
+            for path, code in
+                [ "A.cs", "class A { string F(Item i) { Log((i.Kind));\nreturn ResolveKind(i.Name); } }"
+                  "A.vb", "Class A\nFunction F(i As Item) As String\nLog((i.Kind))\nReturn ResolveKind(i.Name)\nEnd Function\nEnd Class" ] do
+                Check.equal (Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution" |> List.length) 1 path
+        }
         test "redundant-resolution defaults off and honors ignores and levels" {
             let code = "module A\nlet f i =\n    let x = i.Kind\n    // dotnet-metrics:ignore redundant-resolution\n    let y = resolveKind i.Name\n    x, y, (i.Name |> classifyKind)"
             let report opts = Core.analyzeFiles [ "A.fs", code ] opts
