@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, design-lints]
+    branches: [main]
   pull_request:
 
 permissions:
