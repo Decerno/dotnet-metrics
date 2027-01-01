@@ -114,11 +114,11 @@ let private queueSection (entries: QueueEntry list) top =
                moreLine top entries.Length ])
 
 let private hotspotsSection (r: AnalysisResult) =
-    match r.Changes with
+    match r.Churn with
     | None -> none
-    | Some _ ->
+    | Some churn ->
         section "hotspots" "Hotspots"
-            [ para (Report.hotspotsIntro r.Thresholds (defaultArg r.Days 0))
+            [ para (Report.hotspotsIntro r.Thresholds churn.Days)
               (if r.Hotspots.IsEmpty then em "none"
                else table sortable [ "File"; "Changes"; "Cyclomatic"; "Risk" ] [ for h in r.Hotspots -> [ textCell h.Path; intCell h.Changes; intCell h.Complexity; numCell (Some h.Risk) ] ]) ]
 

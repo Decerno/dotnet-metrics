@@ -184,8 +184,7 @@ type Options =
       Abstractions: bool
       Thresholds: ThresholdOverrides
       Linters: Map<LintRule, LintLevel>
-      Changes: Map<string, int> option
-      Days: int
+      Churn: Churn option
       History: Commit list option
       /// Identifier counts from files read only for what they refer to.
       Outside: Map<string, int>
@@ -209,8 +208,7 @@ let defaultOptions =
       Abstractions = true
       Thresholds = Map.empty
       Linters = Map.empty
-      Changes = None
-      Days = 90
+      Churn = None
       History = None
       Outside = Map.empty
       Semantic = false }
@@ -296,7 +294,7 @@ let linkFiles (opts: Options) (files: MeasuredFile list) =
         let context =
             { Coupling = coupling f.Path
               Test = isTest
-              Changes = opts.Changes |> Option.map (fun c -> Map.tryFind f.Path c |> Option.defaultValue 0)
+              Changes = opts.Churn |> Option.map (fun c -> Map.tryFind f.Path c.Counts |> Option.defaultValue 0)
               Surprisal = Map.tryFind f.Path scores |> Option.flatten }
         let file = linked f context
         if isTest then withDefinitions (fun fn -> { fn with Kind = DefinitionKind.Test }) file else file
@@ -510,8 +508,7 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
       Tests = tests
       Cleanup = cleanup
       Lints = lints
-      Changes = opts.Changes
-      Days = opts.Changes |> Option.map (fun _ -> opts.Days)
+      Churn = opts.Churn
       Thresholds = limits
       SinceBaseline = None
       Semantic = None }
