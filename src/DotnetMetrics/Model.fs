@@ -101,6 +101,7 @@ type LintRule =
     | DuplicatePredicate
     | OverlappingLiteralSets
     | PositionalBoolean
+    | CorrelatedBooleans
     | SentinelValue
     | BoolLiteralComparison
     | CountForAny
@@ -131,6 +132,7 @@ type LintRule =
         | LintRule.InconsistentBoundary -> "inconsistent-boundary"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
+        | LintRule.CorrelatedBooleans -> "correlated-booleans"
         | LintRule.SentinelValue -> "sentinel-value"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
         | LintRule.CountForAny -> "count-for-any"
@@ -543,6 +545,7 @@ type ParsedUnit =
       /// The type whose fields its body reads: its namespace, the types around it
       /// and how many type parameters each takes.
       FieldOwner: string
+      FieldReads: SourcePosition list
       /// The types that declare each field its body names, where a type check settled it.
       FieldsDeclaredIn: Map<string, Set<string>>
       Span: SourceSpan
@@ -651,11 +654,17 @@ type CaseLabel =
     | Name of string list
     | Text of string
 
+[<RequireQualifiedAccess>]
+type FlagReceiver =
+    | EnclosingType of string
+    | Named of string list
+
 /// Syntax facts awaiting comparison across functions, discarded after linking.
 [<RequireQualifiedAccess>]
 type LintEvidence =
     | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
     | Discriminator of Set<CaseLabel>
+    | BooleanPair of FlagReceiver * string * string
     | Sentinel of subject: string list * fallback: LiteralValue
     | Predicate of tokens: string
     | LiteralSet of Set<LiteralValue>

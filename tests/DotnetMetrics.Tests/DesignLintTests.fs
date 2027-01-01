@@ -18,6 +18,10 @@ let private sentinelOptions =
     let levels = Lint.parseLevels (Map.ofList [ "sentinel-value", "warning" ]) |> Result.defaultValue Map.empty
     { Core.defaultOptions with Linters = levels }
 
+let private correlatedOptions =
+    let levels = Lint.parseLevels (Map.ofList [ "correlated-booleans", "warning" ]) |> Result.defaultValue Map.empty
+    { Core.defaultOptions with Linters = levels }
+
 [<Tests>]
 let tests =
     testList "design lints" [
@@ -111,6 +115,31 @@ let tests =
             let levels = Lint.parseLevels (Map.ofList [ "duplicate-predicate", "warning" ]) |> Result.defaultValue Map.empty
             let report = Core.analyzeFiles files { Core.defaultOptions with Linters = levels }
             Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "duplicate-predicate", 4, LintLevel.Warning ] "visible copy"
+        }
+        test "correlated-booleans links same-receiver flags across functions despite order and negation" {
+            let sites files = Core.analyzeFiles files correlatedOptions |> findings "correlated-booleans" |> List.sort
+            Check.equal (sites [ "A.cs", "class A { bool F(State s) =>\ns.Ready && !(s.Busy); }"
+                                 "B.cs", "class B { bool G(State s) =>\ns.Busy || !s.Ready; }" ])
+                [ 2, 1; 2, 1 ] "C#"
+            Check.equal (sites [ "A.vb", "Class A\nFunction F(s As State) As Boolean\nReturn s.Ready AndAlso Not s.Busy\nEnd Function\nFunction G(s As State) As Boolean\nReturn S.busy OrElse S.Ready\nEnd Function\nEnd Class" ])
+                [ 3, 8; 6, 8 ] "VB"
+            Check.equal (sites [ "A.fs", "module A\nlet f s = s.Ready && not s.Busy\nlet g s = s.Busy || s.Ready" ])
+                [ 2, 11; 3, 11 ] "F#"
+        }
+        test "correlated-booleans recognizes declared fields and excludes shadowing parameters" {
+            let code = "class A { bool ready, busy; bool F() =>\nready && !busy; bool G() =>\nthis.busy || this.ready; bool H(bool busy) =>\nready && busy; }"
+            Check.equal (Core.analyzeFiles [ "A.cs", code ] correlatedOptions |> findings "correlated-booleans" |> List.sort)
+                [ 2, 1; 3, 1 ] "fields"
+        }
+        test "correlated-booleans skips different receivers, comparisons, arguments and single owners" {
+            let code = "module A\nlet a s t = s.A && t.B\nlet b s t = s.A || t.B\nlet c x y = x && y\nlet d x y = y || x\nlet e s = s.A && s.N > 1\nlet f s = s.N > 1 || s.A\nlet g s = (s.A && s.B), (s.B || s.A)\nlet h t = t.A && t.B\nlet i t = t.A || t.A\nlet j t = t.A && t.A"
+            Check.isEmpty (Core.analyzeFiles [ "A.fs", code ] correlatedOptions |> findings "correlated-booleans") "unrelated"
+        }
+        test "correlated-booleans is off by default and honors levels and local ignores" {
+            let code = "module A\nlet f s = s.A && s.B\nlet g s = s.B || s.A"
+            Check.isEmpty (Core.analyzeFiles [ "A.fs", code ] Core.defaultOptions |> findings "correlated-booleans") "default"
+            let report = Core.analyzeFiles [ "A.fs", code.Replace("let f", "// dotnet-metrics:ignore correlated-booleans\nlet f") ] correlatedOptions
+            Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "correlated-booleans", 4, LintLevel.Warning ] "visible pair"
         }
         test "sentinel-value links matching missing-value fallbacks across functions" {
             let sites files = Core.analyzeFiles files sentinelOptions |> findings "sentinel-value" |> List.sort

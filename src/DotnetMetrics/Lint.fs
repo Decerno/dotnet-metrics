@@ -19,6 +19,7 @@ let rules =
       { Id = LintRule.InconsistentBoundary; Level = LintLevel.Warning; Message = "Another function treats equality at this boundary differently. Check whether the limit is inclusive" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
+      { Id = LintRule.CorrelatedBooleans; Level = LintLevel.Off; Message = "Multiple functions test these flags together. Check whether one state type could describe the valid combinations" }
       { Id = LintRule.SentinelValue; Level = LintLevel.Off; Message = "Multiple functions use this fallback for missing data. Consider preserving absence explicitly" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
       { Id = LintRule.CountForAny; Level = LintLevel.Info; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
@@ -57,6 +58,24 @@ let predicate position (tokens: string seq) =
         key.Append(text.Length).Append(':').Append(text) |> ignore
     if key.Length = 0 || key.Length > 4096 then None
     else Some (position, LintEvidence.Predicate (key.ToString ()))
+
+/// Use the adapter's field bindings for bare and self-qualified names. For
+/// other dotted paths, keep the full receiver spelling as a conservative key.
+let flagMember (units: ParsedUnit list) =
+    let fields = System.Collections.Generic.Dictionary<SourcePosition, string> ()
+    for unit in units do
+        for position in unit.FieldReads do fields[position] <- unit.FieldOwner
+    fun position name receiver ->
+        match fields.TryGetValue position, receiver with
+        | (true, owner), _ -> Some (FlagReceiver.EnclosingType owner, name)
+        | _, Some (_ :: _ as path) -> Some (FlagReceiver.Named path, name)
+        | _ -> None
+
+let booleanPair position flag left right =
+    match flag left, flag right with
+    | Some (a, x), Some (b, y) when a = b && x <> y ->
+        Some (position, LintEvidence.BooleanPair (a, min x y, max x y))
+    | _ -> None
 
 let sentinel position subject fallback =
     match subject, fallback with
@@ -195,6 +214,7 @@ let private linked rule select entries =
 
 let crossFunction files =
     let discriminators = ResizeArray<_> ()
+    let pairs = ResizeArray<_> ()
     let sentinels = ResizeArray<_> ()
     let predicates = ResizeArray<_> ()
     let sets = ResizeArray<_> ()
@@ -205,6 +225,7 @@ let crossFunction files =
                 let entry key variant = (language, key), (variant, owner, position)
                 match fact with
                 | LintEvidence.Discriminator cases -> discriminators.Add (entry cases ())
+                | LintEvidence.BooleanPair (receiver, x, y) -> pairs.Add (entry (receiver, x, y) ())
                 | LintEvidence.Sentinel (names, value) -> sentinels.Add (entry (names, value) ())
                 | LintEvidence.Predicate tokens -> predicates.Add (entry tokens ())
                 | LintEvidence.LiteralSet values ->
@@ -213,6 +234,7 @@ let crossFunction files =
                 | LintEvidence.Boundary (lower, upper, strictness) ->
                     boundaries.Add (entry (lower, upper) strictness)
     [ yield! linked LintRule.RepeatedDiscriminator repeated discriminators
+      yield! linked LintRule.CorrelatedBooleans repeated pairs
       yield! linked LintRule.SentinelValue repeated sentinels
       yield! linked LintRule.DuplicatePredicate repeated predicates
       yield! linked LintRule.OverlappingLiteralSets conflicts sets

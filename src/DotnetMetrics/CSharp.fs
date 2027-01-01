@@ -1448,11 +1448,13 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let isLocal = isLocalIn n
     let owner, fields = fieldsOf n
     let readsData name id reach = resolved |> Resolved.about OwnData (startPosition id) (fun () -> guessData isLocal fields name id reach)
+    let roles = fieldRolesOf isLocal readsData n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       FieldOwner = owner
+      FieldReads = fieldReads roles
       FieldsDeclaredIn =
         if declaredIn.IsEmpty then Map.empty
         else
@@ -1475,7 +1477,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf isLocal readsData n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) roles (bodyCode helperSpans n)
       Forwards = forwards n
       Spellings = Map.empty
       Term = Some (termOf (ls |> Set.map _.TrimStart('@')) (siblings n) isLocal named (bodyNodes n))
@@ -1698,7 +1700,18 @@ let private patternLabels (pattern: PatternSyntax) =
             | _ -> yield None
     }
 
-let private observations (nodes: SyntaxNode list) =
+let private observations units (nodes: SyntaxNode list) =
+    let memberAt = Lint.flagMember units
+    let flag expression =
+        let operand =
+            match unparenthesized expression with
+            | :? PrefixUnaryExpressionSyntax as u when u.IsKind SyntaxKind.LogicalNotExpression -> unparenthesized u.Operand
+            | e -> e
+        match operand with
+        | :? IdentifierNameSyntax as id -> memberAt (sourceSpan id).Start id.Identifier.ValueText None
+        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+            memberAt (sourceSpan m.Name).Start m.Name.Identifier.ValueText (namePath m.Expression)
+        | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
     [ for n in nodes do
           yield! evidence n |> Option.toList
@@ -1736,6 +1749,8 @@ let private observations (nodes: SyntaxNode list) =
               yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.Left) value |> Option.toList
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
+              if b.IsKind SyntaxKind.LogicalAndExpression || b.IsKind SyntaxKind.LogicalOrExpression then
+                  yield! Lint.booleanPair (sourceSpan b).Start flag b.Left b.Right |> Option.toList
               match boundary b with
               | Some fact -> yield (sourceSpan b).Start, fact
               | None -> ()
@@ -1830,6 +1845,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let nodes = root.DescendantNodes () |> List.ofSeq
     let fileTokens = allTokens |> List.map token
     let model = lazy (CSharpCompilation.Create("File", [ tree ]).GetSemanticModel (tree, false))
+    let units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved declaredIn (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
     { Namespaces = nodes |> List.choose (function :? BaseNamespaceDeclarationSyntax as ns -> Some (ns.Name.ToString ()) | _ -> None) |> List.distinct
       Imports =
         nodes
@@ -1847,10 +1863,10 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved declaredIn (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
+      Units = units
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
-      Evidence = observations nodes
+      Evidence = observations units nodes
       Lints = lints path root }

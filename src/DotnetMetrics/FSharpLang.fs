@@ -2992,10 +2992,12 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
     let referring = ts |> List.filter (fun t -> not (declared.Contains t.Position))
     let testAttributes = attrs |> List.filter (isTestAttribute ctx.Marks SourceLanguage.FSharp)
     let parameters = paramCount b
+    let roles = fieldRoles ctx code
     { Name = name
       Kind = (if testAttributes.IsEmpty then kind else DefinitionKind.Test)
       Container = container
       FieldOwner = ctx.Fields.Owner
+      FieldReads = fieldReads roles
       FieldsDeclaredIn = Map.empty
       Span = sourceSpan r
       Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
@@ -3009,7 +3011,7 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
       Flow = bodyFlow b
       Lloc = 1 + lloc body
       Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] when not (hasArgs b) && (headName head).IsNone -> code | [] -> ts)
-      BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses (fieldRoles ctx code) code
+      BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses roles code
       Forwards = forwards ctx body
       Spellings = Map.empty
       Term = termOf ctx locals (parametersOf head) helperRanges body
@@ -3159,11 +3161,13 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
     let ofKind kinds = textsOfKind kinds ts
     let locals = c.Body |> List.map boundNames |> Set.unionMany
     let text = rangeText ctx.Lines
+    let roles = fieldRoles ctx body
     let self =
         { Name = name
           Kind = DefinitionKind.Test
           Container = container
           FieldOwner = ctx.Fields.Owner
+          FieldReads = fieldReads roles
           FieldsDeclaredIn = Map.empty
           Span = sourceSpan r
           Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
@@ -3177,7 +3181,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals ctx.Labels ctx.NameUses (fieldRoles ctx body) body
+          BodyTokens = bodyTokens structure locals ctx.Labels ctx.NameUses roles body
           Forwards = false
           Spellings = Map.empty
           Term =
@@ -3744,7 +3748,19 @@ let private caseLabels clauses =
             | _ -> yield None
     }
 
-let private lints path code (nodes: obj seq) =
+let private lints path code units (nodes: obj seq) =
+    let memberAt = Lint.flagMember units
+    let flag expr =
+        let operand =
+            match stripTyped expr with
+            | SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = arg) when f.idText = "not" -> stripTyped arg
+            | e -> e
+        match operand with
+        | Path ids ->
+            match List.rev ids with
+            | name :: receiver -> memberAt (sourceSpan name.idRange).Start name.idText (Some (List.rev receiver |> List.map _.idText))
+            | [] -> None
+        | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e.Range).Start)
     let evidence = ResizeArray<_> ()
     let predicate expr =
@@ -3803,7 +3819,9 @@ let private lints path code (nodes: obj seq) =
                       match items x with
                       | Some (xs, []) -> Lint.collection (sourceSpan x.Range).Start (Seq.map literal xs) |> Option.iter evidence.Add
                       | _ -> ()
-                  | Infix (op, _, _) when logicalOps.Contains op -> evidence.AddRange (observe x)
+                  | Infix (op, l, r) when logicalOps.Contains op ->
+                      evidence.AddRange (observe x)
+                      Lint.booleanPair (sourceSpan x.Range).Start flag l r |> Option.iter evidence.Add
                   | SynExpr.Lambda (parsedData = Some (pats, _)) -> yield! interchangeable path pats
                   | SynExpr.IfThenElse (ifExpr = c)
                   | SynExpr.While (whileExpr = c)
@@ -3882,7 +3900,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         let fromUnits = collected.Units |> List.map _.Span.Lines
         let fromTop = collected.Top |> List.map (fun e -> (sourceSpan e.Range).Lines)
         fromUnits @ fromTop
-    let findings, evidence = lints path ctx.Code (everything (fun _ -> true) tree)
+    let findings, evidence = lints path ctx.Code collected.Units (everything (fun _ -> true) tree)
     { Namespaces = collected.Namespaces |> List.filter ((<>) "") |> List.distinct
       Imports = collected.Imports |> List.distinct
       Declares = collected.Declares |> List.distinct

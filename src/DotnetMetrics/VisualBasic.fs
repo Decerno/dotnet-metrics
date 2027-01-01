@@ -1142,6 +1142,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       Kind = kind
       Container = containerOf n
       FieldOwner = owner
+      FieldReads = fieldReads fieldRoles
       FieldsDeclaredIn = Map.empty
       Span = sourceSpan n
       Helpers = []
@@ -1366,7 +1367,18 @@ let private classify (e: ExpressionSyntax) =
         | _ -> Lint.Other
     | _ -> Lint.Other
 
-let private observations (nodes: SyntaxNode list) =
+let private observations units (nodes: SyntaxNode list) =
+    let memberAt = Lint.flagMember units
+    let flag expression =
+        let operand =
+            match unparenthesized expression with
+            | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression -> unparenthesized u.Operand
+            | e -> e
+        match operand with
+        | :? IdentifierNameSyntax as id -> memberAt (sourceSpan id).Start (lower id.Identifier.ValueText) None
+        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+            memberAt (sourceSpan m.Name).Start (lower m.Name.Identifier.ValueText) (namePath m.Expression |> Option.map (List.map lower))
+        | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
     [ for n in nodes do
           yield! evidence n |> Option.toList
@@ -1394,6 +1406,8 @@ let private observations (nodes: SyntaxNode list) =
               yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.FirstExpression |> Option.map (List.map _.ToUpperInvariant())) value |> Option.toList
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
+              if b.IsKind SyntaxKind.AndAlsoExpression || b.IsKind SyntaxKind.OrElseExpression then
+                  yield! Lint.booleanPair (sourceSpan b).Start flag b.Left b.Right |> Option.toList
               match boundary b with
               | Some fact -> yield (sourceSpan b).Start, fact
               | None -> ()
@@ -1486,6 +1500,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
             Roslyn.position p.StartLinePosition, t.ToString ())
     let nodes = root.DescendantNodes () |> List.ofSeq
     let fileTokens = tokensOf root
+    let units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) model (staticsOf nodes) (modulesOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
     { Namespaces = nodes |> List.choose (function :? NamespaceBlockSyntax as ns -> Some (ns.NamespaceStatement.Name.ToString ()) | _ -> None) |> List.distinct
       Imports = nodes |> List.choose (function :? SimpleImportsClauseSyntax as i -> Some (i.Name.ToString ()) | _ -> None) |> List.distinct
       Declares =
@@ -1499,10 +1514,10 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) model (staticsOf nodes) (modulesOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = units
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
-      Evidence = observations nodes
+      Evidence = observations units nodes
       Lints = lints path root }
