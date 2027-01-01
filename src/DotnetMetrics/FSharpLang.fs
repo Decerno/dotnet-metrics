@@ -1042,13 +1042,19 @@ let private tokensIn (code: Token array) (r: range) keep =
 
 // --- units ----------------------------------------------------------------
 
+[<RequireQualifiedAccess>]
+type private TestKind = Example | Property
+
+[<RequireQualifiedAccess>]
+type private TestStatus = Active | Pending
+
 /// What an Expecto or Fuchu function makes of a test written as a value.
 type private Form =
     /// A test, which argument is its label, whether FsCheck checks what it
     /// returns, and whether it is pending.
-    | Case of label: int * property: bool * pending: bool
+    | Case of label: int * kind: TestKind * status: TestStatus
     /// A testList, and whether it is pending.
-    | Group of pending: bool
+    | Group of status: TestStatus
     /// testSequenced: what it wraps keeps its name.
     | Sequenced
 
@@ -1065,20 +1071,20 @@ let private testTypes = [ "TestCase"; "TestList"; "TestLabel"; "TestCaseBuilder"
 
 let private expecto =
     let cases =
-        [ "test", 0, false; "testAsync", 0, false; "testTask", 0, false
-          "testCase", 0, false; "testCaseAsync", 0, false; "testCaseTask", 0, false
-          "testProperty", 0, true; "testPropertyWithConfig", 1, true; "testPropertyWithConfigs", 2, true ]
+        [ "test", 0, TestKind.Example; "testAsync", 0, TestKind.Example; "testTask", 0, TestKind.Example
+          "testCase", 0, TestKind.Example; "testCaseAsync", 0, TestKind.Example; "testCaseTask", 0, TestKind.Example
+          "testProperty", 0, TestKind.Property; "testPropertyWithConfig", 1, TestKind.Property; "testPropertyWithConfigs", 2, TestKind.Property ]
     { Module = "Expecto"
       Joiner = "."
       Forms =
         Map.ofList
-            [ for name, label, property in cases do
-                  yield name, Case (label, property, false)
-                  yield "f" + name, Case (label, property, false)
-                  yield "p" + name, Case (label, property, true)
-              yield "testList", Group false
-              yield "ftestList", Group false
-              yield "ptestList", Group true
+            [ for name, label, kind in cases do
+                  yield name, Case (label, kind, TestStatus.Active)
+                  yield "f" + name, Case (label, kind, TestStatus.Active)
+                  yield "p" + name, Case (label, kind, TestStatus.Pending)
+              yield "testList", Group TestStatus.Active
+              yield "ftestList", Group TestStatus.Active
+              yield "ptestList", Group TestStatus.Pending
               yield "testSequenced", Sequenced ]
       Others =
         set
@@ -1094,11 +1100,11 @@ let private fuchu =
       Joiner = "/"
       Forms =
         Map.ofList
-            [ "test", Case (0, false, false)
-              "testCase", Case (0, false, false)
-              "testProperty", Case (0, true, false)
-              "testPropertyWithConfig", Case (1, true, false)
-              "testList", Group false ]
+            [ "test", Case (0, TestKind.Example, TestStatus.Active)
+              "testCase", Case (0, TestKind.Example, TestStatus.Active)
+              "testProperty", Case (0, TestKind.Property, TestStatus.Active)
+              "testPropertyWithConfig", Case (1, TestKind.Property, TestStatus.Active)
+              "testList", Group TestStatus.Active ]
       Others = set (testTypes @ [ "testFixture"; "testParam"; "testLabel" ]) }
 
 /// The modules and namespaces declarations open, in order, those in nested modules included.
@@ -2677,6 +2683,15 @@ let private rewrites =
               ) ]
           Complements = [ infix "<>", infix "=" ] }
 
+[<RequireQualifiedAccess>]
+type private HolePosition = Fixed | Replaceable
+
+[<RequireQualifiedAccess>]
+type private SequenceKind = Statements | Elements
+
+[<Struct>]
+type private Traversal = { Position: HolePosition; Sequence: SequenceKind }
+
 /// A definition's body as a term: parentheses and pipes seen through, locals
 /// as locals, a lambda as written rather than as the compiler desugars it.
 let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list) (helpers: range list) (body: SynExpr) =
@@ -2724,18 +2739,17 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
             b.Span (node, start, offset binding.RangeOfBindingWithRhs.End - start)
             b.Mark (node, TermFlags.Declares)
             for struct (i, _, _, _) in names do b.Mark (i, TermFlags.Outlives)
-    // whether the next node's statements are a list's or array's elements
-    let mutable listed = false
-    // returns whether the subtree holds what only a computation expression may
-    let rec build (hole: bool) (o: obj) : bool =
+    let ordinary = { Position = HolePosition.Fixed; Sequence = SequenceKind.Statements }
+    let replaceable = { ordinary with Position = HolePosition.Replaceable }
+    // Returns whether the subtree needs a computation expression.
+    let rec build context (o: obj) : bool =
         LargeStack.guard ()
-        let elements = listed
-        listed <- false
+        let hole = context.Position = HolePosition.Replaceable
         let holeFlag = if hole then TermFlags.Hole else TermFlags.None
         match o with
         | :? SynExpr as e ->
             match e with
-            | SynExpr.Paren (expr = inner) -> buildAt hole e.Range inner
+            | SynExpr.Paren (expr = inner) -> buildAt context.Position e.Range inner
             | SynExpr.Ident ident when locals.Contains ident.idText ->
                 localLeaf (Some e) ident holeFlag
                 false
@@ -2743,14 +2757,14 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
                 // the local written to is no hole: a method pulled out can't assign the caller's
                 let node = enter e
                 localLeaf None target TermFlags.None
-                let inCe = build true value
+                let inCe = build replaceable value
                 effects.Leave e
                 b.Finish (node, Terms.label (string Terms.MadeUp.LocalSet), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
             | SynExpr.LongIdentSet (longDotId = SynLongIdent (id = first :: rest); expr = value) when locals.Contains first.idText && not rest.IsEmpty ->
                 let node = enter e
                 localLeaf None first TermFlags.Hole
-                let inCe = build true value
+                let inCe = build replaceable value
                 effects.Leave e
                 b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.DotSet (rest |> List.map _.idText |> String.concat ".")), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
@@ -2762,8 +2776,8 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
                 false
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = f) when isPipe op ->
                 let node = enter e
-                let j1 = build false f
-                let j2 = build true x
+                let j1 = build ordinary f
+                let j2 = build replaceable x
                 let inCe = j1 || j2
                 effects.Leave e
                 b.Finish (node, Terms.label (nameof SynExpr.App), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
@@ -2771,13 +2785,13 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
             | SynExpr.App (isInfix = false; funcExpr = SynExpr.App (isInfix = true; funcExpr = (SynExpr.Ident _ | SynExpr.LongIdent _ as op); argExpr = x); argExpr = y) ->
                 // an operator and its operands as one node, as C# has them
                 let node = enter e
-                let left = build true x
-                let right = build true y
+                let left = build replaceable x
+                let right = build replaceable y
                 let inCe = left || right
                 effects.Leave e
                 b.Finish (node, Terms.label (Terms.madeUp Terms.MadeUp.Infix (operatorName op)), 2, holeFlag ||| (if hole && not inCe then TermFlags.Root else TermFlags.None))
                 inCe
-            | _ -> structural elements hole (Some e.Range) o
+            | _ -> structural context (Some e.Range) o
         | :? SynPat as p ->
             match p with
             | SynPat.Named (ident = SynIdent (ident, _)) ->
@@ -2786,14 +2800,16 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
             | SynPat.LongIdent (longDotId = SynLongIdent (id = [ ident ]); argPats = SynArgPats.Pats []) when Char.IsLower ident.idText[0] ->
                 leaf (Terms.localText ident.idText) p.Range (TermFlags.Local ||| TermFlags.Binder)
                 false
-            | SynPat.Paren (pat = inner) -> build false inner
-            | _ -> structural false false (Some p.Range) o
-        | _ -> structural false false None o
-    and buildAt hole (r: range) (inner: SynExpr) =
+            | SynPat.Paren (pat = inner) -> build ordinary inner
+            | _ -> structural ordinary (Some p.Range) o
+        | _ -> structural ordinary None o
+    and buildAt position (r: range) (inner: SynExpr) =
         match inner with
-        | SynExpr.Paren (expr = deeper) -> buildAt hole r deeper
-        | _ -> build hole inner
-    and structural elements hole (r: range option) (o: obj) =
+        | SynExpr.Paren (expr = deeper) -> buildAt position r deeper
+        | _ -> build { ordinary with Position = position } inner
+    and structural context (r: range option) (o: obj) =
+        let elements = context.Sequence = SequenceKind.Elements
+        let hole = context.Position = HolePosition.Replaceable
         let start, length = r |> Option.map spanOf |> Option.defaultValue (0, 0)
         let node = b.Add (start, length)
         match o with
@@ -2840,8 +2856,10 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
                     else
                         let childHole = (v :? SynExpr) && not (nameOnly.Contains (info.Case, name))
                         let child = b.Count
-                        listed <- info.Case = nameof SynExpr.ArrayOrListComputed || (elements && chain)
-                        let c = build childHole v
+                        let childContext =
+                            { Position = if childHole then HolePosition.Replaceable else HolePosition.Fixed
+                              Sequence = if info.Case = nameof SynExpr.ArrayOrListComputed || (elements && chain) then SequenceKind.Elements else SequenceKind.Statements }
+                        let c = build childContext v
                         if outOfReach.Contains (info.Case, name) then b.OutOfReach child
                         match o, v with
                         | (:? SynExpr as e), (:? SynBinding as binding) when not c && movableLet e ->
@@ -2889,7 +2907,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
         (caseOf v).Read v |> Array.forall said
     try
         let top = b.Add (0, 0)
-        build true body |> ignore
+        build replaceable body |> ignore
         b.Finish (top, Terms.label Terms.bodyText, 1, TermFlags.None)
         let t = Canonical.apply rewrites b.Term
         // code holding a helper would show it, though it was never compared
@@ -2979,7 +2997,12 @@ let private forwards (ctx: Context) (body: SynExpr) =
         | _ -> false
     isCall body
 
-let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit =
+[<RequireQualifiedAccess>]
+type private Visibility = Private | NonPrivate
+
+let private visibilityOf binding = if isPrivateBinding binding then Visibility.Private else Visibility.NonPrivate
+
+let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : ParsedUnit =
     let (SynBinding (headPat = head; expr = body)) = b
     let attrLists = attributesOf b
     let r = b.RangeOfBindingWithRhs
@@ -3015,8 +3038,8 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
       EndColumn = r.EndColumn + 1
       Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
       Params = paramCount b
-      Private = isPrivate
-      Pinned = pinned || not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
+      Private = (visibility = Visibility.Private)
+      Pinned = not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
       Fixture = isFixture SourceLanguage.FSharp kind name attrs
       Operators = ofKind [ Keyword; Operator ]
       Operands = ofKind [ Identifier; Literal; StringLiteral ]
@@ -3048,11 +3071,11 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
         else None }
 
 /// A binding and the helpers in it, as units.
-let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBinding) : ParsedUnit list =
+let rec private unitsOf (ctx: Context) container kind visibility (b: SynBinding) : ParsedUnit list =
     let (SynBinding (headPat = head; expr = body)) = b
     let name = headName head |> Option.defaultValue "<binding>"
     let display = if container = "" then name else container + "." + name
-    unitOf ctx container kind isPrivate pinned b :: (helpersIn body |> List.collect (unitsOf ctx display DefinitionKind.LocalFunction true false))
+    unitOf ctx container kind visibility b :: (helpersIn body |> List.collect (unitsOf ctx display DefinitionKind.LocalFunction Visibility.Private))
 
 // --- tests written as values ---------------------------------------------
 
@@ -3063,8 +3086,8 @@ type private ValueCase =
     { Labels: string list
       Form: SynExpr
       Body: SynExpr list
-      Property: bool
-      Pending: bool
+      Kind: TestKind
+      Status: TestStatus
       /// The helpers its enclosing lists bind between their tests.
       Helpers: SynBinding list }
 
@@ -3128,11 +3151,15 @@ let private valueCases (v: ValueTests) (root: SynExpr) =
     let cases = ResizeArray<ValueCase> ()
     let rest = ResizeArray<SynExpr> ()
     let helpers = ResizeArray<SynBinding> ()
-    let rec read labels pending scope (e: SynExpr) =
+    let inheritStatus parent child =
+        match parent with
+        | TestStatus.Pending -> TestStatus.Pending
+        | TestStatus.Active -> child
+    let rec read labels status scope (e: SynExpr) =
         LargeStack.guard ()
         let e = stripTyped e
         match applied v e with
-        | Some (Sequenced, [ inner ]) -> read labels pending scope inner
+        | Some (Sequenced, [ inner ]) -> read labels status scope inner
         | Some (Group p, [ name; list ]) when (label name).IsSome ->
             match items list with
             | Some (xs, lets) ->
@@ -3140,18 +3167,18 @@ let private valueCases (v: ValueTests) (root: SynExpr) =
                 helpers.AddRange own
                 for b in lets do
                     if not (isHelperBinding b) then rest.Add (bindingExpr b)
-                xs |> List.iter (read ((label name).Value :: labels) (pending || p) (own @ scope))
+                xs |> List.iter (read ((label name).Value :: labels) (inheritStatus status p) (own @ scope))
             | None -> rest.Add e
-        | Some (Case (at, property, p), args) when args.Length > at + 1 && (label args[at]).IsSome ->
+        | Some (Case (at, kind, p), args) when args.Length > at + 1 && (label args[at]).IsSome ->
             cases.Add
                 { Labels = List.rev ((label args[at]).Value :: labels)
                   Form = e
                   Body = List.skip (at + 1) args
-                  Property = property
-                  Pending = pending || p
+                  Kind = kind
+                  Status = inheritStatus status p
                   Helpers = scope }
         | _ -> rest.Add e
-    read [] false [] root
+    read [] TestStatus.Active [] root
     List.ofSeq cases, List.ofSeq rest, List.ofSeq helpers
 
 let private emptyBody (body: SynExpr list) =
@@ -3205,15 +3232,15 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
                 { Id = String.concat v.Joiner c.Labels
                   Attributes = []
                   Traits = []
-                  Parameterized = c.Property
+                  Parameterized = (c.Kind = TestKind.Property)
                   Invocations = c.Body |> List.collect (testInvocations text c.Helpers)
-                  Skip = if c.Pending then Some { Reason = None } else None
+                  Skip = if c.Status = TestStatus.Pending then Some { Reason = None } else None
                   TimeoutMs = None
                   Empty = emptyBody c.Body
-                  ChecksResult = c.Property
+                  ChecksResult = (c.Kind = TestKind.Property)
                   AssemblyPrefixed = c.Labels.Length = 1
                   Source = text r } }
-    self :: (helpers |> List.collect (unitsOf ctx (container + "." + name) DefinitionKind.LocalFunction true false))
+    self :: (helpers |> List.collect (unitsOf ctx (container + "." + name) DefinitionKind.LocalFunction Visibility.Private))
 
 /// Does a binding hold tests as a value: one without arguments [<Tests>] marks,
 /// in a file that opens Expecto or Fuchu?
@@ -3341,7 +3368,7 @@ let private declaring isRec (bs: SynBinding list) (ctx: Context) =
 let private codeValue (ctx: Context) container (b: SynBinding) =
     match b with
     | SynBinding (kind = SynBindingKind.Normal; headPat = head; expr = e) when holdsCode e ->
-        let unit = unitOf ctx container (if makesTests ctx b then DefinitionKind.Test else DefinitionKind.Value) (isPrivateBinding b) false b
+        let unit = unitOf ctx container (if makesTests ctx b then DefinitionKind.Test else DefinitionKind.Value) (visibilityOf b) b
         match headName head, List.ofSeq (patternNames true head) with
         | None, (_ :: _ as names) -> Some { unit with Name = String.concat ", " names }
         | _ -> Some unit
@@ -3376,16 +3403,19 @@ let private topLevel ctx container (owned: (string option * SynExpr) list) =
         | Some n -> container + "." + n
         | None -> container
     { empty with
-        Units = owned |> List.collect (fun (name, e) -> helpersIn e |> List.collect (unitsOf ctx (inside name) DefinitionKind.LocalFunction true false))
+        Units = owned |> List.collect (fun (name, e) -> helpersIn e |> List.collect (unitsOf ctx (inside name) DefinitionKind.LocalFunction Visibility.Private))
         Top = owned |> List.map snd }
 
-let private letBindings ctx container classLet (bs: SynBinding list) =
+[<RequireQualifiedAccess>]
+type private BindingScope = Class | Module
+
+let private letBindings ctx container scope (bs: SynBinding list) =
     let functions, values = bs |> List.partition hasArgs
     let inside name = if container = "" then name else container + "." + name
-    let read = values |> List.map (fun b -> b, if classLet then None else testsValue ctx b)
+    let read = values |> List.map (fun b -> b, if scope = BindingScope.Class then None else testsValue ctx b)
     let values = read |> List.filter (snd >> Option.isNone) |> List.map fst
     { empty with
-        Units = functions |> List.collect (fun b -> unitsOf ctx container DefinitionKind.Function (classLet || isPrivateBinding b) false b)
+        Units = functions |> List.collect (fun b -> unitsOf ctx container DefinitionKind.Function (if scope = BindingScope.Class then Visibility.Private else visibilityOf b) b)
         Values = values |> List.choose (codeValue ctx container) }
     ++ topLevel ctx container (values |> List.map (fun (SynBinding (headPat = head; expr = e)) -> headName head, e))
     ++ (read
@@ -3395,7 +3425,7 @@ let private letBindings ctx container classLet (bs: SynBinding list) =
             { empty with
                 Units =
                     (cases |> List.collect (caseUnits ctx v (inside name)))
-                    @ (helpers |> List.collect (unitsOf ctx (inside name) DefinitionKind.LocalFunction true false))
+                    @ (helpers |> List.collect (unitsOf ctx (inside name) DefinitionKind.LocalFunction Visibility.Private))
                 Values = if cases.IsEmpty then Option.toList (codeValue ctx container b) else [] }
             ++ topLevel ctx container (rest |> List.map (fun e -> Some name, e)))
         |> List.fold (++) empty)
@@ -3407,15 +3437,15 @@ let private memberKind (SynBinding (headPat = head; valData = SynValData (member
     | _ when isProperty b -> DefinitionKind.Property
     | _ -> DefinitionKind.Method
 
-let private memberUnits ctx container pinned (b: SynBinding) =
-    unitsOf ctx container (memberKind b) (isPrivateBinding b) pinned b
+let private memberUnits ctx container (b: SynBinding) =
+    unitsOf ctx container (memberKind b) (visibilityOf b) b
 
 let rec private members ctx container (ms: SynMemberDefn list) =
     let read ctx m =
         match m with
-        | SynMemberDefn.Member (b, _) -> { empty with Units = memberUnits ctx container false b }
+        | SynMemberDefn.Member (b, _) -> { empty with Units = memberUnits ctx container b }
         | SynMemberDefn.GetSetMember (get, set, r, _) ->
-            let accessors = (Option.toList get @ Option.toList set) |> List.map (memberUnits ctx container false)
+            let accessors = (Option.toList get @ Option.toList set) |> List.map (memberUnits ctx container)
             let property =
                 match accessors |> List.map List.head with
                 | [ g; s ] ->
@@ -3449,7 +3479,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
             match m with
             | SynMemberDefn.LetBindings (bindings = bs; isRecursive = isRec) ->
                 let within, after = declaring isRec bs ctx
-                letBindings within container true bs, after
+                letBindings within container BindingScope.Class bs, after
             | _ -> read ctx m, ctx)
         ctx
     |> fst
@@ -3557,7 +3587,7 @@ let rec private decls ctx container isRec (ds: SynModuleDecl list) =
             match d with
             | SynModuleDecl.Let (isRecursive = isLetRec; bindings = bs) ->
                 let within, after = if isRec then ctx, ctx else declaring isLetRec bs ctx
-                letBindings within container false bs, after
+                letBindings within container BindingScope.Module bs, after
             | SynModuleDecl.Types (typeDefns = ts) when not isRec ->
                 let ctx = ctx |> naming false (ts |> Seq.collect makerNames)
                 read ctx d, ctx
