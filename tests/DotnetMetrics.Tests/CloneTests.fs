@@ -10,7 +10,7 @@ let private linesOf (tokens: BodyToken array) =
     tokens
     |> List.ofArray
     |> List.groupBy _.Line
-    |> List.map (fun (line, ts) -> line, ts |> List.map (fun t -> if t.Local then "$" + t.Text else t.Text) |> String.concat " ")
+    |> List.map (fun (line, ts) -> line, ts |> List.map (fun t -> if t.Window = WindowKind.Local then "$" + t.Text else t.Text) |> String.concat " ")
 
 let private bodyOf path name source =
     (Core.analyzeSource path source).Functions |> List.find (fun f -> f.SimpleName = name) |> _.BodyTokens |> linesOf
@@ -20,7 +20,7 @@ let private range a b = { FromLine = a; ToLine = b }
 let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }
 
 /// A token standing for a line of code that names something.
-let private token line text = { Line = line; Text = text; Local = false; Structure = false; Role = BodyRole.Other }
+let private token line text = { Line = line; Text = text; Window = WindowKind.Content; Role = BodyRole.Other }
 
 /// A unit whose body lines are texts, one a line from firstLine on, each line
 /// one token, so that a window of 4 is four lines.
@@ -177,7 +177,7 @@ let tests =
         ]
         testList "windows" [
             let tokens (spec: (int * string) list) =
-                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Local = text.StartsWith "$"; Structure = text.StartsWith "$"; Role = BodyRole.Other }) |> Array.ofList
+                spec |> List.map (fun (line, text) -> { Line = line; Text = text.TrimStart '$'; Window = (if text.StartsWith "$" then WindowKind.Local else WindowKind.Content); Role = BodyRole.Other }) |> Array.ofList
             test "every run of window tokens is a window, over the lines it spans" {
                 let ts = tokens [ 3, "a"; 5, "b"; 5, "c"; 7, "d"; 9, "e" ]
                 Check.equal (Clones.keys 4 ts).Length 2 ""
@@ -200,10 +200,12 @@ let tests =
         ]
         testList "structure" [
             test "a window of structure where it occurs counts there for nothing, even when it carries elsewhere" {
-                let tok line text local = { Line = line; Text = text; Local = local; Structure = true; Role = BodyRole.Other }
+                let tok window text = { Line = 2; Text = text; Window = window; Role = BodyRole.Other }
+                let local = tok WindowKind.Local
+                let structure = tok WindowKind.Structure
                 let unit path tokens : Clones.Unit = { Place = place path 1 10; Language = SourceLanguage.CSharp; Tokens = tokens }
-                let call path = unit path [| tok 2 "return" false; tok 2 "f" true; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
-                let tuple = unit "c.cs" [| tok 2 "return" false; tok 2 "(" false; tok 2 "a" true; tok 2 "," false; tok 2 "b" true; tok 2 ")" false; tok 2 ";" false |]
+                let call path = unit path [| structure "return"; local "f"; structure "("; local "a"; structure ","; local "b"; structure ")"; structure ";" |]
+                let tuple = unit "c.cs" [| structure "return"; structure "("; local "a"; structure ","; local "b"; structure ")"; structure ";" |]
                 let found = detectAt 0.0 0.0 1 [ call "a.cs"; call "b.cs"; tuple ]
                 Check.isFalse (found |> List.exists (fun c -> c.Place.Path = "c.cs")) "the tuple's windows are all structure"
                 let a = found |> List.find (fun c -> c.Place.Path = "a.cs")
@@ -213,7 +215,7 @@ let tests =
                 (Core.analyzeSource path source).Functions
                 |> List.find (fun f -> f.SimpleName = name)
                 |> _.BodyTokens
-                |> Array.filter (fun t -> not t.Structure)
+                |> Array.filter (fun t -> t.Window = WindowKind.Content)
                 |> Array.map _.Text
                 |> List.ofArray
             test "each language marks what says nothing copied alone" {
@@ -231,7 +233,7 @@ let tests =
                 let carry spec =
                     spec
                     |> List.map (fun (text: string) ->
-                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Local = text.StartsWith "$"; Structure = text.StartsWith "$" || text.EndsWith "!"; Role = BodyRole.Other })
+                        { Line = 1; Text = text.TrimStart('$').TrimEnd '!'; Window = (if text.StartsWith "$" then WindowKind.Local elif text.EndsWith "!" then WindowKind.Structure else WindowKind.Content); Role = BodyRole.Other })
                     |> Array.ofList
                     |> Clones.carriers 3
                     |> List.ofArray
@@ -1285,7 +1287,7 @@ let wrapC (x: int) = ignore x
             }
             test "thousands of bodies reading fields group in near-linear time" {
                 let tokens name i = [| for text, role in [ name, BodyRole.Field; ".", BodyRole.Other; "Save", BodyRole.Call; "(", BodyRole.Other; "x", BodyRole.Local; ")", BodyRole.Other; "+", BodyRole.Other; string (i % 2), BodyRole.Other ] ->
-                                          { Line = i; Text = text; Local = (role = BodyRole.Local); Structure = false; Role = role } |]
+                                          { Line = i; Text = text; Window = (if role = BodyRole.Local then WindowKind.Local else WindowKind.Content); Role = role } |]
                 let body container name i : RepeatedBodies.Body =
                     { Place = place "A.cs" i i; Language = SourceLanguage.CSharp; Container = container; DeclaredIn = Map.empty; SelfQualifiers = Set.empty; Tokens = tokens name i; Spellings = Map.empty }
                 let count = 20000
@@ -1765,7 +1767,7 @@ type Store(first: IStore) as self =
             test "thousands of exact groups beside qualified ones report in near-linear time" {
                 let body container line (texts: (string * BodyRole) list) : RepeatedBodies.Body =
                     { Place = place "A.cs" line line; Language = SourceLanguage.CSharp; Container = container; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
-                      Tokens = [| for text, role in texts -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
+                      Tokens = [| for text, role in texts -> { Line = line; Text = text; Window = WindowKind.Content; Role = role } |]
                       Spellings = Map.empty }
                 let count = 10000
                 let bodies =
@@ -1782,7 +1784,7 @@ type Store(first: IStore) as self =
             test "thousands of copies that swap two fields report in near-linear time" {
                 let body line first second : RepeatedBodies.Body =
                     { Place = place "A.cs" line line; Language = SourceLanguage.CSharp; Container = "A"; DeclaredIn = Map.empty; SelfQualifiers = set [ "this" ]
-                      Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Local = false; Structure = false; Role = role } |]
+                      Tokens = [| for text, role in [ first, BodyRole.Field; "-", BodyRole.Other; second, BodyRole.Field ] -> { Line = line; Text = text; Window = WindowKind.Content; Role = role } |]
                       Spellings = Map.empty }
                 let count = 10000
                 let bodies = [ for i in 0 .. count - 1 do body (2 * i + 1) "low" "high"; body (2 * i + 2) "high" "low" ]
@@ -1827,13 +1829,25 @@ type Store(first: IStore) as self =
                 }""" ]
                 Check.isEmpty r.RepeatedBodies ""
             }
+            test "window numbering and field binding differ outside a local's scope" {
+                let file = Core.analyzeSource "Store.cs" """class Store {
+                    int count;
+                    int Run(bool reset) {
+                        if (reset) { int count = 0; return count; }
+                        return count;
+                    }
+                }"""
+                let counts = file.Functions.Head.BodyTokens |> Array.filter (fun t -> t.Text = "count")
+                Check.equal (counts |> Array.map _.Window) [| WindowKind.Local; WindowKind.Local; WindowKind.Local |] ""
+                Check.equal counts[2].Role BodyRole.Field "the last count reads the field"
+            }
             test "local shadowing keeps an unqualified reference local and this selects the field" {
                 let f = Core.analyzeSource "Store.cs" """class Store {
                     IStore port;
                     void Run(IStore port) { port.Save(this.port); }
                 }"""
                 let tokens = f.Functions.Head.BodyTokens |> Array.filter (fun t -> t.Text = "port")
-                Check.isTrue tokens[0].Local "shadowing parameter"
+                Check.equal tokens[0].Window WindowKind.Local "shadowing parameter"
                 Check.equal tokens[1].Role BodyRole.Field "explicit instance"
             }
             test "VB field and property names ignore case, including Me and shadowing" {
@@ -2418,7 +2432,7 @@ End Class"""
             }
             test "shared tokens are counted once each" {
                 Check.equal (Clones.tokenEntropy [ token 1 "a"; token 1 "b"; token 2 "a"; token 2 "b" ]) 1.0 "two tokens, equally often"
-                Check.equal (Clones.tokenEntropy [ { token 1 "a" with Local = true }; token 1 "a" ]) 1.0 "a local is not the name it shadows"
+                Check.equal (Clones.tokenEntropy [ { token 1 "a" with Window = WindowKind.Local }; token 1 "a" ]) 1.0 "a local is not the name it shadows"
                 Check.isTrue (Clones.tokenEntropy (closers |> List.map (token 1)) < Clones.minEntropy) "closers"
             }
             test "min-entropy drops partners that share only repetitive lines" {

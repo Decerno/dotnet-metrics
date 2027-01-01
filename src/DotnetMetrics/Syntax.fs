@@ -101,7 +101,7 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int
     ts
     |> Array.mapi (fun i t ->
         match t.Kind with
-        | StringLiteral -> { BodyToken.Line = t.Line; Text = "\"\""; Local = false; Structure = true; Role = BodyRole.Other }
+        | StringLiteral -> { BodyToken.Line = t.Line; Text = "\"\""; Window = WindowKind.Structure; Role = BodyRole.Other }
         | _ ->
             let local =
                 t.Kind = Identifier
@@ -120,7 +120,11 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int
                 | (true, NameUse.Constructor), _ -> BodyRole.TypeName
                 | (true, _), _ -> BodyRole.Call
                 | _ -> BodyRole.Other
-            { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Local = local; Structure = local || structure t; Role = role })
+            let window =
+                if local then WindowKind.Local
+                elif structure t then WindowKind.Structure
+                else WindowKind.Content
+            { BodyToken.Line = t.Line; Text = System.String.Intern t.Text; Window = window; Role = role })
 
 let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dotnet-metrics:ignore\\b(?:[ \\t]+([a-z0-9\\-, \\t]+))?")
 
