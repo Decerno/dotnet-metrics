@@ -185,3 +185,123 @@ let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isDeclared: string -> b
         | Bare when isDeclared name && not (isHidden name id) -> mark id BodyRole.Other
         | _ -> ()
     roles
+
+/// A type and those it derives from, nearest first.
+let basesOf (t: INamedTypeSymbol) = t |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
+
+let derivesFrom (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
+    basesOf around
+    |> Seq.exists (fun b -> SymbolEqualityComparer.Default.Equals (b.OriginalDefinition, t.OriginalDefinition))
+
+/// What a name that is no local stands for, as far as its file tells.
+type Named =
+    /// A field, property, event or primary constructor's parameter of the type
+    /// around the name.
+    | Data
+    /// The type around the name, one around that, or one either derives from.
+    | OwnType
+    /// Another type, or a member of one that a using static brings in.
+    | OtherType of fullName: string
+    | Namespace of INamespaceSymbol
+    /// A method, or a name the file may not tell the meaning of, which may be one.
+    | MaybeMethod
+
+/// A name that follows another in a path, and the path up to it.
+type Step = { Name: string; Arity: int; Path: SyntaxNode }
+
+/// How a language's syntax has paths of names, as Ns.Cfg.Count.
+type Paths =
+    { /// The type declaration around a node.
+      TypeAround: SyntaxNode -> SyntaxNode option
+      /// Where in a type declaration its members are in scope, and no member's locals.
+      Inside: SyntaxNode -> int option
+      /// Does a name stand for the root namespace?
+      IsRoot: SyntaxNode -> bool
+      /// What follows a name, or a path, as its receiver.
+      Next: SyntaxNode -> Step option }
+
+let rec private isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
+    not (isNull around) && (derivesFrom t around || isOwn t around.ContainingType)
+
+/// The innermost type a path leads to from a namespace or a type, n, as
+/// Ns.Cfg.Inner.Count does from Ns or Cfg to Ns.Cfg.Inner. sees tells whether
+/// the code there may use a symbol.
+let rec private typeUnder (paths: Paths) (sees: ISymbol -> bool) (from: INamespaceOrTypeSymbol) (n: SyntaxNode) : INamedTypeSymbol option =
+    LargeStack.guard ()
+    let inner =
+        paths.Next n
+        |> Option.bind (fun next ->
+            let holders =
+                match from with
+                | :? INamedTypeSymbol as t -> Seq.append (basesOf t) t.AllInterfaces |> Seq.cast<INamespaceOrTypeSymbol>
+                | _ -> Seq.singleton from
+            holders
+            |> Seq.collect _.GetMembers(next.Name)
+            // the nearest hides the others, a property or field of the name too,
+            // but not one out of the code's reach
+            |> Seq.filter sees
+            |> Seq.tryFind (function :? INamedTypeSymbol as t -> t.Arity = next.Arity | _ -> next.Arity = 0)
+            |> Option.bind (function
+                | :? INamespaceOrTypeSymbol as s -> typeUnder paths sees s next.Path
+                | _ -> None))
+    inner |> Option.orElse (match from with :? INamedTypeSymbol as t -> Some t | _ -> None)
+
+/// What names stand for in a file, by the type around them, each asked of the model once.
+let namedIn (paths: Paths) (model: Lazy<SemanticModel>) =
+    // each with the namespace or type it names, if one, which a path may lead on from
+    let answers = Dictionary<struct (int * string * int), struct (Named * INamespaceOrTypeSymbol option)> ()
+    // a generic type's members are one place whatever its arguments
+    let other (t: INamedTypeSymbol) = OtherType (t.OriginalDefinition.ToDisplayString ())
+    let symbolOf (around: SyntaxNode option) =
+        match around with
+        | Some t -> ModelExtensions.GetDeclaredSymbol (model.Value, t) :?> INamedTypeSymbol
+        | None -> null
+    let typed around (t: INamedTypeSymbol) = if isOwn t (symbolOf around) then OwnType else other t
+    let ask around position name arity =
+        let found = model.Value.LookupSymbols (position, name = name) |> List.ofSeq
+        // an alias is written without its type's arguments
+        let named: ISymbol -> INamespaceOrTypeSymbol option =
+            function
+            | :? IAliasSymbol as a when arity = 0 -> Some a.Target
+            | :? INamedTypeSymbol as t when t.Arity <> arity -> None
+            | :? INamespaceOrTypeSymbol as s -> Some s
+            | _ -> None
+        let isData (s: ISymbol) = s.Kind = SymbolKind.Field || s.Kind = SymbolKind.Property || s.Kind = SymbolKind.Event || s.Kind = SymbolKind.Parameter
+        match found with
+        | _ when found |> List.exists (fun s -> s.Kind = SymbolKind.Method) -> struct (MaybeMethod, None)
+        | s :: _ when isData s && not (isNull s.ContainingType) ->
+            let own = symbolOf around
+            let meaning =
+                if not (isNull own) && derivesFrom s.ContainingType own then Data
+                // a base the file doesn't declare may have a method that hides an outer type's field
+                elif isOwn s.ContainingType own then MaybeMethod
+                else other s.ContainingType
+            struct (meaning, None)
+        | _ ->
+            found
+            |> List.tryPick named
+            |> Option.bind (function
+                | :? INamedTypeSymbol as t -> Some (struct (typed around t, Some (t :> INamespaceOrTypeSymbol)))
+                | :? INamespaceSymbol as n -> Some (struct (Namespace n, Some (n :> INamespaceOrTypeSymbol)))
+                | _ -> None)
+            |> Option.defaultValue (struct (MaybeMethod, None))
+    fun (n: SyntaxNode) name arity ->
+        let around = paths.TypeAround n
+        let position = around |> Option.bind paths.Inside |> Option.defaultValue n.SpanStart
+        let key = struct (position, name, arity)
+        let struct (answer, found) =
+            match answers.TryGetValue key with
+            | true, answer -> answer
+            | _ ->
+                let answer = ask around position name arity
+                answers[key] <- answer
+                answer
+        let from =
+            if paths.IsRoot n then Some (model.Value.Compilation.GlobalNamespace :> INamespaceOrTypeSymbol) else found
+        let sees (s: ISymbol) =
+            match symbolOf around with
+            | null -> s.DeclaredAccessibility <> Accessibility.Private
+            | own -> model.Value.Compilation.IsSymbolAccessibleWithin (s, own)
+        match from |> Option.bind (fun from -> typeUnder paths sees from n) with
+        | Some t when not (obj.ReferenceEquals (t, from.Value)) -> typed around t
+        | _ -> answer
