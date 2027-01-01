@@ -587,7 +587,7 @@ type Resolution =
         | Resolution.NotData -> None
 
 /// Absence at a position leaves the decision to syntax.
-type Resolved = Map<int * int, Resolution>
+type Resolved = Map<SourcePosition, Resolution>
 
 module Resolved =
     let none: Resolved = Map.empty

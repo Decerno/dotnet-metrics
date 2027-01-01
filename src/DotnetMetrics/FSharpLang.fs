@@ -752,8 +752,11 @@ let private constructed (d: Declared) (t: SynType) =
     | [ name ] -> classCallee d name.idText
     | ids -> declaredClass d (declaredAt d (reversedNames ids)) |> Option.defaultValue Unknown
 
+let startPosition (r: range) =
+    { SourcePosition.Line = r.StartLine; SourcePosition.Column = r.StartColumn + 1 }
+
 let private sourceSpan (r: range) =
-    { SourceSpan.Start = { SourcePosition.Line = r.StartLine; SourcePosition.Column = r.StartColumn + 1 }
+    { SourceSpan.Start = startPosition r
       SourceSpan.End = { SourcePosition.Line = r.EndLine; SourcePosition.Column = r.EndColumn + 1 } }
 
 /// The names that label rather than refer: where record and anonymous record
@@ -767,8 +770,8 @@ let private namesIn (tree: ParsedInput) =
           Cases = Collections.Generic.Dictionary ()
           Classes = Collections.Generic.Dictionary ()
           Qualified = byName (qualifiedDeclarations tree) }
-    let at (i: Ident) = i.idRange.StartLine, i.idRange.StartColumn + 1
-    let fields = Collections.Generic.HashSet<int * int> ()
+    let at (i: Ident) = startPosition i.idRange
+    let fields = Collections.Generic.HashSet<SourcePosition> ()
     let calls = ResizeArray<(Declared -> Callee) * SynExpr> ()
     for o in everything (fun _ -> true) tree do
         declare declared o
@@ -863,10 +866,10 @@ let private primitiveTypes =
 /// whatever the case of either; xs[0] indexes, and operators and builders, as
 /// async { }, are written as they are. isValue tells whether a name is bound
 /// to a value there, class and module-level ones aside.
-let private nameUsesIn (isValue: Ident -> bool) (labels: Set<int * int>) (tree: ParsedInput) =
+let private nameUsesIn (isValue: Ident -> bool) (labels: Set<SourcePosition>) (tree: ParsedInput) =
     let uses = NameUses ()
-    for line, column in labels do addUse uses line column NameUse.Label
-    let mark said (i: Ident) = addUse uses i.idRange.StartLine (i.idRange.StartColumn + 1) said
+    for pos in labels do addUse uses pos NameUse.Label
+    let mark said (i: Ident) = addUse uses (startPosition i.idRange) said
     let typeName (SynLongIdent (id = ids)) =
         ids |> List.iteri (fun k i ->
             mark (if k = ids.Length - 1 && not (primitiveTypes.Contains i.idText) then NameUse.TypeName else NameUse.Label) i)
@@ -1174,10 +1177,10 @@ type private Spans<'t> (items: (range * 't) seq) =
         while k >= 0 && (let struct (_, stop, _) = sorted[k] in stop <= place) do k <- before[k]
         if k < 0 then None else Some sorted[k]
     /// Line and column are a token's, both from 1.
-    member _.At (line: int, column: int) = around line column |> Option.map (fun (struct (_, _, x)) -> x)
+    member _.At (position: SourcePosition) = around position.Line position.Column |> Option.map (fun (struct (_, _, x)) -> x)
     /// Does the range that tells what stands at a place lie within r?
-    member _.IsWithin (r: range, line: int, column: int) =
-        match around line column with
+    member _.IsWithin (r: range, position: SourcePosition) =
+        match around position.Line position.Column with
         | Some (struct (start, stop, _)) -> start >= at r.StartLine r.StartColumn && stop <= at r.EndLine r.EndColumn
         | None -> false
 
@@ -1376,9 +1379,9 @@ let private bindersIn (tree: ParsedInput) : Binders =
 
 /// What name stands for at a place; None where only a field or something
 /// outside the file declares it.
-let private boundAt (binders: Binders) name line column =
+let private boundAt (binders: Binders) name position =
     match binders.TryGetValue name with
-    | true, spans -> spans.At (line, column)
+    | true, spans -> spans.At position
     | _ -> None
 
 /// What a name the file declares outside any body may stand for.
@@ -1511,7 +1514,7 @@ type private Context =
       /// outermost first, generic types with their arity.
       Types: string list
       /// Where record labels and named arguments start.
-      Labels: Set<int * int>
+      Labels: Set<SourcePosition>
       /// What the file's names that are not values say.
       NameUses: NameUses
       /// What hides a name, and where.
@@ -1539,20 +1542,20 @@ let private fieldRoles (ctx: Context) (tokens: Token list) : FieldRoles =
     let nameOf (t: Token) = if t.Text.Length > 4 && t.Text.StartsWith "``" then t.Text[2 .. t.Text.Length - 3] else t.Text
     let follows i qualifier = i > 0 && ts[i - 1].Text = qualifier
     let qualified i = follows i "." || follows i "?."
-    let mark i role = roles[struct (ts[i].Line, ts[i].Column)] <- role
+    let mark i role = roles[ts[i].Position] <- role
     for i in 0 .. ts.Length - 1 do
         let t = ts[i]
-        if t.Kind = Identifier && not (ctx.Labels.Contains (t.Line, t.Column)) then
+        if t.Kind = Identifier && not (ctx.Labels.Contains t.Position) then
             let name = nameOf t
             if not (qualified i) then
-                match boundAt ctx.Binders name t.Line t.Column with
+                match boundAt ctx.Binders name t.Position with
                 | Some (Another | LocalFunction) -> ()
                 | Some Instance -> mark i BodyRole.Self
                 | None ->
-                    if ctx.Fields.Bare.Contains name && (ctx.TypeSpans.At (t.Line, t.Column)).IsNone then mark i BodyRole.Field
+                    if ctx.Fields.Bare.Contains name && (ctx.TypeSpans.At t.Position).IsNone then mark i BodyRole.Field
                     elif ctx.Binders.ContainsKey name then mark i BodyRole.Other
             elif i >= 2 && follows i "." && ctx.Fields.Qualified.Contains name && ts[i - 2].Kind = Identifier && not (qualified (i - 2))
-                 && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2].Line ts[i - 2].Column = Some Instance then
+                 && boundAt ctx.Binders (nameOf ts[i - 2]) ts[i - 2].Position = Some Instance then
                 mark i BodyRole.Field
                 mark (i - 2) BodyRole.SelfQualifier
     roles
@@ -1884,8 +1887,9 @@ let private namesWithin (lines: string array) (r: range) =
             let stop = if n = r.EndLine then r.EndColumn else text.Length
             // the part of r alone: many ranges can share one long line
             let part = text.Substring (min first text.Length, max 0 (min stop text.Length - first))
-            for m in words.Matches part do struct (m.Value, n, first + m.Index + 1)
-            for m in quotedNames.Matches part do struct (m.Groups[1].Value, n, first + m.Index + 1)
+            let at index = { SourcePosition.Line = n; SourcePosition.Column = first + index + 1 }
+            for m in words.Matches part do struct (m.Value, at m.Index)
+            for m in quotedNames.Matches part do struct (m.Groups[1].Value, at m.Index)
     }
 
 
@@ -2077,7 +2081,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
     let mark (set: Collections.Generic.HashSet<obj>) (e: SynExpr) = set.Add (withoutParens e) |> ignore
     let using (e: SynExpr) = used.Add (bare e) |> ignore
     do mark tails body
-    let boundTo (i: Ident) = boundAt binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)
+    let boundTo (i: Ident) = boundAt binders i.idText (startPosition i.idRange)
     let isBodyOwn (i: Ident) = locals.Contains i.idText || (boundTo i).IsSome
     let isCore name = fsharpCore.Value.ContainsKey name && known.Meaning name = Meaning.Unknown
     let isCase name = known.IsCase name || isCore name && (match fsharpCore.Value[name] with UnionCase _ -> true | _ -> false)
@@ -2632,7 +2636,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
 
     /// Tells what calling a local function, which has a term of its own, may do.
     /// Its text has these names, each at a line and column.
-    member _.Helper (SynBinding (headPat = head) as helper, names: struct (string * int * int) seq) =
+    member _.Helper (SynBinding (headPat = head) as helper, names: struct (string * SourcePosition) seq) =
         b.RunsLater ()
         changesThis ()
         let place name = Terms.LocalNamed (Terms.label (Terms.localText name))
@@ -2652,11 +2656,11 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
                            | _ -> ()
                        | _ -> () ]
                  |> Set.ofList)
-        let isItsOwn name line column =
+        let isItsOwn name position =
             match binders.TryGetValue name with
-            | true, spans -> spans.IsWithin (whole, line, column) && not (given.Value.Contains name)
+            | true, spans -> spans.IsWithin (whole, position) && not (given.Value.Contains name)
             | _ -> false
-        [ for struct (name, line, column) in names do if locals.Contains name && not (isItsOwn name line column) then name ]
+        [ for struct (name, position) in names do if locals.Contains name && not (isItsOwn name position) then name ]
         |> List.distinct
         |> List.iter (place >> tell Access.Mutates)
 
@@ -2722,7 +2726,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
     let captured =
         helpers
         |> Seq.collect (namesWithin ctx.Lines)
-        |> Seq.map (fun (struct (name, _, _)) -> Terms.label (Terms.localText name))
+        |> Seq.map (fun (struct (name, _)) -> Terms.label (Terms.localText name))
         |> Set.ofSeq
     // marks the binding at node, of a let that starts at start, as one that can
     // move with the code after it: unless a helper captures what it declares, or
@@ -2930,7 +2934,7 @@ let private (|Qualified|_|) =
 /// Applying a type of the file constructs it, which is no call.
 let private forwards (ctx: Context) (body: SynExpr) =
     let useAt (i: Ident) =
-        match ctx.NameUses.TryGetValue (struct (i.idRange.StartLine, i.idRange.StartColumn + 1)) with
+        match ctx.NameUses.TryGetValue (startPosition i.idRange) with
         | true, said -> Some said
         | _ -> None
     let rec isPath e =
@@ -2944,7 +2948,7 @@ let private forwards (ctx: Context) (body: SynExpr) =
         | SynExpr.Downcast (expr = inner)
         | SynExpr.Paren (expr = inner) -> isPath inner
         | _ -> false
-    let isLabel (i: Ident) = ctx.Labels.Contains (i.idRange.StartLine, i.idRange.StartColumn + 1)
+    let isLabel (i: Ident) = ctx.Labels.Contains (startPosition i.idRange)
     let rec isPlain e =
         LargeStack.guard ()
         match e with
@@ -3015,14 +3019,14 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
         | SynPat.LongIdent (longDotId = SynLongIdent (id = ids)) -> ids
         | SynPat.Named (ident = SynIdent (ident, _)) -> [ ident ]
         | _ -> []
-        |> List.map (fun i -> i.idRange.StartLine, i.idRange.StartColumn + 1)
+        |> List.map (fun i -> startPosition i.idRange)
         |> Set.ofList
     let selves =
         match head with
         | SynPat.LongIdent (longDotId = SynLongIdent (id = [ receiver; _ ])) when receiver.idText <> "_" -> Set.singleton receiver.idText
         | _ -> Set.empty
     let code = ts |> List.filter (inRange body.Range)
-    let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
+    let referring = ts |> List.filter (fun t -> not (declared.Contains t.Position))
     let testAttributes = attrs |> List.filter (isTestAttribute ctx.Marks SourceLanguage.FSharp)
     let parameters = paramCount b
     { Name = name
@@ -3280,8 +3284,8 @@ let private outerNames (ctx: Context) (v: ValueTests) (e: SynExpr) =
         let e = pending.Pop ()
         match e with
         | SynExpr.Ident i ->
-            let line, column = i.idRange.StartLine, i.idRange.StartColumn + 1
-            if not (ctx.Labels.Contains (line, column)) && (boundAt ctx.Binders i.idText line column).IsNone then names.Add i.idText |> ignore
+            let at = startPosition i.idRange
+            if not (ctx.Labels.Contains at) && (boundAt ctx.Binders i.idText at).IsNone then names.Add i.idText |> ignore
         | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when ids.Length > 1 ->
             let last = ids[ids.Length - 1].idText
             let owner = ids[ids.Length - 2].idText
@@ -3687,23 +3691,24 @@ let private codeLine =
 
 let private looksLikeCode = Lint.looksLikeCode codeLine keywords
 
-/// The // comments alone on their lines (line, column, text after the
+/// The // comments alone on their lines (position, text after the
 /// slashes), doc comments left out.
 let private lineComments (lines: string array) (lexemes: Lexeme list) =
     lexemes
     |> List.filter (fun l -> l.Class = FSharpTokenCharKind.LineComment)
     |> List.groupBy _.Token.Line
     |> List.choose (fun (line, ls) ->
-        let column = (ls |> List.minBy _.Token.Column).Token.Column
+        let at = (ls |> List.minBy _.Token.Column).Token.Position
+        let column = at.Column
         let text = lines[line - 1]
         let comment = text.Substring (column - 1)
         let doc = comment.StartsWith "///" && not (comment.StartsWith "////")
         if String.IsNullOrWhiteSpace (text.Substring (0, column - 1)) && comment.StartsWith "//" && not doc then
-            Some (line, column, comment.TrimStart '/')
+            Some (at, comment.TrimStart '/')
         else None)
 
 let private lints path (nodes: obj seq) =
-    let at rule (r: range) = Lint.finding path (sourceSpan r).Start rule
+    let at rule (r: range) = Lint.finding path (startPosition r) rule
     let isBool =
         function
         | SynExpr.Const (SynConst.Bool _, _) -> true
@@ -3729,7 +3734,7 @@ let private lints path (nodes: obj seq) =
         && (match result with SynExpr.Const (SynConst.Unit, _) -> true | _ -> false)
     let complex (c: SynExpr) =
         match logicalCount c with
-        | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path (sourceSpan c.Range).Start count ]
+        | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path (startPosition c.Range) count ]
         | _ -> []
     [ for o in nodes do
               match o with
@@ -3765,7 +3770,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let lineStarts = Array.append [| 0 |] [| for i in 0 .. source.Length - 1 do if source[i] = '\n' then i + 1 |]
     let labels = labelsIn resolved tree
     let binders = bindersIn tree
-    let nameUses = nameUsesIn (fun i -> (boundAt binders i.idText i.idRange.StartLine (i.idRange.StartColumn + 1)).IsSome) labels tree
+    let nameUses = nameUsesIn (fun i -> (boundAt binders i.idText (startPosition i.idRange)).IsSome) labels tree
     let ctx = { Path = path; Code = Array.ofList code; Lines = lines; LineStarts = lineStarts; Namespace = ""; Marks = marks; Types = []; Labels = labels; NameUses = nameUses; Binders = binders; Known = knownIn tree; TypeSpans = Spans (typesIn tree |> List.map (fun t -> t.Range, ())); FieldsOf = Collections.Generic.Dictionary (); Fields = FieldScope.empty; TypeAttributes = []; ValueTests = valueTestsIn tree; TestNames = Map.empty }
     let collected =
         match tree with
@@ -3779,7 +3784,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         |> List.groupBy _.Token.Line
         |> List.map (fun (line, ls) ->
             let first = ls |> List.minBy _.Token.Column
-            line, first.Token.Column, lines[line - 1].Substring (first.Token.Column - 1))
+            first.Token.Position, lines[line - 1].Substring (first.Token.Column - 1))
     let extents =
         let fromUnits = collected.Units |> List.map _.Span.Lines
         let fromTop = collected.Top |> List.map (fun e -> (sourceSpan e.Range).Lines)

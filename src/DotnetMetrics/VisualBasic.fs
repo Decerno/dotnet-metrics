@@ -62,11 +62,11 @@ let private tokenKind (t: SyntaxToken) =
     else Operator
 
 let private token (t: SyntaxToken) =
-    let span = t.SyntaxTree.GetLineSpan t.Span
+    let at = tokenPosition t
     { Kind = tokenKind t
       Text = t.ValueText |> fun v -> if tokenKind t = Identifier then v else t.Text
-      Line = span.StartLinePosition.Line + 1
-      Column = span.StartLinePosition.Character + 1 }
+      Line = at.Line
+      Column = at.Column }
 
 let private ignoredTokens =
     set [ SyntaxKind.EndOfFileToken; SyntaxKind.StatementTerminatorToken; SyntaxKind.EmptyToken ]
@@ -211,8 +211,7 @@ let private fieldRolesOf (isHidden: string -> SyntaxNode -> bool) (own: Set<stri
 let private markComparisons (n: SyntaxNode) (roles: FieldRoles) =
     for t in n.DescendantTokens () do
         if t.IsKind SyntaxKind.EqualsToken && (t.Parent :? BinaryExpressionSyntax || t.Parent :? RelationalCaseClauseSyntax) then
-            let { Line = line; Column = column } = token t
-            roles[struct (line, column)] <- BodyRole.Comparison
+            roles[tokenPosition t] <- BodyRole.Comparison
     roles
 
 /// What each type the file declares holds that its name reaches: Shared
@@ -299,7 +298,7 @@ let private says (statics: Dictionary<string, HashSet<string>>) (modules: HashSe
 /// lower case body tokens spell it in.
 let private spellingsOf (uses: NameUses) (fields: FieldRoles) (code: Token seq) =
     let reported (t: Token) =
-        let at = struct (t.Line, t.Column)
+        let at = t.Position
         fields.ContainsKey at || (match uses.TryGetValue at with | true, said -> said <> NameUse.Label | _ -> false)
     code
     |> Seq.filter (fun t -> t.Kind = Identifier && reported t)
@@ -722,13 +721,11 @@ let private guessWrittenTo (refs: ByRefs) (a: SimpleArgumentSyntax) =
                 else o.ByRef |> Set.exists (fun (i, _) -> i < arguments.Count && obj.ReferenceEquals (arguments[i], a)))
     | _ -> false
 
-let private place (n: SyntaxNode) = startLine n, startColumn n
-
 /// What the file declares and what its project's type check settled.
 type private Calls = { Declared: ByRefs; Resolved: Resolved }
 
 let private writtenTo (calls: Calls) (a: SimpleArgumentSyntax) =
-    calls.Resolved |> Resolved.about ByRefArgument (place a) (fun () -> guessWrittenTo calls.Declared a)
+    calls.Resolved |> Resolved.about ByRefArgument (startPosition a) (fun () -> guessWrittenTo calls.Declared a)
 
 /// The arguments of the calls and constructions in root, where each starts,
 /// and whether syntax takes the call to write to it.
@@ -737,7 +734,7 @@ let byRefGuesses (root: SyntaxNode) =
     [ for n in root.DescendantNodes () do
           match n with
           | :? SimpleArgumentSyntax as a when (a.Parent.Parent :? InvocationExpressionSyntax || a.Parent.Parent :? ObjectCreationExpressionSyntax) ->
-              place a, guessWrittenTo refs a
+              startPosition a, guessWrittenTo refs a
           | _ -> () ]
 
 let private isConstant (d: LocalDeclarationStatementSyntax) = d.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.ConstKeyword)
@@ -1166,8 +1163,8 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       Spellings = spellingsOf uses fieldRoles (bodyCode n)
       Term = Some (termOf calls ls n)
       References =
-        let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
-        let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
+        let declared = declaredToken n |> Option.map tokenPosition
+        let own (t: Token) = declared |> Option.contains t.Position
         references ls (ts |> List.filter (own >> not))
       TestFacts = if kind = DefinitionKind.Test then Some (RoslynTests.facts tests marks n testAttributes name (TestKind.FromParameters parameters)) else None }
 
@@ -1292,7 +1289,7 @@ let private codeLine =
 /// VB keywords are capitalized, so no plain lower-case word is one.
 let private looksLikeCode = Lint.looksLikeCode codeLine Set.empty
 
-/// The ' and REM comments alone on their lines (line, column, text after the delimiter).
+/// The ' and REM comments alone on their lines (position, text after the delimiter).
 let private lineComments (root: SyntaxNode) =
     let source = root.SyntaxTree.GetText ()
     let body (text: string) =
@@ -1302,13 +1299,13 @@ let private lineComments (root: SyntaxNode) =
     |> Seq.choose (fun t ->
         let p = root.SyntaxTree.GetLineSpan(t.Span).StartLinePosition
         let before = source.Lines[p.Line].ToString().Substring (0, p.Character)
-        if System.String.IsNullOrWhiteSpace before then Some (p.Line + 1, p.Character + 1, body (t.ToString ())) else None)
+        if System.String.IsNullOrWhiteSpace before then Some (Roslyn.position p, body (t.ToString ())) else None)
 
 let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.filter (isNull >> not) |> Option.map (fun c -> c, logicalCount c) with
-          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (sourceSpan c).Start count
+          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startPosition c) count
           | _ -> ()
           match n with
           | :? CatchBlockSyntax as c when c.Statements.Count = 0 ->
@@ -1383,7 +1380,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         |> Seq.filter (fun t -> t.IsKind SyntaxKind.CommentTrivia)
         |> Seq.map (fun t ->
             let p = tree.GetLineSpan t.Span
-            p.StartLinePosition.Line + 1, p.StartLinePosition.Character + 1, t.ToString ())
+            Roslyn.position p.StartLinePosition, t.ToString ())
     let nodes = root.DescendantNodes () |> List.ofSeq
     let fileTokens = tokensOf root
     { Namespaces = nodes |> List.choose (function :? NamespaceBlockSyntax as ns -> Some (ns.NamespaceStatement.Name.ToString ()) | _ -> None) |> List.distinct

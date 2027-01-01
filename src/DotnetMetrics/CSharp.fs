@@ -60,11 +60,11 @@ let private tokenKind (t: SyntaxToken) =
     else Operator
 
 let private token (t: SyntaxToken) =
-    let span = t.SyntaxTree.GetLineSpan t.Span
+    let at = tokenPosition t
     { Kind = tokenKind t
       Text = t.Text
-      Line = span.StartLinePosition.Line + 1
-      Column = span.StartLinePosition.Character + 1 }
+      Line = at.Line
+      Column = at.Column }
 
 let private tokensOf (spans: Text.TextSpan list) (n: SyntaxNode) =
     n.DescendantTokens ()
@@ -239,7 +239,7 @@ let dataGuesses (model: SemanticModel) (root: SyntaxNode) =
           match n with
           | :? IdentifierNameSyntax as id when reach id <> Elsewhere && not (isNull (id.FirstAncestorOrSelf<MemberDeclarationSyntax> ())) ->
               let _, fields = fieldsOf id
-              id, (startLine id, startColumn id), guessData (isLocal id) fields id.Identifier.ValueText id (reach id)
+              id, startPosition id, guessData (isLocal id) fields id.Identifier.ValueText id (reach id)
           | _ -> () ]
 
 /// The property that p overrides, if it does, where it is first declared.
@@ -1443,7 +1443,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) (resolved: Resolved) (declaredIn: Map<int * int, Set<string>>) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) (resolved: Resolved) (declaredIn: Map<SourcePosition, Set<string>>) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -1465,8 +1465,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let ls = locals n
     let isLocal = isLocalIn n
     let owner, fields = fieldsOf n
-    let place id = startLine id, startColumn id
-    let readsData name id reach = resolved |> Resolved.about OwnData (place id) (fun () -> guessData isLocal fields name id reach)
+    let readsData name id reach = resolved |> Resolved.about OwnData (startPosition id) (fun () -> guessData isLocal fields name id reach)
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
@@ -1477,7 +1476,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
         else
             n.DescendantNodes ()
             |> Seq.choose (function
-                | :? IdentifierNameSyntax as id -> declaredIn.TryFind (place id) |> Option.map (fun owners -> id.Identifier.ValueText, owners)
+                | :? IdentifierNameSyntax as id -> declaredIn.TryFind (startPosition id) |> Option.map (fun owners -> id.Identifier.ValueText, owners)
                 | _ -> None)
             |> Seq.groupBy fst
             |> Seq.map (fun (name, all) -> name, all |> Seq.map snd |> Set.unionMany)
@@ -1618,7 +1617,7 @@ let private codeLine =
 
 let private looksLikeCode = Lint.looksLikeCode codeLine keywords
 
-/// The // comments alone on their lines (line, column, text after the slashes).
+/// The // comments alone on their lines (position, text after the slashes).
 let private lineComments (root: SyntaxNode) =
     let source = root.SyntaxTree.GetText ()
     root.DescendantTrivia ()
@@ -1626,13 +1625,13 @@ let private lineComments (root: SyntaxNode) =
     |> Seq.choose (fun t ->
         let p = root.SyntaxTree.GetLineSpan(t.Span).StartLinePosition
         let before = source.Lines[p.Line].ToString().Substring (0, p.Character)
-        if System.String.IsNullOrWhiteSpace before then Some (p.Line + 1, p.Character + 1, t.ToString().TrimStart '/') else None)
+        if System.String.IsNullOrWhiteSpace before then Some (Roslyn.position p, t.ToString().TrimStart '/') else None)
 
 let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.map (fun c -> c, logicalCount c) with
-          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (sourceSpan c).Start count
+          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startPosition c) count
           | _ -> ()
           match n with
           | :? CatchClauseSyntax as c when not (isNull c.Block) && c.Block.Statements.Count = 0 && not (hasComment c.Block.CloseBraceToken) && not (hasComment c.Block.OpenBraceToken) ->
@@ -1708,7 +1707,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         |> Seq.filter (fun t -> t.IsKind SyntaxKind.SingleLineCommentTrivia || t.IsKind SyntaxKind.MultiLineCommentTrivia)
         |> Seq.map (fun t ->
             let p = tree.GetLineSpan t.Span
-            p.StartLinePosition.Line + 1, p.StartLinePosition.Character + 1, t.ToString ())
+            Roslyn.position p.StartLinePosition, t.ToString ())
     let nodes = root.DescendantNodes () |> List.ofSeq
     let fileTokens = allTokens |> List.map token
     let model = lazy (CSharpCompilation.Create("File", [ tree ]).GetSemanticModel (tree, false))

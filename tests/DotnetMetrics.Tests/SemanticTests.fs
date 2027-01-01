@@ -85,7 +85,7 @@ let private firstReferenced (p: Projects.Evaluated) = p.References.Head.Project 
 let tests =
     testList "semantic" [
         test "shared owners survive agreement and conflicting reads fall back to syntax" {
-            let at = 2, 4
+            let at = { SourcePosition.Line = 2; SourcePosition.Column = 4 }
             let check answer =
                 Projects.Checked.ofFile { Path = "Shared.cs"; Places = Map [ at, { Answer = answer; Guess = false } ] }
             let resolve answers =

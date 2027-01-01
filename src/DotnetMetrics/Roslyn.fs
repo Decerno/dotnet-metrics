@@ -6,8 +6,10 @@ open System.Collections.Generic
 open Microsoft.CodeAnalysis
 
 let private lineSpan (n: SyntaxNode) = n.SyntaxTree.GetLineSpan n.Span
-let private position (p: Text.LinePosition) =
+let position (p: Text.LinePosition) =
     { SourcePosition.Line = p.Line + 1; SourcePosition.Column = p.Character + 1 }
+
+let tokenPosition (t: SyntaxToken) = position (t.SyntaxTree.GetLineSpan t.Span).StartLinePosition
 
 let sourceSpan (n: SyntaxNode) =
     let span = lineSpan n
@@ -16,9 +18,10 @@ let sourceSpan (n: SyntaxNode) =
 let offsetSpan (span: Text.TextSpan) =
     ValueSome { OffsetSpan.Offset = span.Start; OffsetSpan.Length = span.Length }
 
-let startLine (n: SyntaxNode) = (sourceSpan n).Start.Line
+let startPosition (n: SyntaxNode) = position (lineSpan n).StartLinePosition
+let startLine (n: SyntaxNode) = (startPosition n).Line
 let endLine (n: SyntaxNode) = (sourceSpan n).End.Line
-let startColumn (n: SyntaxNode) = (sourceSpan n).Start.Column
+let startColumn (n: SyntaxNode) = (startPosition n).Column
 /// Just past the node's last character.
 let endColumn (n: SyntaxNode) = (sourceSpan n).End.Column
 
@@ -32,15 +35,14 @@ let spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
     [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
 
 /// A lint finding where n starts.
-let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (sourceSpan n).Start ruleId
+let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startPosition n) ruleId
 
 /// Where the names under n that says name something other than a value start.
 let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =
     n.DescendantNodes ()
     |> Seq.choose (function
         | :? 't as name when says name ->
-            let p = name.GetLocation().GetLineSpan().StartLinePosition
-            Some (p.Line + 1, p.Character + 1)
+            Some (startPosition name)
         | _ -> None)
     |> Set.ofSeq
 
@@ -53,8 +55,7 @@ let pathOf (name: SyntaxNode -> string option) (n: SyntaxNode) =
 let nameUses (says: (SyntaxToken -> Syntax.NameUse -> unit) -> SyntaxNode -> unit) (n: SyntaxNode) =
     let uses = Syntax.NameUses ()
     let mark (t: SyntaxToken) said =
-        let p = t.GetLocation().GetLineSpan().StartLinePosition
-        Syntax.addUse uses (p.Line + 1) (p.Character + 1) said
+        Syntax.addUse uses (tokenPosition t) said
     for d in n.DescendantNodes () do says mark d
     uses
 
@@ -174,8 +175,7 @@ let isLocalIn (locals: Locals) (ask: string -> int -> bool) (maybeLocal: string 
 let fieldRoles (isHidden: string -> SyntaxNode -> bool) (isDeclared: string -> bool) (isField: string -> SyntaxNode -> Reach -> bool) (ids: (string * SyntaxNode * Reach) seq) : Syntax.FieldRoles =
     let roles = Syntax.FieldRoles ()
     let mark (n: SyntaxNode) role =
-        let p = (lineSpan n).StartLinePosition
-        roles[struct (p.Line + 1, p.Character + 1)] <- role
+        roles[startPosition n] <- role
     for name, id, reach in ids do
         match reach with
         | Through self when isField name id reach ->

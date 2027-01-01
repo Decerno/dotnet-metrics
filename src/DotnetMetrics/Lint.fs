@@ -86,26 +86,26 @@ let looksLikeCode (codeLine: System.Text.RegularExpressions.Regex) keywords (tex
     let t = text.Trim ()
     codeLine.IsMatch t && not (readsAsProse keywords t)
 
-/// The first line of each run of comments on consecutive lines (line, column,
+/// The first line of each run of comments on consecutive lines (position,
 /// text without its delimiter) where at least half the lines that aren't blank
 /// look like code. An ignore marker ends a run.
-let commentedOutCode path (looksLikeCode: string -> bool) (comments: (int * int * string) seq) =
+let commentedOutCode path (looksLikeCode: string -> bool) (comments: (SourcePosition * string) seq) =
     let isMarker (text: string) = text.TrimStart().StartsWith "dotnet-metrics:ignore"
     let runs =
         comments
-        |> Seq.sortBy (fun (line, _, _) -> line)
+        |> Seq.sortBy (fun (p, _) -> p.Line)
         |> Seq.fold
-            (fun runs ((line, _, text) as c) ->
+            (fun runs ((p, text) as c) ->
                 match runs with
                 | _ when isMarker text -> [] :: runs
-                | ((last, _, _) :: _ as run) :: rest when last = line - 1 -> (c :: run) :: rest
+                | (((last: SourcePosition), _) :: _ as run) :: rest when last.Line = p.Line - 1 -> (c :: run) :: rest
                 | _ -> [ c ] :: runs)
             []
         |> List.map List.rev
     [ for run in List.rev runs do
-          let lines = run |> List.map (fun (_, _, text) -> text) |> List.filter (System.String.IsNullOrWhiteSpace >> not)
+          let lines = run |> List.map snd |> List.filter (System.String.IsNullOrWhiteSpace >> not)
           let code = lines |> List.filter looksLikeCode |> List.length
           match run with
-          | (line, column, _) :: _ when code > 0 && code * 2 >= lines.Length -> yield finding path { SourcePosition.Line = line; SourcePosition.Column = column } LintRule.CommentedOutCode
+          | (position, _) :: _ when code > 0 && code * 2 >= lines.Length -> yield finding path position LintRule.CommentedOutCode
           | _ -> () ]
 
