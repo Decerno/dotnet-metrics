@@ -13,6 +13,7 @@ let rules =
       { Id = LintRule.AsyncVoid; Level = LintLevel.Warning; Message = "async void outside an event handler: return Task" }
       { Id = LintRule.GcCollect; Level = LintLevel.Warning; Message = "GC.Collect is almost never needed" }
       { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
+      { Id = LintRule.InterchangeableParameters; Level = LintLevel.Info; Message = "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
       { Id = LintRule.CountForAny; Level = LintLevel.Info; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
@@ -40,6 +41,19 @@ let private levelKeys = levels |> List.map (fun l -> l.Key, l) |> Map.ofList
 let finding path position ruleId =
     let r = byId[ruleId]
     { Path = path; Position = position; Rule = ruleId; Message = r.Message; Level = r.Level }
+
+/// Report the start when a run reaches three. An unknown type breaks the run.
+let interchangeable path primitive position parameters =
+    seq {
+        let mutable run = None
+        for parameter in parameters do
+            match primitive parameter, run with
+            | None, _ -> run <- None
+            | Some kind, Some (previous, first, count) when previous = kind ->
+                if count = 2 then yield finding path (position first) LintRule.InterchangeableParameters
+                run <- Some (kind, first, count + 1)
+            | Some kind, _ -> run <- Some (kind, parameter, 1)
+    }
 
 /// Decode external names once, reporting every invalid entry.
 let parseLevels (linters: Map<string, string>) : Result<Map<LintRule, LintLevel>, string list> =

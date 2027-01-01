@@ -3658,6 +3658,33 @@ let private lineComments (lines: string array) (lexemes: Lexeme list) =
             Some (at, comment.TrimStart '/')
         else None)
 
+let rec private parameterPattern pat =
+    LargeStack.guard ()
+    match pat with
+    | SynPat.Paren (p, _)
+    | SynPat.Attrib (pat = p) -> parameterPattern p
+    | _ -> pat
+
+let private interchangeable path patterns =
+    let group pat =
+        match parameterPattern pat with
+        | SynPat.Tuple (isStruct = false; elementPats = ps) -> List.map parameterPattern ps
+        | p -> [ p ]
+    let primitive = function
+        | SynPat.Typed (_, SynType.LongIdent (SynLongIdent (id = [ id ])), _) ->
+            match id.idText with
+            | "obj" | "unit" | "void" -> None
+            | "int8" -> Some "sbyte"
+            | "uint8" -> Some "byte"
+            | "int32" -> Some "int"
+            | "uint32" -> Some "uint"
+            | "double" -> Some "float"
+            | "single" -> Some "float32"
+            | name when primitiveTypes.Contains name -> Some name
+            | _ -> None
+        | _ -> None
+    patterns |> Seq.collect group |> Lint.interchangeable path primitive (fun p -> (sourceSpan p.Range).Start)
+
 let private lints path (nodes: obj seq) =
     let at rule (r: range) = Lint.finding path (startPosition r) rule
     let isBool =
@@ -3689,9 +3716,14 @@ let private lints path (nodes: obj seq) =
         | _ -> []
     [ for o in nodes do
               match o with
+              | :? SynBinding as SynBinding (headPat = head) ->
+                  yield! interchangeable path (parametersOf head)
+              | :? SynMemberDefn as SynMemberDefn.ImplicitCtor (ctorArgs = args) ->
+                  yield! interchangeable path [ args ]
               | :? SynMatchClause as SynMatchClause (whenExpr = Some guard) -> yield! complex guard
               | :? SynExpr as x ->
                   match x with
+                  | SynExpr.Lambda (parsedData = Some (pats, _)) -> yield! interchangeable path pats
                   | SynExpr.IfThenElse (ifExpr = c)
                   | SynExpr.While (whileExpr = c)
                   | SynExpr.WhileBang (whileExpr = c) -> yield! complex c

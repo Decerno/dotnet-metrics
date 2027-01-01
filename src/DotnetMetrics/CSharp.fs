@@ -1614,6 +1614,11 @@ let private lineComments (root: SyntaxNode) =
         let before = source.Lines[p.Line].ToString().Substring (0, p.Character)
         if System.String.IsNullOrWhiteSpace before then Some (Roslyn.position p, t.ToString().TrimStart '/') else None)
 
+let private primitiveParameter (p: ParameterSyntax) =
+    match p.Type with
+    | :? PredefinedTypeSyntax as t when not (t.Keyword.IsKind SyntaxKind.ObjectKeyword) -> Some (t.Keyword.Kind ())
+    | _ -> None
+
 let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
@@ -1621,6 +1626,8 @@ let private lints path (root: SyntaxNode) =
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startPosition c) count
           | _ -> ()
           match n with
+          | :? BaseParameterListSyntax as ps when ps.Parameters.Count >= 3 ->
+              yield! Lint.interchangeable path primitiveParameter (fun p -> (sourceSpan p).Start) ps.Parameters
           | :? ArgumentSyntax as a when isNull a.NameColon && (a.Parent :? ArgumentListSyntax) ->
               let arg = unparenthesized a.Expression
               if isBoolLiteral arg then yield at LintRule.PositionalBoolean (arg :> SyntaxNode)

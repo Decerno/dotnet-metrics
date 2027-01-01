@@ -95,6 +95,7 @@ type LintRule =
     | AsyncVoid
     | GcCollect
     | BlockingWait
+    | InterchangeableParameters
     | PositionalBoolean
     | BoolLiteralComparison
     | CountForAny
@@ -119,6 +120,7 @@ type LintRule =
         | LintRule.AsyncVoid -> "async-void"
         | LintRule.GcCollect -> "gc-collect"
         | LintRule.BlockingWait -> "blocking-wait"
+        | LintRule.InterchangeableParameters -> "interchangeable-parameters"
         | LintRule.PositionalBoolean -> "positional-boolean"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
         | LintRule.CountForAny -> "count-for-any"

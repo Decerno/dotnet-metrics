@@ -494,6 +494,7 @@ JSON schema version 3 added `parameterized_bodies`, counted in
 | `length-for-empty` | info | F# `List.length xs = 0` |
 | `complex-condition` | info | a condition with 4 or more `&&`/`\|\|` (VB `AndAlso`, `OrElse`, `And`, `Or`) in an `if`, `elif`/`ElseIf`, loop, ternary or `when`, lambdas in it left out (philips-software PH2092) |
 | `commented-out-code` | info | a run of whole-line comments, at least half of which read as code and not as prose, reported at its first line; doc comments left out. An ignore marker covers the code after it, not comments, so turn the rule off instead (philips-software PH2132) |
+| `interchangeable-parameters` | info | the first parameter in each run of three or more consecutive parameters with the same explicit primitive type (numbers, characters, strings or Booleans). Uses built-in type spellings, including annotations on F# tupled and curried parameters |
 | `positional-boolean` | info | each unnamed Boolean literal in a call or constructor, including F# curried and tupled calls. Syntax alone cannot tell a mode switch from a data value |
 | `bool-literal-comparison` | off | `x == true`, `x = false` |
 | `test-without-assertion` | info | a test with no call the assertion patterns match, a vacuous one aside; a local function's calls (F# `let` helper's) count when the test names it, a lambda's always. Expecto and Fuchu property tests are exempt. The other test rules read the same calls |
