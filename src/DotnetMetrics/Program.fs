@@ -152,7 +152,8 @@ let semanticNotes (s: SemanticLoad) =
       if s.Overturned.Length > shown then $"semantic:   and {s.Overturned.Length - shown} more" ]
     |> String.concat "\n"
 
-let private badUsage message = { Exit = 2; Out = None; Err = Some (message + "\n\n" + usage) }
+let private failed message = { Exit = 2; Out = None; Err = Some message }
+let private badUsage message = failed (message + "\n\n" + usage)
 
 /// The format asked for, else the one out's extension names, else Markdown.
 let outputFormat (format: Format option) (out: string option) =
@@ -215,26 +216,22 @@ let run (args: string list) : Outcome =
     | Ok (Analyze opts) ->
         let dir = opts.Paths |> List.tryHead |> Option.defaultValue "."
         let out = opts.Paths |> List.tryItem 1
-        let before = opts.Baseline |> Option.map readBaseline
-        match before with
-        | Some (Error e) -> badUsage e
-        | _ when not (Directory.Exists dir) -> { Exit = 2; Out = None; Err = Some ("not a directory: " + dir) }
-        | _ ->
-            match Config.load dir opts.ConfigFile with
-            | Error e -> { Exit = 2; Out = None; Err = Some e }
-            | Ok config ->
-                // --trx is relative to where the command runs, trxFolder to the analyzed directory
-                let trx = opts.Trx <|> (config.TrxFolder |> Option.map (fun f -> Path.Combine (dir, f)))
-                match trx with
-                | Some folder when not (Directory.Exists folder) -> { Exit = 2; Out = None; Err = Some ("no such test results directory: " + folder) }
-                | _ ->
-                let testRuns, unread =
-                    trx
-                    |> Option.map (fun folder -> Directory.GetFiles (folder, "*.trx", SearchOption.AllDirectories) |> Array.sort |> List.ofArray)
-                    |> Option.defaultValue []
-                    |> List.partitionMap (fun f -> try Choice1Of2 (f, File.ReadAllText f) with e -> Choice2Of2 ({ Path = f; Error = e.Message }: FileError))
-                let result = Baseline.withBaseline (analyze dir config opts testRuns unread) (before |> Option.bind Option.ofResult)
-                let notes = result.Semantic |> Option.map semanticNotes
+        let directory problem path = if Directory.Exists path then Ok path else Error (failed (problem + path))
+        let outcome: Result<Outcome, Outcome> = monad' {
+            let! before = opts.Baseline |> traverse readBaseline |> Result.mapError badUsage
+            let! dir = directory "not a directory: " dir
+            let! config = Config.load dir opts.ConfigFile |> Result.mapError failed
+            // --trx is relative to where the command runs, trxFolder to the analyzed directory
+            let! trx =
+                opts.Trx <|> (config.TrxFolder |>> fun f -> Path.Combine (dir, f))
+                |> traverse (directory "no such test results directory: ")
+            let testRuns, unread =
+                trx
+                |> option (fun folder -> Directory.GetFiles (folder, "*.trx", SearchOption.AllDirectories) |> Array.sort |> List.ofArray) []
+                |> List.partitionMap (fun f -> try Choice1Of2 (f, File.ReadAllText f) with e -> Choice2Of2 ({ Path = f; Error = e.Message }: FileError))
+            let result = Baseline.withBaseline (analyze dir config opts testRuns unread) before
+            let notes = result.Semantic |> Option.map semanticNotes
+            return
                 match out with
                 | Some file ->
                     try
@@ -242,7 +239,8 @@ let run (args: string list) : Outcome =
                         { Exit = 0; Out = Some ("wrote " + file); Err = notes }
                     with :? IOException | :? UnauthorizedAccessException as e ->
                         { Exit = 1; Out = None; Err = Some $"cannot write {file}: {e.Message}" }
-                | None -> { Exit = 0; Out = Some (render result opts out); Err = notes }
+                | None -> { Exit = 0; Out = Some (render result opts out); Err = notes } }
+        either id id outcome
 
 [<EntryPoint>]
 let main argv =

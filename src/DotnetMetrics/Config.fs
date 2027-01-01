@@ -60,25 +60,18 @@ let private property (root: JsonElement) (key: string) = Option.ofPair (root.Try
 let private stringItem key (e: JsonElement) : Result<string, string list> =
     if e.ValueKind = JsonValueKind.String then Ok (e.GetString ()) else Error [ $"{key} takes a list of strings" ]
 
+/// What read makes of key's value, or what key takes when the value's kind does not fit.
+let private optional fits takes (read: JsonElement -> Result<'T, string list>) root key : Result<'T option, string list> =
+    property root key |> traverse (fun v -> if fits v.ValueKind then read v else Error [ $"{key} takes {takes}" ])
+
 let private strings root key : Result<string list option, string list> =
-    match property root key with
-    | None -> Ok None
-    | Some v when v.ValueKind = JsonValueKind.Array ->
-        let items: Result<string list, string list> = v.EnumerateArray () |> List.ofSeq |> traverse (stringItem key)
-        items |>> Some
-    | Some _ -> Error [ $"{key} takes a list of strings" ]
+    optional ((=) JsonValueKind.Array) "a list of strings" (fun v -> v.EnumerateArray () |> List.ofSeq |> traverse (stringItem key)) root key
 
 let private text root key : Result<string option, string list> =
-    match property root key with
-    | None -> Ok None
-    | Some v when v.ValueKind = JsonValueKind.String -> Ok (Some (v.GetString ()))
-    | Some _ -> Error [ $"{key} takes a string" ]
+    optional ((=) JsonValueKind.String) "a string" (fun v -> Ok (v.GetString ())) root key
 
 let private flag root key : Result<bool option, string list> =
-    match property root key with
-    | None -> Ok None
-    | Some v when v.ValueKind = JsonValueKind.True || v.ValueKind = JsonValueKind.False -> Ok (Some (v.GetBoolean ()))
-    | Some _ -> Error [ $"{key} takes true or false" ]
+    optional (fun kind -> kind = JsonValueKind.True || kind = JsonValueKind.False) "true or false" (fun v -> Ok (v.GetBoolean ())) root key
 
 /// includeTests, under its name or its old one, not both.
 let private includeTests root : Result<bool option, string list> =
@@ -89,39 +82,28 @@ let private includeTests root : Result<bool option, string list> =
 
 let private objectEntries (v: JsonElement) = v.EnumerateObject () |> Seq.map (fun p -> p.Name, p.Value) |> List.ofSeq
 
-let private limitsOf rule (v: JsonElement) : Result<string * Map<string, float>, string list> =
-    if v.ValueKind <> JsonValueKind.Object then Error [ $"thresholds.{rule} should be an object, like {{ \"warning\": 8 }}" ]
-    else
-        let limit (key, x: JsonElement) : Result<string * float, string list> =
-            if x.ValueKind = JsonValueKind.Number then Ok (key, x.GetDouble ()) else Error [ $"thresholds.{rule}.{key} should be a number" ]
-        let pairs: Result<(string * float) list, string list> = objectEntries v |> traverse limit
-        pairs |>> fun ps -> rule, Map.ofList ps
+/// What read makes of each entry of an object, or problem when v isn't one.
+let private entries problem (read: string -> JsonElement -> Result<'T, string list>) (v: JsonElement) : Result<Map<string, 'T>, string list> =
+    if v.ValueKind <> JsonValueKind.Object then Error [ problem ]
+    else objectEntries v |> traverse (fun (key, x) -> read key x |>> tuple2 key) |>> Map.ofList
+
+let private limitsOf rule : JsonElement -> Result<Map<string, float>, string list> =
+    entries $"thresholds.{rule} should be an object, like {{ \"warning\": 8 }}" (fun key x ->
+        if x.ValueKind = JsonValueKind.Number then Ok (x.GetDouble ()) else Error [ $"thresholds.{rule}.{key} should be a number" ])
 
 let private thresholds root : Result<ThresholdOverrides, string list> =
-    match property root "thresholds" with
-    | None -> Ok Map.empty
-    | Some v when v.ValueKind = JsonValueKind.Object ->
-        let rules: Result<(string * Map<string, float>) list, string list> = objectEntries v |> traverse (uncurry limitsOf)
-        rules
-        >>= fun rules ->
-            let own = Map.ofList rules
-            match Thresholds.problems own with
-            | [] -> Ok own
-            | ps -> Error (ps |> List.map (fun p -> "thresholds: " + p))
-    | Some _ -> Error [ "thresholds should be an object" ]
+    property root "thresholds"
+    |> option (entries "thresholds should be an object" limitsOf) (Ok Map.empty)
+    >>= fun own ->
+        match Thresholds.problems own with
+        | [] -> Ok own
+        | ps -> Error (ps |> List.map (fun p -> "thresholds: " + p))
+
+let private levelOf rule (x: JsonElement) : Result<string, string list> =
+    if x.ValueKind = JsonValueKind.String then Ok (x.GetString ()) else Error [ $"linters.{rule} should be a level string" ]
 
 let private linters root : Result<Map<LintRule, LintLevel>, string list> =
-    match property root "linters" with
-    | None -> Ok Map.empty
-    | Some v when v.ValueKind = JsonValueKind.Object ->
-        let level (rule, x: JsonElement) : Result<string * string, string list> =
-            if x.ValueKind = JsonValueKind.String then Ok (rule, x.GetString ()) else Error [ $"linters.{rule} should be a level string" ]
-        let pairs: Result<(string * string) list, string list> = objectEntries v |> traverse level
-        pairs
-        >>= fun pairs ->
-            let own = Map.ofList pairs
-            Lint.parseLevels own
-    | Some _ -> Error [ "linters should be an object" ]
+    property root "linters" |> option (entries "linters should be an object" levelOf) (Ok Map.empty) >>= Lint.parseLevels
 
 let private keys (root: JsonElement) : Result<unit, string list> =
     match objectEntries root |> List.map fst |> List.filter (knownKeys.Contains >> not) with

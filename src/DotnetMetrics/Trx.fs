@@ -98,12 +98,11 @@ let histories (key: string -> string) (runs: Result list list) : Map<string, Tes
 /// project's root namespace leaves it.
 let lookup language (histories: Map<string, TestHistory>) (id: string) =
     match histories.TryFind id with
-    | Some h -> Some h
     | None when language = SourceLanguage.VisualBasic ->
         match histories |> Map.filter (fun k _ -> k.EndsWith ("." + id)) |> Map.toList with
         | [ _, h ] -> Some h
         | _ -> None
-    | None -> None
+    | found -> found
 
 /// The history of a test by its language and runner name, from every run:
 /// under its whole name, which keeps an F# name's own parentheses, else under
