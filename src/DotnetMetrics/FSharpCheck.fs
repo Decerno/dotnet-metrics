@@ -79,5 +79,5 @@ let check (find: Reference -> Evaluated option) (declared: Evaluated -> byte arr
                   LargeStack.run (fun () ->
                       let parsed, check = checker.GetBackgroundCheckResultsForFileInProject (file, o) |> Async.RunSynchronously
                       if checkedWithoutErrors parsed check then
-                          Checked.ofFile { Path = file; Places = FSharpLang.namedArgumentGuesses parsed.ParseTree |> settledPlaces Resolution.Named (settledIn check) }
+                          Checked.ofFile { Path = file; Places = FSharpLang.namedArgumentGuesses parsed.ParseTree |> settledPlaces Resolution.Named (settledIn check); Names = None }
                       else Checked.ofTypeErrors file) ])

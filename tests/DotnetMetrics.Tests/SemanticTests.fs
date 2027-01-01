@@ -81,19 +81,200 @@ let private evaluatedWith project file : Projects.Evaluated =
 /// The project file its first reference is to.
 let private firstReferenced (p: Projects.Evaluated) = p.References.Head.Project |> Option.map _.File
 
+/// What the VB bodies of EffectsTests use and don't declare.
+let private vbSupport =
+    """Imports System
+Public Class Order
+    Implements IDisposable
+    Public Property Total As Integer
+    Default Public Property Item(key As String) As Integer
+        Get
+            Return 0
+        End Get
+        Set(value As Integer)
+        End Set
+    End Property
+    Public Property Inner As Order
+    Public Function MakeIt() As Order
+        Return Me
+    End Function
+    Public Event Done As Action
+    Public Shared Tally As Integer
+    Public Slot As Action
+    Public Shared Function Count() As Integer
+        Tally += 1
+        Return Tally
+    End Function
+    Public Sub Save(xs As Object)
+    End Sub
+    Public Function NextOne() As Integer
+        Total += 1
+        Return Total
+    End Function
+    Public Function Take(i As Integer) As Boolean
+        Return True
+    End Function
+    Public Sub Up(ByRef n As Integer)
+        n += 1
+    End Sub
+    Public Sub Fire()
+        RaiseEvent Done()
+    End Sub
+    Public Sub Dispose() Implements IDisposable.Dispose
+    End Sub
+End Class
+Module Start
+    Sub Main()
+    End Sub
+End Module
+Public Module Notes
+    Public Marks As Integer
+    <System.Runtime.CompilerServices.Extension>
+    Public Sub Mark(o As Order)
+        Marks += 1
+    End Sub
+    <System.Runtime.CompilerServices.Extension>
+    Public Function Marked(o As Order) As Integer
+        Marks += 1
+        Return Marks
+    End Function
+End Module
+Public Class Audit
+    Public Sub New(x As Object)
+    End Sub
+End Class
+Public Class Base
+    Public Property Text As String
+    Protected Kept As Integer
+    Protected Property Rate(i As Integer) As Integer
+        Get
+            Return 0
+        End Get
+        Set(value As Integer)
+            Kept = value
+        End Set
+    End Property
+    Protected Shared Pooled As Integer
+    Default Public Property Item(key As String) As Integer
+        Get
+            Return 0
+        End Get
+        Set(value As Integer)
+        End Set
+    End Property
+    Protected Function Inherited(Optional n As Integer = 0) As Integer
+        Return n
+    End Function
+    Protected Sub Keep(x As Object)
+    End Sub
+    Protected Sub Rebound()
+    End Sub
+End Class
+"""
+
+/// VB bodies whose last two statements may trade places once types tell what their names are.
+let private vbTypedTogether =
+    [ "a property of another object is no method", [ "k = o.Total"; "seed = 1" ]
+      "a library's shared method doesn't reach the instance", [ "Console.WriteLine(seed)"; "Dim n = Total" ]
+      "a library's shared property is no method", [ "x = Console.Out"; "seed = 1" ]
+      "an element of a list is no call", [ "k = items(0)"; "Total = 1" ]
+      "an element of an array is no call", [ "Dim a = {1, 2}"; "k = a(0)"; "seed = 1" ]
+      "a list starts with a parameter", [ "Dim l = New List(Of Integer) From {seed}"; "Dim n = Total" ]
+      "a query's variable is no method", [ "Dim q = (From z In items Let w = z Select w).ToList()"; "Dim n = Total" ]
+      "a property with arguments is no method", [ "k = Rate(0)"; "seed = 1" ]
+      "a loop's own variable is not a local of another loop", [ "For i = 0 To 3 : Next"; "For i = 0 To 5 : Next" ]
+      "a property past ?. is no method", [ "x = o?.Total"; "Total = 1" ]
+      "a base's property is no method", [ "x = Text"; "seed = 1" ]
+      "a base's field after Me is no method", [ "k = Me.Kept"; "seed = 1" ]
+      "an enumeration's value is no method", [ "x = DayOfWeek.Friday"; "seed = 1" ]
+      "a path of types and namespaces is no method", [ "x = System.Math.PI"; "seed = 1" ] ]
+
+/// VB bodies whose last two statements never trade places, which types alone tell.
+let private vbTypedApart =
+    [ "a loop over a base's field assigns it", [ "For Kept = 0 To 3 : Next"; "Dim n = Kept" ]
+      "a shared field is one place, through any object", [ "o.Tally = 1"; "Dim n = p.Tally" ]
+      "a shared field is one place, through an object or its type", [ "o.Tally = 1"; "Dim n = Order.Tally" ]
+      "a shared method changes its type, through an object", [ "k = o.Count()"; "Dim n = Order.Tally" ]
+      "a shared method changes its type, without parentheses", [ "k = o.Count"; "Dim n = Order.Tally" ]
+      "a loop over a base's field assigns it, read through Me", [ "For Kept = 0 To 3 : Next"; "Dim n = Me.Kept" ]
+      "a loop over a base's field assigns it for each element, read through Me", [ "For Each Kept In items : Next"; "Dim n = Me.Kept" ]
+      "a loop over a module's field assigns it, read through the module", [ "For Marks = 0 To 3 : Next"; "Dim n = Notes.Marks" ]
+      "an extension method may change its module", [ "o.Mark()"; "Dim n = Marks" ]
+      "an extension method may change its module, past ?.", [ "o?.Mark()"; "Dim n = Notes.Marks" ]
+      "an extension method may change its module, in a With", [ "With o : .Mark() : End With"; "Dim n = Marks" ]
+      "a setter with arguments may change the instance", [ "Rate(0) = 5"; "Dim n = Kept" ]
+      "a setter with arguments may change the instance, through Me", [ "Me.Rate(0) += 5"; "Dim n = Kept" ]
+      "a property with arguments may be passed by reference", [ "o.Up(Rate(0))"; "Dim n = Kept" ]
+      "a delegate taken by ! may change the instance", [ "Dim acts As New Dictionary(Of String, Action)"; "acts!add()"; "Dim n = Total" ]
+      "a query's Let calls a method", [ "Dim q = (From z In items Let w = Fn() Select w).ToList()"; "Dim n = Total" ]
+      "a query's Let calls a method without parentheses", [ "Dim q = (From z In items Let w = Fn Where w > 1 Select z).ToList()"; "Dim n = Total" ]
+      "a query's Select calls a method for a name", [ "Dim q = (From z In items Select a = z, b = Fn()).ToList()"; "Dim n = Total" ]
+      "a query's Let calls a method of its own name", [ "Dim q = (From z In items Let Fn = Fn() Select z).ToList()"; "Dim n = Total" ]
+      "a list starts with what an extension method gives", [ "Dim l = New List(Of Integer) From {o.Count(), o.Marked()}"; "Dim n = Marks" ]
+      "a list starts with what a shared method gives", [ "Dim l = New List(Of Integer) From {o.Count()}"; "Dim n = Order.Tally" ]
+      "a dictionary starts with what a method gives", [ "Dim d = New Dictionary(Of Integer, Integer) From {{1, Fn()}}"; "Dim n = Total" ]
+      "a base's shared field is one place", [ "Base.Pooled = 1"; "Dim n = Pooled" ]
+      "a delegate that another object's field holds may change the instance", [ "o.Slot()"; "Dim n = Total" ]
+      "a function's result may be indexed", [ "k = MakeList(0)"; "Dim n = Total" ]
+      "a module's field is one place under a root namespace", [ "Counter = 1"; "Dim n = Globals.Counter" ]
+      "a module's field is one place under a root namespace, by its full name", [ "Root.~.Globals.Counter = 1"; "Dim n = Counter" ]
+      "a module's field is one place from Global", [ "Global.Root.~.Globals.Counter = 1"; "Dim n = Counter" ] ]
+
+/// The file of each body of EffectsTests, and of each above, in a project that
+/// compiles them, and what its type check settled. Each body has a namespace
+/// of its own, which a ~ names.
+let private vbChecked =
+    lazy (
+        let bodies =
+            [ for label, lines, i, j in EffectsTests.vbApart -> "Plain", label, lines, i, j
+              for kind, lines in EffectsTests.vbCrossed -> "Plain", kind, lines, 0, 1
+              for label, lines, i, j in EffectsTests.vbTogether -> "Plain", label, lines, i, j
+              for label, lines in vbTypedTogether @ vbTypedApart -> "Rooted", label, lines, lines.Length - 2, lines.Length - 1 ]
+        let files =
+            bodies
+            |> List.mapi (fun n (project, label, lines, i, j) ->
+                let space = $"Shop{n}"
+                let lines = lines |> List.map _.Replace("Shop.", space + ".").Replace("~", space)
+                let source = (snd (EffectsTests.vbMethod lines)).Replace ("Namespace Shop\n", $"Namespace {space}\n")
+                let source = if project = "Rooted" then source.Replace ("    Private act As", "    Private Function MakeList() As List(Of Integer)\n        Total += 1\n        Return New List(Of Integer) From {1}\n    End Function\n    Private act As") else source
+                label, lines, $"{project}/Body{n}.vb", source, i, j)
+        let project root = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><RootNamespace>" + root + "</RootNamespace></PropertyGroup></Project>"
+        use tree =
+            new TempTree (
+                [ "Plain/Plain.vbproj", project ""
+                  "Plain/Support.vb", vbSupport
+                  "Rooted/Rooted.vbproj", project "Root"
+                  "Rooted/Support.vb", vbSupport ]
+                @ [ for _, _, path, source, _, _ in files -> path, source ]
+            )
+        let at path = Path.Combine (tree.Root, path)
+        let found, _ = Semantic.load [ at "Plain/Plain.vbproj"; at "Rooted/Rooted.vbproj" ]
+        let agreed = Projects.Checked.agreed found
+        found, tree.Root,
+        [ for label, lines, path, source, i, j in files ->
+              let resolved = agreed.TryFind (at path) |> Option.map Projects.Checked.resolved |> Option.defaultValue Resolved.none
+              label, (lines, EffectsTests.commuteWith resolved (path, source) "M" i j) ])
+
+/// The bodies under these labels whose statements don't commute as expected, by the types.
+let private vbUnlike expected labels =
+    let _, _, commutes = vbChecked.Value
+    let labels = set labels
+    [ for label, (lines, found) in commutes do
+          if labels.Contains label && found <> (expected, expected) then label, lines, found ]
+
 [<Tests>]
 let tests =
     testList "semantic" [
         test "shared owners survive agreement and conflicting reads fall back to syntax" {
             let at = 2, 4
             let check answer =
-                Projects.Checked.ofFile { Path = "Shared.cs"; Places = Map [ at, { Answer = answer; Guess = false } ] }
+                Projects.Checked.ofFile { Path = "Shared.cs"; Places = Map [ at, { Answer = answer; Guess = false } ]; Names = None }
             let resolve answers =
                 let files = answers |> List.map check |> Projects.Checked.concat |> Projects.Checked.agreed
                 Projects.Checked.resolved files["Shared.cs"]
             let read owner = Resolution.DataRead (owner, Set.empty)
             let shared = resolve [ read "A"; read "B"; read "A" ]
-            Check.equal shared[at].DeclaringTypes (Some (set [ "A"; "B" ])) ""
+            Check.equal shared.Places[at].DeclaringTypes (Some (set [ "A"; "B" ])) ""
             let conflict = resolve [ read "A"; Resolution.NotData ]
             Check.isTrue (Resolved.about OwnData at (fun () -> true) conflict) ""
             Check.isFalse (Resolved.about OwnData at (fun () -> false) conflict) ""
@@ -153,6 +334,59 @@ let tests =
                 let _, failures = Projects.checkable [ app; { app with File = at "a/Lib.vbproj"; References = [] } ]
                 Check.equal (failures |> List.map (fun f -> f.Project, f.Stage)) [ app.File, ReferenceResolution ] "b/Lib.vbproj wasn't loaded"
             }
+        test "every VB body whose effects are tested compiles" {
+            let found, root, commutes = vbChecked.Value
+            Check.equal found.Failures [] ""
+            let wrong = commutes |> List.indexed |> List.filter (fun (n, _) -> found.TypeErrors |> Seq.exists (fun path -> path.EndsWith $"Body{n}.vb")) |> List.map (snd >> snd >> fst)
+            Check.equal wrong [] root
+        }
+        test "VB statements that syntax keeps apart are kept apart by the types too" {
+            Check.equal (vbUnlike false ([ for label, _, _, _ in EffectsTests.vbApart -> label ] @ List.map fst EffectsTests.vbCrossed)) [] ""
+        }
+        test "VB statements that syntax lets trade places may by the types too" {
+            Check.equal (vbUnlike true [ for label, _, _, _ in EffectsTests.vbTogether -> label ]) [] ""
+        }
+        test "VB names that the types show to be no calls let statements trade places" {
+            Check.equal (vbUnlike true (List.map fst vbTypedTogether)) [] ""
+        }
+        test "VB places that only the types show to be one keep statements apart" {
+            Check.equal (vbUnlike false (List.map fst vbTypedApart)) [] ""
+        }
+        test "a VB file that two projects share keeps its names, though their root namespaces differ" {
+            let body n (lines: string list) =
+                let m = "    Sub M(seed As Integer)\n" + String.concat "" [ for l in lines -> $"        {l}\n" ] + "    End Sub\n"
+                $"Module Globals{n}\n    Public Counter{n} As Integer\n{m}End Module\nClass Other{n}\n" + m.Replace ("Sub M(", "Sub M2(") + "End Class\n"
+            let loop = body 1 [ "For Counter1 = 0 To 3 : Next"; "Dim n = Globals1.Counter1" ]
+            let read = body 2 [ "Dim n = Globals2.Counter2"; "seed = 1" ]
+            let conditional = "Class C\n    Private Total As Integer\n#If NEVER Then\n#Else\n    Sub Compiled()\n        Total = 1\n    End Sub\n#End If\n#If NET5_0_OR_GREATER Then\n#Else\n    Sub M(seed As Integer)\n        For Total = 0 To 3 : Next\n        Dim n = Total\n        seed = 1\n    End Sub\n#End If\nEnd Class\n"
+            let project = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"../Shared/*.vb\" /></ItemGroup></Project>"
+            use tree =
+                new TempTree (
+                    [ "One/One.vbproj", project; "Two/Two.vbproj", project
+                      "Shared/Loop.vb", loop; "Shared/Read.vb", read; "Shared/If.vb", conditional ]
+                )
+            let at path = Path.Combine (tree.Root, path)
+            let found, _ = Semantic.load [ at "One/One.vbproj"; at "Two/Two.vbproj" ]
+            Check.equal (found.Failures, found.TypeErrors) ([], Set.empty) ""
+            let agreed = Projects.Checked.agreed found
+            let commute path name i j = EffectsTests.commuteWith (Projects.Checked.resolved agreed[at path]) (path, File.ReadAllText (at path)) name i j
+            for name in [ "M"; "M2" ] do
+                Check.equal (commute "Shared/Loop.vb" name 0 1) (false, false) $"{name}: the loop assigns the field"
+                Check.equal (commute "Shared/Read.vb" name 0 1) (true, true) $"{name}: a field read is no call"
+            Check.equal (commute "Shared/If.vb" "M" 0 1) (false, false) "code neither project compiles goes by its file"
+            Check.equal (commute "Shared/If.vb" "M" 1 2) (true, true) "and its field is no method"
+        }
+        test "projects agree on a name whose type has another full name in each, if that is one type's alone" {
+            let other full = Container (OtherScope full)
+            let file names : Projects.Checked = Projects.Checked.ofFile { Path = "A.vb"; Places = Map.empty; Names = Some (Map [ for line, meant in names -> struct (line, 1), meant ]) }
+            let names first second =
+                let agreed = [ file first; file second ] |> Projects.Checked.concat |> Projects.Checked.agreed
+                agreed["A.vb"].Names.Value |> Map.toList |> List.map (fun (struct (line, _), meant) -> line, meant)
+            Check.equal (names [ 1, other "P1.A"; 2, other "P1.B"; 3, Variable ] [ 1, other "P2.A"; 2, other "P2.B"; 3, Variable ]) [ 1, other "P1.A"; 2, other "P1.B"; 3, Variable ] "each name for one other"
+            Check.equal (names [ 1, other "P1.A"; 2, other "P1.B" ] [ 1, other "P2.A"; 2, other "P2.A" ]) [] "two types are one in the second"
+            Check.equal (names [ 1, other "P1.A"; 2, other "P1.A" ] [ 1, other "P2.A"; 2, other "P2.B" ]) [] "one type is two in the second"
+            Check.equal (names [ 1, Variable; 2, Callable AnObject ] [ 1, Value ("x", AnObject) ]) [] "another kind, and one the second lacks"
+        }
         test "without --semantic, syntax takes a comparison passed to a function of another file for a named argument" {
             Check.equal (groups syntaxOnly.Value) [ [ "Named.g"; "Named.h" ] ] ""
             Check.isNone syntaxOnly.Value.Semantic ""

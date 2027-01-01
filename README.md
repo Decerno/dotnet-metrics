@@ -72,7 +72,7 @@ Churn, hotspots and unusual changes need `git` on the PATH.
 | `--no-git` | | skip git history, so no churn, hotspots or unusual changes |
 | `--no-gitignore` | | analyze files git ignores too |
 | `--no-abstractions` | | skip the search for abstraction opportunities and shared statement runs |
-| `--semantic` | `semantic` in the config, else off | restore and type-check the projects, and read named and ByRef arguments and a C# type's fields from the types (below) |
+| `--semantic` | `semantic` in the config, else off | restore and type-check the projects, and read named and ByRef arguments, a C# type's fields and what VB names stand for from the types (below) |
 | `--include-generated` | off | analyze generated files too, which are otherwise skipped (below) |
 | `--include-tests` | `includeTests` in the config, else off | take test code into repeated bodies, near-duplicates, clones, abstractions and unusual files, test files scored against each other; test code is marked `(test)`, and `"test": true` in JSON. `--duplicates-in-tests` and `duplicatesInTests` are its old names |
 | `--exclude GLOB` | | leave out matching files, relative to the directory; can be repeated |
@@ -695,7 +695,7 @@ Patterns never mix languages.
 ### With `--semantic`
 
 `--semantic` type-checks the C#, F# and VB projects under the directory, and
-reads three things from the types where syntax guesses:
+reads these from the types where syntax guesses:
 
 - C#: whether a name, alone or after `this.`, is a field or property of the
   type around it. Syntax sees those its file declares there, and misses the
@@ -708,6 +708,9 @@ reads three things from the types where syntax guesses:
   guessed wrong when `check` is a function.
 - VB: which arguments a call or `New` passes `ByRef`, for the overload the
   compiler picks, methods from referenced assemblies included.
+- VB: whether a name is a field or property, a method, or a type, as
+  `o.Total` and `items(0)` read like calls. It tells which statements could
+  trade places, which no report shows yet.
 
 Each `.csproj`, `.fsproj` and `.vbproj` is restored and given a design-time build with
 `dotnet msbuild`, as an IDE does, which writes to its `obj/`. The compiler's

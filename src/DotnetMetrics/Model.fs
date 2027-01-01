@@ -374,7 +374,7 @@ module Effects =
     /// local and what it refers to included, nor name one static member through
     /// types the file doesn't declare, a type derived from its own, a
     /// property named like its type or, in VB, two instances of it; a VB loop
-    /// without an As assigns no field that another file declares; and unseen code reaches only what it is handed, its
+    /// without an As, in a file not type-checked, assigns no field that another file declares; and unseen code reaches only what it is handed, its
     /// own instance, and what the body's lambdas and local functions use, not
     /// what an object it is handed was given before, nor what an F# function
     /// it is handed was, if applying another one made it. Nor is a parameter or
@@ -586,14 +586,69 @@ type Resolution =
         | Resolution.ByRef _
         | Resolution.NotData -> None
 
-/// Absence at a position leaves the decision to syntax.
-type Resolved = Map<int * int, Resolution>
+/// A type or namespace as the code around a name sees it.
+type Scope =
+    /// The type around the code, one around that, or one either derives from.
+    | OwnScope
+    | OtherScope of fullName: string
+
+/// What a member belongs to.
+type Holder =
+    | AnObject
+    /// Its type, as a Shared member or a module's does.
+    | ItsType of Scope
+
+/// What a compiler says a name, or the parentheses after one, stands for.
+type Meant =
+    /// A field, property or event, by its name in lower case: that of the
+    /// property when it is the field behind one.
+    | Value of name: string * Holder
+    /// A WithEvents field, whose events the type around the code may handle.
+    | HandledValue
+    | Callable of Holder
+    | Container of Scope
+    /// A local, parameter or range variable.
+    | Variable
+    /// The variable of a loop that declares it there.
+    | LoopVariable
+    /// The parentheses at this place take an element of what is before them,
+    /// and call no method or delegate.
+    | Element
+    /// They give the property before them its arguments.
+    | PropertyArguments
+
+    /// The full name of the type or namespace it is or belongs to, when that is
+    /// another than the code's own, and the same meaning under another name.
+    member meant.Other: (string * (string -> Meant)) option =
+        match meant with
+        | Value (name, ItsType (OtherScope full)) -> Some (full, fun full -> Value (name, ItsType (OtherScope full)))
+        | Callable (ItsType (OtherScope full)) -> Some (full, fun full -> Callable (ItsType (OtherScope full)))
+        | Container (OtherScope full) -> Some (full, fun full -> Container (OtherScope full))
+        | Value (_, (AnObject | ItsType OwnScope))
+        | Callable (AnObject | ItsType OwnScope)
+        | Container OwnScope
+        | HandledValue
+        | Variable
+        | LoopVariable
+        | Element
+        | PropertyArguments -> None
+
+/// What a compiler says of each name in a file's methods, by line and column.
+/// One it has no answer for, as one bound late, is left out.
+type NameFacts = Map<struct (int * int), Meant>
+
+/// What the type check of a file's projects settled.
+type Resolved =
+    { /// Absence at a position leaves the decision to syntax.
+      Places: Map<int * int, Resolution>
+      /// None when no compiler that tells names checked the file.
+      Names: NameFacts option }
 
 module Resolved =
-    let none: Resolved = Map.empty
+    let none: Resolved = { Places = Map.empty; Names = None }
 
     let about fact at guess (resolved: Resolved) =
-        match resolved.TryFind at with
+        match resolved.Places.TryFind at with
         | Some answer when answer.Fact = fact -> answer.Holds
         | Some _ | None -> guess ()
 

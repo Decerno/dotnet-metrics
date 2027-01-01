@@ -10,7 +10,7 @@ VB told the builder only which locals it names. An untold node counts as `Plain`
 
 ## The idea
 
-A front end says what a node does as a value, a list of acts. One shared function knows what each act means and makes the builder calls in the right order. Each front end keeps its own walk, labels and term flags.
+A front end says what a node does as a value, a list of acts. One shared function (`consequenceOf`) says what each act comes to, and `tell` makes the builder calls in the right order. Each front end keeps its own walk, labels and term flags.
 
 ## The types
 
@@ -34,8 +34,8 @@ What VB does here was checked by compiling and running it, except for the `Addre
 
 | VB | Told as |
 |---|---|
-| `x = Total`, `F(1)` | `Calls OfInstance`, unless the file says it is no method |
-| `a = reader.ReadLine` | `Calls OfOperand`: until step 2, whatever the types say |
+| `x = Total`, `F(1)` | `Calls OfInstance`, unless the file or its types say it is no method |
+| `a = reader.ReadLine` | `Calls OfOperand`, unless the types say it is a field or property |
 | `Save(x)`, `Up(o.Total)` | `Assigned`, unless the types say it is by value: the call doesn't show `ByRef`, and a property is written back. Late binding writes back too |
 | `Up((x))` | `x` keeps its value, but the call may change its object |
 | `F = 1` in function `F` | assigns the local that holds the result |
@@ -43,7 +43,7 @@ What VB does here was checked by compiling and running it, except for the `Addre
 | `Static c` | a `Member`, since it outlives the call |
 | `For idx = 0 To 3` | assigns `idx` if that is already a local or a field, else declares it |
 | `Mid(…) =`, `ReDim`, `Erase` | the target is `Assigned`. `Mid`, `ReDim` and `Dim a(n)` also `Checks` |
-| `p.Tally`, `Counter` of a module | a shared member is one place, `Foreign` outside its own type, however it is reached through names. Through an instance, as `p.Tally` is, it can't be told from a field |
+| `p.Tally`, `Counter` of a module | a shared member is one place, `Foreign` outside its own type, however it is reached. Through an instance, as `p.Tally` is, only the types tell it from a field |
 | a `WithEvents` field | the `Instance`, as its methods handle what the field raises |
 | `_Area` of `Property Area As Size` | the property itself: VB has one value under both names |
 | `From …`, `Aggregate …` | `Runs` and `Defers`. An `Aggregate` may run where it stands, and throw there, or give a sequence that runs later |
@@ -53,7 +53,9 @@ What VB does here was checked by compiling and running it, except for the `Addre
 
 The locals of a block end with the made-up `Block` node that VB's walk already adds, not with the `Try` or `If` around it, whose `Catch` and `Else` don't see them.
 
-C# and VB share the lookup of what a name stands for (`Roslyn.namedIn`), which reads Roslyn's symbols of the file alone. What VB can't tell from the file counts as a call: `Console.WriteLine(x)` may change the instance, as `Console` could be a function. `--semantic` will settle that with one new fact about each name: method, member or shared member, and of which type.
+C# and VB share the lookup of what a name stands for (`Roslyn.namedIn`), which reads Roslyn's symbols of the file alone. What VB can't tell from the file counts as a call: `Console.WriteLine(x)` may change the instance, as `Console` could be a function.
+
+With `--semantic` the compiler tells what each name stands for (`Meant`): a field or property and whose it is, a method, a type or namespace, or an element taken by parentheses. Then `o.Total` and `items(0)` are no calls. A definition the compiler read asks it alone, and a name it has no answer for, such as one bound late, may still be a method. One in an `#If` branch that no project compiles goes by its file. Mixing in the file's own answers would give one type two names, as the file doesn't know its project's root namespace.
 
 VB follows C#'s assumptions: overflow, implicit conversions and property reads are taken not to throw.
 
@@ -62,6 +64,6 @@ VB follows C#'s assumptions: overflow, implicit conversions and property reads a
 Each step is a PR of its own.
 
 1. **VB**, from the file alone. Done.
-2. **VB with `--semantic`**: the new fact.
+2. **VB with `--semantic`.** Done.
 3. **C# moves over.** First a fix of its own: an `out` or assigned name the file can't place is taken for a method handed on today, which it can't be. Another: `Action f = o.Save;` doesn't tell that `f()` may change `o`. Then the move, with the same effects for every statement of the code compared.
 4. **F# moves over**, compared the same way. The tests alone don't catch everything: four parts of today's F# telling can be switched off with every effects test still passing.

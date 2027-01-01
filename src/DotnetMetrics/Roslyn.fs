@@ -220,7 +220,8 @@ type Paths =
       /// What follows a name, or a path, as its receiver.
       Next: SyntaxNode -> Step option }
 
-let rec private isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
+/// Is t the type around code, one around that, or one either derives from?
+let rec isOwn (t: INamedTypeSymbol) (around: INamedTypeSymbol) =
     not (isNull around) && (derivesFrom t around || isOwn t around.ContainingType)
 
 /// The innermost type a path leads to from a namespace or a type, n, as

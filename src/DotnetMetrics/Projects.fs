@@ -252,7 +252,7 @@ exception CannotLoad of LoadStage * reason: string
 /// Keep the syntax prediction alongside the compiler's answer for reporting.
 type Settled = { Answer: Resolution; Guess: bool }
 
-type FileFacts = { Path: string; Places: Map<int * int, Settled> }
+type FileFacts = { Path: string; Places: Map<int * int, Settled>; Names: NameFacts option }
 
 /// What type checks settled in their projects' files, by full path.
 type Checked =
@@ -310,15 +310,39 @@ module Checked =
             |> List.groupBy fst
             |> List.choose (fun (at, all) -> all |> List.map snd |> agreeing |> Option.map (fun s -> at, s))
             |> Map.ofList
+        /// The names two projects agree on, as the first has them. They may
+        /// call one type by two names, as each has a root namespace of its
+        /// own: that is agreement if each name always stands for the same other.
+        let sharedNames (first: NameFacts) (second: NameFacts) : NameFacts =
+            /// Each name both have, with its other type's name in each.
+            let pairs =
+                [ for KeyValue (at, meant) in first do
+                      match meant.Other, second.TryFind at |> Option.bind _.Other with
+                      | Some (a, _), Some (b, _) -> a, b
+                      | _ -> () ]
+                |> List.distinct
+            let ambiguous side = pairs |> List.countBy side |> List.filter (fun (_, n) -> n > 1) |> List.map fst |> Set.ofList
+            let inFirst, inSecond = ambiguous fst, ambiguous snd
+            first
+            |> Map.filter (fun at meant ->
+                match second.TryFind at with
+                | None -> false
+                | Some other ->
+                    match meant.Other, other.Other with
+                    | Some (a, _), Some (b, renamed) -> renamed a = meant && not (inFirst.Contains a || inSecond.Contains b)
+                    | _ -> other = meant)
+        let sameNames (files: FileFacts list) =
+            let names = files |> List.choose _.Names
+            if names.Length < files.Length then None else Some (List.reduce sharedNames names)
         found.Files
         |> List.groupBy _.Path
         |> List.map (function
             | path, [ alone ] -> path, alone
-            | path, files -> path, { files.Head with Places = together files })
+            | path, files -> path, { files.Head with Places = together files; Names = sameNames files })
         |> Map.ofList
 
     let resolved (f: FileFacts) : Resolved =
-        f.Places |> Map.map (fun _ s -> s.Answer)
+        { Places = f.Places |> Map.map (fun _ s -> s.Answer); Names = f.Names }
 
     /// The places settled otherwise than syntax guessed.
     let overturned (f: FileFacts) =

@@ -1097,16 +1097,48 @@ let private paths: Paths =
             | :? MemberAccessExpressionSyntax as m when obj.ReferenceEquals (m.Expression, n) -> Some { Name = m.Name.Identifier.ValueText; Arity = m.Name.Arity; Path = m }
             | _ -> None }
 
-/// What the file tells of the names its bodies use.
+/// What a name after a dot stands for. A shared one has a place of its own,
+/// whatever is before the dot.
+type private Dotted =
+    | DataOf of shared: Outside option
+    | MethodOf of shared: Outside option
+    /// A type or namespace, which the path leads to.
+    | Led of Outside
+
+/// What a name with nothing before it stands for.
+type private Bare =
+    | Local
+    /// The variable of a loop that declares it there.
+    | LoopLocal
+    | NoLocalBut of Outside
+    /// The file alone was asked: a local if its scopes have one of the name there, else this.
+    | UnlessLocal of Outside
+    /// The compiler had no answer: a local if the file's scopes have one, else maybe a method.
+    | Untold
+
+/// What the parentheses after a name or value do.
+type private Parentheses =
+    /// They may call it.
+    | MayCall
+    | TakeElement
+    /// They give the property its arguments.
+    | GiveArguments
+
+/// What is known of the names a file's bodies use.
 type private FileNames =
-    { /// What a name that is no local stands for. A WithEvents field is part of
+    { /// What a name with nothing before it stands for. A WithEvents field is part of
       /// the instance: code that reaches it may raise an event the instance handles.
-      Outside: SimpleNameSyntax -> Outside
+      Bare: SimpleNameSyntax -> Bare
       /// What a name after Me stands for: never another type's member, as a bare one may.
       OfMe: SimpleNameSyntax -> Outside
       /// What a path from Global leads to.
-      OfGlobal: GlobalNameSyntax -> Outside }
+      OfGlobal: GlobalNameSyntax -> Outside
+      /// What a name after any other dot stands for. None when nothing tells:
+      /// it may be a method.
+      OfDot: SimpleNameSyntax -> Dotted option
+      Parentheses: InvocationExpressionSyntax -> Parentheses }
 
+/// What the file alone tells of its names.
 let private fileNames (model: Lazy<SemanticModel>) (nodes: SyntaxNode seq) =
     let named: SyntaxNode -> string -> int -> Named = namedIn paths model
     let withEvents =
@@ -1130,32 +1162,77 @@ let private fileNames (model: Lazy<SemanticModel>) (nodes: SyntaxNode seq) =
         if withEvents.Contains text || withEvents.Contains kept then Instance
         elif autoProperties.Contains kept then Member kept
         else Member text
-    { Outside =
+    let typePlace =
+        function
+        | OwnType -> Some Instance
+        | OtherType full -> Some (Foreign full)
+        | Namespace space -> Some (Foreign (space.ToDisplayString ()))
+        | Data
+        | MaybeMethod -> None
+    let ofInstance (name: SimpleNameSyntax) meaning =
+        let text = lower name.Identifier.ValueText
+        if meaning = Data then memberNamed text else Method text
+    let meaningOf (name: SimpleNameSyntax) = named name name.Identifier.ValueText name.Arity
+    { Bare =
         fun name ->
-            let text = lower name.Identifier.ValueText
-            match named name name.Identifier.ValueText name.Arity with
-            | Data -> memberNamed text
-            | MaybeMethod -> Method text
-            | OwnType -> Instance
-            | OtherType full -> Foreign full
-            | Namespace space -> Foreign (space.ToDisplayString ())
-      OfMe =
-        fun name ->
-            let text = lower name.Identifier.ValueText
-            match named name name.Identifier.ValueText name.Arity with
-            | Data -> memberNamed text
-            | MaybeMethod
-            | OwnType
-            | OtherType _
-            | Namespace _ -> Method text
+            let meaning = meaningOf name
+            typePlace meaning |> Option.defaultWith (fun () -> ofInstance name meaning) |> UnlessLocal
+      OfMe = fun name -> ofInstance name (meaningOf name)
       OfGlobal =
         fun name ->
-            match named name name.GlobalKeyword.ValueText 0 with
-            | OwnType -> Instance
-            | OtherType full -> Foreign full
-            | Namespace space -> Foreign (space.ToDisplayString ())
-            | Data
-            | MaybeMethod -> Foreign name.GlobalKeyword.ValueText }
+            let text = name.GlobalKeyword.ValueText
+            named name text 0 |> typePlace |> Option.defaultValue (Foreign text)
+      OfDot = fun _ -> None
+      Parentheses = fun _ -> MayCall }
+
+/// What the compiler told of a file's names. It alone is asked: the file
+/// doesn't know its project's root namespace, and would name a type otherwise.
+let private checkedNames (facts: NameFacts) =
+    let at (t: SyntaxToken) =
+        let { Line = line; Column = column } = token t
+        facts.TryFind (struct (line, column))
+    let typePlace =
+        function
+        | OwnScope -> Instance
+        | OtherScope full -> Foreign full
+    let sharedPlace =
+        function
+        | AnObject -> None
+        | ItsType scope -> Some (typePlace scope)
+    let ofInstance (name: SimpleNameSyntax) =
+        match at name.Identifier with
+        | Some (Value (_, ItsType (OtherScope full))) -> Foreign full
+        | Some (Value (text, (AnObject | ItsType OwnScope))) -> Member text
+        | Some HandledValue -> Instance
+        | Some (Container scope) -> typePlace scope
+        | Some (Callable _ | Variable | LoopVariable | Element | PropertyArguments)
+        | None -> Method (lower name.Identifier.ValueText)
+    { Bare =
+        fun name ->
+            match at name.Identifier with
+            | Some Variable -> Local
+            | Some LoopVariable -> LoopLocal
+            | Some (Value _ | HandledValue | Callable _ | Container _) -> NoLocalBut (ofInstance name)
+            | Some (Element | PropertyArguments)
+            | None -> Untold
+      OfMe = ofInstance
+      OfGlobal = fun name -> Foreign name.GlobalKeyword.ValueText
+      OfDot =
+        fun name ->
+            match at name.Identifier with
+            | Some (Value (_, holder)) -> Some (DataOf (sharedPlace holder))
+            | Some HandledValue -> Some (DataOf (Some Instance))
+            | Some (Callable holder) -> Some (MethodOf (sharedPlace holder))
+            | Some (Container scope) -> Some (Led (typePlace scope))
+            | Some (Variable | LoopVariable | Element | PropertyArguments)
+            | None -> None
+      Parentheses =
+        fun call ->
+            match (if isNull call.ArgumentList then None else at call.ArgumentList.OpenParenToken) with
+            | Some Element -> TakeElement
+            | Some PropertyArguments -> GiveArguments
+            | Some _
+            | None -> MayCall }
 
 /// What a With statement keeps for the members its block names by a dot alone:
 /// where it starts, the places it may be, and whose code its methods may run.
@@ -1171,8 +1248,9 @@ type private Dot =
     | OfCreated
 
 /// How a node's code uses one of its children, given how the code around the
-/// node uses the node. isByRef tells whether an argument may be passed so.
-let private useOf (isByRef: SimpleArgumentSyntax -> bool) (used: Use) (n: SyntaxNode) (child: SyntaxNode) =
+/// node uses the node. isByRef tells whether an argument may be passed so, and
+/// parentheses what those after an expression do.
+let private useOf (isByRef: SimpleArgumentSyntax -> bool) (parentheses: InvocationExpressionSyntax -> Parentheses) (used: Use) (n: SyntaxNode) (child: SyntaxNode) =
     let is (x: SyntaxNode) = obj.ReferenceEquals (x, child)
     // a member or element of it is used so
     let through = match used with Assigned | Changed -> Changed | _ -> Computed
@@ -1186,9 +1264,12 @@ let private useOf (isByRef: SimpleArgumentSyntax -> bool) (used: Use) (n: Syntax
     // a method handed on may change its receiver whenever it is called
     | :? MemberAccessExpressionSyntax as m -> if is m.Name then Mentioned elif used = HandedOn then Changed else through
     | :? InvocationExpressionSyntax as i ->
-        match used with
-        | Assigned -> if is i.Expression then Changed else Computed
-        | _ -> if is i.Expression then Called else Assigned
+        match parentheses i, used with
+        | TakeElement, _ -> if is i.Expression then through else Computed
+        // what is assigned may be a property with arguments, whose setter may change the instance
+        | GiveArguments, _
+        | MayCall, Assigned -> if is i.Expression then used else Computed
+        | MayCall, _ -> if is i.Expression then Called else Assigned
     | :? ObjectCreationExpressionSyntax as o -> if is o.ArgumentList then Assigned else Computed
     | :? RaiseEventStatementSyntax as r -> if is r.Name then Mentioned else Assigned
     | :? MidExpressionSyntax -> Assigned
@@ -1252,11 +1333,14 @@ let private termOf (names: FileNames) (isHidden: string -> SyntaxNode -> bool) (
     let declaredByLoop (i: IdentifierNameSyntax) =
         let name = lower i.Identifier.ValueText
         not (declared.Contains name || Some name = result)
-        && (match names.Outside i with
-            | Method _ -> true
-            | Instance
-            | Member _
-            | Foreign _ -> false)
+        && (match names.Bare i with
+            // one the file alone doesn't tell of is taken to be the loop's own
+            | LoopLocal
+            | UnlessLocal (Method _) -> true
+            | Local
+            | NoLocalBut _
+            | UnlessLocal (Instance | Member _ | Foreign _)
+            | Untold -> false)
     let declares (i: IdentifierNameSyntax) =
         match i.Parent with
         | :? ForStatementSyntax as f -> obj.ReferenceEquals (f.ControlVariable, i) && declaredByLoop i
@@ -1285,10 +1369,16 @@ let private termOf (names: FileNames) (isHidden: string -> SyntaxNode -> bool) (
     /// What a local's name stands for, when it is no local of the body where it stands.
     let notLocal (name: SimpleNameSyntax) =
         let text = lower name.Identifier.ValueText
+        let unlessHidden outside = if name :? IdentifierNameSyntax && isHidden text name then None else Some outside
         if statics.Contains text then Some (Member text)
         elif Some text = result && isMethodHere name then Some (Method text)
-        elif name :? IdentifierNameSyntax && isHidden text name then None
-        else Some (names.Outside name)
+        else
+            match names.Bare name with
+            | Local
+            | LoopLocal -> None
+            | NoLocalBut outside -> Some outside
+            | UnlessLocal outside -> unlessHidden outside
+            | Untold -> unlessHidden (Method text)
     let isByRef (a: SimpleArgumentSyntax) =
         a.Parent.Parent :? MidExpressionSyntax
         || not (passedACopy a) && calls.Resolved |> Resolved.about ByRefArgument (place a) (fun () -> true)
@@ -1319,18 +1409,30 @@ let private termOf (names: FileNames) (isHidden: string -> SyntaxNode -> bool) (
     let alsoType (name: IdentifierNameSyntax) used =
         match name.Parent with
         | :? MemberAccessExpressionSyntax ->
-            match names.Outside name with
-            | Instance
-            | Foreign _ as place -> [ Names (Outside place, used) ]
-            | Member _
-            | Method _ -> []
+            match names.Bare name with
+            | NoLocalBut (Instance | Foreign _ as place)
+            | UnlessLocal (Instance | Foreign _ as place) -> [ Names (Outside place, used) ]
+            | NoLocalBut (Member _ | Method _)
+            | UnlessLocal (Member _ | Method _)
+            | Local
+            | LoopLocal
+            | Untold -> []
         | _ -> []
     /// What an argument handed on by reference does: what it names may be a method, called for it.
     let lent dot (e: ExpressionSyntax) =
         match e with
         | :? SimpleNameSyntax as name -> (match notLocal name with Some (Method _) -> [ Calls OfInstance ] | _ -> [])
-        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression -> [ Calls (callee dot m) ]
-        | :? InvocationExpressionSyntax -> [ Calls OfInstance ]
+        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
+            match names.OfDot m.Name with
+            | Some (DataOf _) -> []
+            | Some (MethodOf _)
+            | Some (Led _)
+            | None -> [ Calls (callee dot m) ]
+        | :? InvocationExpressionSyntax as call ->
+            match names.Parentheses call with
+            | TakeElement
+            | GiveArguments -> []
+            | MayCall -> [ Calls OfInstance ]
         | _ -> []
     /// The places that what e gives may be, or be a part of: any it names, but
     /// in what it only computes with or hands to a call.
@@ -1357,6 +1459,12 @@ let private termOf (names: FileNames) (isHidden: string -> SyntaxNode -> bool) (
                   | OfWith target when leadsWithDot n ->
                       Unnamed target.Start
                       yield! target.Names
+                  | _ -> ()
+                  match n with
+                  | :? MemberAccessExpressionSyntax as m ->
+                      match names.OfDot m.Name with
+                      | Some (DataOf (Some place)) -> Outside place
+                      | _ -> ()
                   | _ -> () ]
         |> List.distinct
     let targetOf (dot: Dot) (w: WithBlockSyntax) =
@@ -1374,18 +1482,39 @@ let private termOf (names: FileNames) (isHidden: string -> SyntaxNode -> bool) (
                 | Some outside -> naming (Outside outside) outside used
                 | None -> [ Names (LocalNamed (lower name.Identifier.ValueText), used) ]
         | :? MemberAccessExpressionSyntax as m ->
-            match used with
-            | (Computed | Changed) when m.IsKind SyntaxKind.SimpleMemberAccessExpression -> [ Calls (callee dot m) ]
-            | HandedOn -> [ Assumes Assumption.Getter; Defers ]
-            | _ -> [ Assumes Assumption.Getter ]
+            let told = names.OfDot m.Name
+            let own =
+                match told, used with
+                | _, HandedOn -> [ Assumes Assumption.Getter; Defers ]
+                | (Some (DataOf _) | Some (Led _)), _ -> [ Assumes Assumption.Getter ]
+                | (Some (MethodOf _) | None), (Computed | Changed) when m.IsKind SyntaxKind.SimpleMemberAccessExpression -> [ Calls (callee dot m) ]
+                | (Some (MethodOf _) | None), _ -> [ Assumes Assumption.Getter ]
+            match told with
+            | Some (DataOf (Some place))
+            | Some (MethodOf (Some place))
+            | Some (Led place) -> Names (Outside place, (if used = HandedOn then Changed else used)) :: own
+            | Some (DataOf None)
+            | Some (MethodOf None)
+            | None -> own
         | :? InstanceExpressionSyntax -> [ Names (Outside Instance, used) ]
         | :? GlobalNameSyntax as root when not (SyntaxFacts.IsInNamespaceOrTypeContext root) -> [ Names (Outside (names.OfGlobal root), used) ]
         // what follows it may be a call, which may change what is before it
-        | :? ConditionalAccessExpressionSyntax -> [ Calls (callee dot n) ]
+        | :? ConditionalAccessExpressionSyntax as c ->
+            match c.WhenNotNull with
+            | :? MemberAccessExpressionSyntax as m when isNull m.Expression && (match names.OfDot m.Name with Some (DataOf _) -> true | _ -> false) -> [ Assumes Assumption.Getter ]
+            | _ -> [ Calls (callee dot n) ]
         | :? InvocationExpressionSyntax as call ->
-            match used, call.Expression with
-            | Assigned, _ -> [ Assumes Assumption.Setter ]
-            | _, (:? MemberAccessExpressionSyntax as m) -> [ Calls (callee dot m) ]
+            match used, names.Parentheses call, call.Expression with
+            | Assigned, _, _ -> [ Assumes Assumption.Setter ]
+            | _, (TakeElement | GiveArguments), _ -> [ Assumes Assumption.Getter ]
+            // o!Key is a value: what calls it calls a delegate
+            | _, MayCall, (:? MemberAccessExpressionSyntax as m) when m.IsKind SyntaxKind.SimpleMemberAccessExpression ->
+                match names.OfDot m.Name with
+                // what a field or property holds is called: a delegate
+                | Some (DataOf _) -> [ Calls OfInstance ]
+                | Some (MethodOf _)
+                | Some (Led _)
+                | None -> [ Calls (callee dot m) ]
             | _ -> [ Calls OfInstance ]
         | :? SimpleArgumentSyntax as a when used = Assigned && isByRef a -> lent dot a.Expression
         | :? ThrowStatementSyntax as t when isNull t.Expression -> [ Rethrows ]
@@ -1507,7 +1636,7 @@ let private termOf (names: FileNames) (isHidden: string -> SyntaxNode -> bool) (
                         | :? EndBlockStatementSyntax -> ()
                         | child ->
                             close ()
-                            let j = build (dotIn child) (useOf isByRef used n child) child child
+                            let j = build (dotIn child) (useOf isByRef names.Parentheses used n child) child child
                             count <- count + 1
                             jump <- jump || (j && not (child :? LambdaExpressionSyntax))
                             if obj.ReferenceEquals (child, target) then targetsLeft <- targets
@@ -1574,7 +1703,21 @@ let private lowerNames (t: Token) =
     | Keyword -> { t with Text = lower t.Text }
     | _ -> t
 
-let private unitOf fieldsOf fileNames model statics modules (values: HashSet<string>) (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
+/// What is known of the names a definition uses. The compiler is asked alone
+/// where it read the definition, not where its project compiles another branch of an #If.
+let private namesOf model nodes (resolved: Resolved) =
+    let ofFile = fileNames model nodes
+    match resolved.Names with
+    | None -> fun _ -> ofFile
+    | Some facts ->
+        let ofTypes = checkedNames facts
+        let lines = [| for KeyValue (struct (line, _), _) in facts -> line |]
+        fun (definition: SyntaxNode) ->
+            let first = System.Array.BinarySearch (lines, startLine definition)
+            let first = if first < 0 then ~~~first else first
+            if first < lines.Length && lines[first] <= endLine definition then ofTypes else ofFile
+
+let private unitOf fieldsOf namesOf model statics modules (values: HashSet<string>) (marks: Set<string>) (calls: Calls) (n: SyntaxNode) : ParsedUnit =
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
@@ -1617,7 +1760,7 @@ let private unitOf fieldsOf fileNames model statics modules (values: HashSet<str
       BodyTokens = bodyTokens structure lowered (labels namesOther n) uses fieldRoles (bodyCode n |> Seq.map lowerNames)
       Forwards = forwards isLocal values n
       Spellings = spellingsOf uses fieldRoles (bodyCode n)
-      Term = Some (termOf fileNames isHidden calls ls n)
+      Term = Some (termOf (namesOf n) isHidden calls ls n)
       References =
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
@@ -1852,7 +1995,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) (fileNames model nodes) model (staticsOf nodes) (modulesOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType (fun _ -> true) ownerOf fields nodes) (namesOf model nodes resolved) model (staticsOf nodes) (modulesOf nodes) (valuesOf nodes) marks { Declared = byRefs nodes; Resolved = resolved })
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes

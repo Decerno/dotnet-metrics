@@ -1593,7 +1593,7 @@ let private commentKinds =
 let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : ParsedFile =
     // Index owners once per file. With none, skip the owner walk for every unit.
     let declaredIn =
-        resolved
+        resolved.Places
         |> Map.toSeq
         |> Seq.choose (fun (at, answer) -> answer.DeclaringTypes |> Option.map (fun owners -> at, owners))
         |> Map.ofSeq

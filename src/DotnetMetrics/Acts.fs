@@ -126,57 +126,33 @@ let private name (b: Terms.Builder) meaning (used: Use) =
         | Computed | Called | HandedOn | Mentioned -> ()
         handsOn outside
 
-let private enter (b: Terms.Builder) act =
-    let changesInstance () = b.Tell (Access.Mutates, Terms.Instance)
+/// What an act comes to, for the builder to be told.
+type private Consequence =
+    { Place: (Meaning * Use) option
+      /// What it says of the code the node runs, if it does.
+      Conduct: Conduct option
+      Exits: Exits
+      ChangesInstance: bool
+      RunsLater: bool }
+
+let private consequenceOf act =
+    let nothing = { Place = None; Conduct = None; Exits = Exits.None; ChangesInstance = false; RunsLater = false }
+    let unseen = { nothing with Conduct = Some Unseen; Exits = Exits.MayThrow }
     match act with
-    | Names (meaning, used) -> name b meaning used
-    | Calls OfInstance
-    | Suspends
-    | Unknown -> changesInstance ()
-    | Defers -> b.RunsLater ()
+    | Names (meaning, used) -> { nothing with Place = Some (meaning, used) }
+    | Assumes a -> { nothing with Conduct = Some (Assumed a) }
     | Calls OfOperand
-    | Runs
-    | Assumes _
-    | Quotes
-    | Jumps
-    | Throws
-    | Rethrows
-    | Checks
-    | Lands -> ()
-
-/// What an act says of the code a node runs, if it does. Of several, unseen
-/// code says the most.
-let private conductOf act =
-    match act with
-    | Calls _
-    | Runs
-    | Unknown -> Some Unseen
-    | Quotes -> Some Naming
-    | Assumes a -> Some (Assumed a)
-    | Names _
-    | Suspends
-    | Defers
-    | Jumps
-    | Throws
-    | Rethrows
-    | Checks
-    | Lands -> None
-
-let private exitsOf act =
-    match act with
-    | Jumps -> Exits.Leaves
-    | Throws -> Exits.Throws
-    | Rethrows -> Exits.Throws ||| Exits.Rethrows
-    | Calls _
-    | Runs
-    | Checks
-    | Unknown -> Exits.MayThrow
-    | Lands -> Exits.Entered
-    | Names _
-    | Assumes _
-    | Suspends
-    | Defers
-    | Quotes -> Exits.None
+    | Runs -> unseen
+    | Calls OfInstance
+    | Unknown -> { unseen with ChangesInstance = true }
+    | Suspends -> { nothing with ChangesInstance = true }
+    | Defers -> { nothing with RunsLater = true }
+    | Quotes -> { nothing with Conduct = Some Naming }
+    | Jumps -> { nothing with Exits = Exits.Leaves }
+    | Throws -> { nothing with Exits = Exits.Throws }
+    | Rethrows -> { nothing with Exits = Exits.Throws ||| Exits.Rethrows }
+    | Checks -> { nothing with Exits = Exits.MayThrow }
+    | Lands -> { nothing with Exits = Exits.Entered }
 
 let private heldBack boundary =
     match boundary with
@@ -187,10 +163,15 @@ let private heldBack boundary =
 /// Tells a builder what its latest node does, around the building of the
 /// node's children: what they may exit by is known only once they are in.
 let tell (b: Terms.Builder) (node: Reading) (children: unit -> unit) =
-    match node.Acts |> List.choose conductOf with
+    let consequences = node.Acts |> List.map consequenceOf
+    // of several, unseen code says the most
+    match consequences |> List.choose _.Conduct with
     | [] -> ()
     | conducts -> b.Conduct (if List.contains Unseen conducts then Unseen else conducts.Head)
-    for act in node.Acts do enter b act
+    for c in consequences do
+        c.Place |> Option.iter (fun (meaning, used) -> name b meaning used)
+        if c.ChangesInstance then b.Tell (Access.Mutates, Terms.Instance)
+        if c.RunsLater then b.RunsLater ()
     children ()
     b.Contain (heldBack node.Boundary)
-    for act in node.Acts do b.Exit (exitsOf act)
+    for c in consequences do b.Exit c.Exits

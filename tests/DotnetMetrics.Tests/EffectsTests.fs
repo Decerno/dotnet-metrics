@@ -63,8 +63,8 @@ let private readsOf (t: Term) =
           if touch.Access = Access.Reads then t.Starts[touch.Node], touch.Ref ]
 
 /// A definition's term, and what each statement of its first block does.
-let private statementsIn path source name =
-    let t = (Core.analyzeSource path source |> unitNamed name).Term.Value
+let private statementsWith resolved path source name =
+    let t = (Core.analyzeSourceWith Syntax.testAttributes resolved path source |> unitNamed name).Term.Value
     let ends = Terms.ends t
     let kids k = [ let mutable c = k + 1 in for _ in 1 .. t.Children[k] do yield c; c <- ends[c] ]
     /// The statements of a block, or of a chain, each of whose nodes ends with the rest of it.
@@ -76,6 +76,8 @@ let private statementsIn path source name =
             List.take (parts.Length - 1) parts @ statements (List.last parts)
         | Chained -> [ k ]
     t, [ for k in statements (t.Flags |> Array.findIndex (fun f -> f.HasFlag TermFlags.Sequence)) -> Terms.effects t ends k ]
+
+let private statementsIn path source name = statementsWith Resolved.none path source name
 
 /// What each statement of a definition's first block does, as words: each
 /// local a body declares by its name and which binder of that name it is,
@@ -110,9 +112,11 @@ let private csMethod parameters (statements: string list) =
     + String.concat "" [ for s in statements -> $"        {s}\n" ] + "    }\n}\n"
 
 /// Can statement i of the body move ahead of statement j, or j of i?
-let private commuteIn (path, source) name i j =
-    let _, effects = statementsIn path source name
+let commuteWith resolved (path, source) name i j =
+    let _, effects = statementsWith resolved path source name
     Effects.commutes effects[i] (effects[j]), Effects.commutes effects[j] (effects[i])
+
+let private commuteIn file name i j = commuteWith Resolved.none file name i j
 
 /// A test that statements i and j of a body never trade places.
 let private apart label (file: string * string) name i j =
@@ -338,7 +342,7 @@ let private fsCeApart =
       pair "an implicit yield of a branch" "seq" [ "if seed > 1 then seed"; "o.Total <- 1"; "seed" ] ]
 
 /// A VB file whose Function M has these lines, in a class with fields and beside a module.
-let private vbMethod (lines: string list) =
+let vbMethod (lines: string list) =
     "A.vb",
     "Imports System\nImports System.Collections.Generic\nImports System.Linq\nImports System.Threading.Tasks\nImports System.Xml.Linq\nNamespace Shop\n"
     + "Module Globals\n    Public Counter As Integer\n    Sub Bump()\n        Counter += 1\n    End Sub\n    Function Mk(Of T)() As Integer\n        Counter += 1\n        Return Counter\n    End Function\nEnd Module\n"
@@ -403,7 +407,6 @@ let vbApart =
       pair "a field is assigned through a cast of Me" [ "DirectCast(Me, A).Total = 1"; "k = Total" ]
       pair "the instance's own default property is assigned" [ "Me(\"a\") = 1"; "Me(\"a\") = 2" ]
       pair "a method past a cast of Me and ?. changes the instance" [ "Call TryCast(Me, A)?.Bounce()"; "Dim n = Total" ]
-      pair "a name after Me is no module's member, but may be a base's method" [ "k = Me.Counter"; "Dim n = Total" ]
       pair "a delegate called past ? may change the instance" [ "run?()"; "Dim n = Total" ]
       pair "a Static local is given its value once, so not past a return" [ "If flag Then Return 1"; "Static kept As Integer = seed" ]
       pair "a Static local is given its value once, so not past a call" [ "o.Save(Nothing)"; "Static kept As Integer = seed" ]
@@ -535,11 +538,6 @@ let private vbPairs =
               Check.equal (commuteIn (vbMethod lines) "M" i j) (true, true) (snd (vbMethod lines))
           } ]
 
-/// The files the pairs are in, for a compiler to check that they are VB.
-let vbFiles =
-    [ for label, lines, _, _ in vbApart @ vbTogether -> label, snd (vbMethod lines)
-      for kind, lines in vbCrossed -> kind, snd (vbMethod lines) ]
-
 /// Each statement and what it does, as described has it.
 let private table (rows: (string * string) list) describe =
     Check.equal (describe (List.map fst rows)) (List.map snd rows) ""
@@ -661,6 +659,9 @@ let tests =
         test "a loop over the Value a VB Set is given assigns it" {
             let source = "Class A\n    Private Total As Integer\n    WriteOnly Property P As Integer\n        Set\n            For Value = 0 To 3 : Next\n            Dim n = Value\n        End Set\n    End Property\nEnd Class\n"
             Check.equal (commuteIn ("A.vb", source) "P" 0 1) (false, false) ""
+        }
+        test "a name after Me is no member of a VB module, but may be a base's method" {
+            Check.equal (commuteIn (vbMethod [ "k = Me.Counter"; "Dim n = Total" ]) "M" 0 1) (false, false) ""
         }
         test "syntax VB's effects don't know may do anything" {
             let file = vbMethod [ "x = <a><%= seed %></a>"; "k = Total" ]

@@ -33,9 +33,9 @@ Prints the report, or writes it to out.
                     --duplicates-in-tests is its old name)
   --no-abstractions Skip the search for abstraction opportunities and shared runs
   --semantic        Restore and type-check the projects, and read named
-                    arguments, ByRef arguments and inherited fields from the
-                    types rather than guess them from syntax (default semantic in the config,
-                    else off); writes to the projects' obj/ as an IDE does
+                    arguments, ByRef arguments, inherited fields and what VB
+                    names stand for from the types rather than guess them
+                    from syntax (default semantic in the config, else off); writes to the projects' obj/ as an IDE does
   --exclude GLOB    Leave out matching files, relative to <dir>; can be repeated
   --config FILE     The config file (default <dir>/.dotnet-metrics.json)
   --trx DIR         Test run results (.trx) under DIR: each test's runs and
