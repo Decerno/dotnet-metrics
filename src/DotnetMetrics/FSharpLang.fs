@@ -3713,9 +3713,13 @@ let private sentinel subject fallback =
     | Path ids -> Lint.sentinel (sourceSpan value.Range).Start (Some (ids |> List.map _.idText)) (literal value)
     | _ -> None
 
-let private (|OptionDefault|_|) = function
-    | SynExpr.App (funcExpr = Path [ m; f ]; argExpr = fallback)
-        when m.idText = "Option" && f.idText = "defaultValue" -> Some fallback
+let private sentinelCall callee arg =
+    match callee with
+    | SynExpr.App (isInfix = false; funcExpr = head; argExpr = first) ->
+        match stripTyped head with
+        | SynExpr.Ident f when f.idText = "defaultArg" -> sentinel first arg
+        | Path [ m; f ] when m.idText = "Option" && f.idText = "defaultValue" -> sentinel arg first
+        | _ -> None
     | _ -> None
 
 let private boundaryOperand expr =
@@ -3800,6 +3804,10 @@ let private lints path code nameUses units (nodes: obj seq) =
         match Lint.classifierCall (List.last ids).idText argument with
         | Some fact -> evidence.Add ((sourceSpan ids.Head.idRange).Start, fact)
         | None -> ()
+    let call callee arg =
+        match stripTyped callee with
+        | Path ids -> classifier ids arg
+        | callee -> sentinelCall callee arg |> Option.iter evidence.Add
     let predicate expr =
         let e = stripTyped expr
         match e with
@@ -3880,9 +3888,7 @@ let private lints path code nameUses units (nodes: obj seq) =
                       match Lint.storedClassification memberName.idText receiver with
                       | Some fact -> evidence.Add ((sourceSpan x.Range).Start, fact)
                       | None -> ()
-                  | Infix (op, arg, Path ids) when op = pipeRight -> classifier ids arg
-                  | Infix (op, subject, OptionDefault fallback) when op = pipeRight ->
-                      sentinel subject fallback |> Option.iter evidence.Add
+                  | Infix (op, arg, callee) when op = pipeRight -> call callee arg
                   | Infix (op, l, r) ->
                       let compare = Lint.boundary SourceLanguage.FSharp boundaryOperand
                       let fact =
@@ -3898,16 +3904,12 @@ let private lints path code nameUses units (nodes: obj seq) =
                   | SynExpr.App (isInfix = false; argExpr = arg)
                   | SynExpr.New (expr = arg) ->
                       match x with
-                      | SynExpr.App (funcExpr = SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = subject)) when f.idText = "defaultArg" ->
-                          sentinel subject arg |> Option.iter evidence.Add
-                      | SynExpr.App (funcExpr = Path ids) -> classifier ids arg
-                      | SynExpr.App (funcExpr = OptionDefault fallback) ->
-                          sentinel arg fallback |> Option.iter evidence.Add
+                      | SynExpr.App (funcExpr = callee) -> call callee arg
                       | _ -> ()
                       let items =
-                          match arg with
-                          | SynExpr.Paren (expr = SynExpr.Tuple (isStruct = false; exprs = xs)) -> xs
-                          | _ -> [ arg ]
+                          match withoutParens arg with
+                          | SynExpr.Tuple (isStruct = false; exprs = xs) -> xs
+                          | item -> [ item ]
                       for item in items do
                           let value = withoutParens item
                           if isBool value then yield at LintRule.PositionalBoolean value.Range

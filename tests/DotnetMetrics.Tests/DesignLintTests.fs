@@ -80,6 +80,11 @@ End Class"
             Check.equal (sites "A.fs" "module A\nlet f p = p.Item.Role, Rules.classifyRole p.Item.Text")
                 [ 2, 24 ] "F#"
         }
+        test "redundant-resolution follows wrapped F# classifiers" {
+            let code = "module A\nlet f i = i.Kind, (resolveKind) i.Name\nlet g i = i.Kind, (i.Name |> ((resolveKind)))"
+            Check.equal (Core.analyzeFiles [ "A.fs", code ] resolutionOptions |> findings "redundant-resolution" |> List.sort)
+                [ 2, 20; 3, 32 ] "F#"
+        }
         test "redundant-resolution skips writes, unrelated receivers and repeated calls alone" {
             for path, code in
                 [ "A.cs", "class A { void F(Item i) { i.Kind = ResolveKind(i.Name); } bool G(Item i, Item j) => i.Kind == ResolveKind(j.Name); }"
@@ -309,6 +314,11 @@ End Class"
             Check.equal (sites [ "A.fs", "module A\nlet f rank = defaultArg rank 0\nlet g rank = rank |> Option.defaultValue 0\nlet h rank = Option.defaultValue 0 rank" ])
                 [ 2, 30; 3, 42; 4, 34 ] "F#"
         }
+        test "sentinel-value follows wrapped F# defaulting functions" {
+            let code = "module A\nlet f rank = defaultArg rank 0\nlet g rank = rank |> (Option.defaultValue 0)\nlet h rank = (Option.defaultValue 0) rank\nlet i rank = (((defaultArg) rank)) 0\nlet j rank = rank |> (((Option.defaultValue) 0))"
+            Check.equal (Core.analyzeFiles [ "A.fs", code ] sentinelOptions |> findings "sentinel-value" |> List.sort)
+                [ 2, 30; 3, 43; 4, 35; 5, 36; 6, 46 ] "F#"
+        }
         test "sentinel-value skips ordinary comparisons, other names, different defaults and single owners" {
             let code = "class A { bool F(int? rank) => rank == 0; bool G(int? rank) => rank == 0; int H() => (a.Rank ?? 0) + (a.Rank ?? 0); int I() => b.Rank ?? 0; int J() => a.Rank ?? -1; int K() => a.Rank ?? 1; int L() => a.Rank ?? 1; }"
             Check.isEmpty (Core.analyzeFiles [ "A.cs", code ] sentinelOptions |> findings "sentinel-value") "unrelated"
@@ -326,6 +336,11 @@ End Class"
                 [ 3, 7; 3, 14; 4, 16 ] "VB"
             Check.equal (positional "A.fs" "module A\nlet a = save (true) false\nlet b = B.Save(true, false)\nlet c = new B(false)")
                 [ 2, 15; 2, 21; 3, 16; 3, 22; 4, 15 ] "F#"
+        }
+        test "positional-boolean sees through nested F# tuple parentheses" {
+            let code = "module A\nlet a = save ((true, false))\nlet b = save ((((true), (false))))\nlet t = ((true, false))\nlet f pair = pair = ((true, false))"
+            Check.equal (positional "A.fs" code)
+                [ 2, 16; 2, 22; 3, 18; 3, 26 ] "F#"
         }
         test "positional-boolean leaves named arguments, comparisons and tuple data alone" {
             Check.isEmpty (positional "A.cs" "class A { void F(bool b) { Save(b == true, force: false); var t = (true, b); } }") "C#"
