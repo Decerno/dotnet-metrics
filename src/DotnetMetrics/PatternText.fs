@@ -97,9 +97,8 @@ let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) a
         | PWhole _ -> ()
         | PVar v ->
             holes.Add (struct (term.Starts[i], term.Lengths[i], v))
-            match copies.TryGetValue (term.OffsetSpanAt i) with
-            | true, es -> for e in es do holes.Add (struct (e.Copy.Offset, e.Copy.Length, v))
-            | _ -> ()
+            FSharpPlus.Dict.tryGetValue (term.OffsetSpanAt i) copies
+            |> Option.iter (Array.iter (fun e -> holes.Add (struct (e.Copy.Offset, e.Copy.Length, v))))
             asWritten <- asWritten && not (hasAny TermFlags.Respelled term.Flags[i])
         | PNode (_, kids) ->
             let mutable child = i + 1

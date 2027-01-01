@@ -240,6 +240,14 @@ module Tables =
     /// k's number, from 0 by first appearance.
     let inline number (ids: System.Collections.Generic.Dictionary<'K, int>) k = getOrAdd ids k (fun () -> ids.Count)
 
+    /// The first position in xs, in order of key, whose key isn't before k.
+    let firstNotBefore (keyOf: 'x -> int) (xs: 'x array) k =
+        let mutable lo, hi = 0, xs.Length
+        while lo < hi do
+            let mid = (lo + hi) / 2
+            if keyOf xs[mid] < k then lo <- mid + 1 else hi <- mid
+        lo
+
 /// What a term node is, as abstraction search reads it.
 [<System.Flags>]
 type TermFlags =

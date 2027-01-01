@@ -315,9 +315,7 @@ let private familiesOf minShared (units: Unit array) (listed: Set<int>) (scored:
         // pairs that share the very same windows here always join
         let alike = Dictionary<Shared, int> (HashIdentity.Reference)
         for _, (id, _, shared) in pairs do
-            match alike.TryGetValue shared with
-            | true, first -> join id first
-            | _ -> alike.Add (shared, id)
+            if not (alike.TryAdd (shared, id)) then join id alike[shared]
         let distinct = Array.ofSeq alike
         for x in 0 .. distinct.Length - 1 do
           for y in x + 1 .. distinct.Length - 1 do

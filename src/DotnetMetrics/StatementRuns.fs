@@ -93,9 +93,7 @@ let private needs (t: Term) (ends: int array) (nodes: int array) =
             elif hasAny TermFlags.Local flags && not (hasAny TermFlags.Hole flags) && shadowed.GetValueOrDefault local = 0 then
                 before[j] <- max before[j] (match boundAt.TryGetValue local with | true, k -> j - k | _ -> System.Int32.MaxValue)
             if hasAny TermFlags.Local flags then
-                match declaredAt.TryGetValue local with
-                | true, k -> after[k] <- j - k
-                | _ -> ()
+                FSharpPlus.Dictionary.tryGetValue local declaredAt |> Option.iter (fun k -> after[k] <- j - k)
                 namedAt[local] <- j)
     after, before, mostBefore
 
@@ -191,12 +189,10 @@ let private stretches (a: Statement array) (b: Statement array) =
             if n > y then right[j] <- struct (n, i)
     for i in 0 .. a.Length - 2 do
         if firstPair && b[0].Key = a[i].Key && b[1].Key = a[i + 1].Key then consider i 0
-        match pairs.TryGetValue (struct (a[i].Key, a[i + 1].Key)) with
-        | true, byPrevious ->
+        FSharpPlus.Dictionary.tryGetValue (struct (a[i].Key, a[i + 1].Key)) pairs |> Option.iter (fun byPrevious ->
             for KeyValue (previous, js) in byPrevious do
                 if i = 0 || previous <> a[i - 1].Key then
-                    for j in js do consider i j
-        | _ -> ()
+                    for j in js do consider i j)
     let intervals (matches: struct (int * int) array) (otherNeeds: int -> int -> uint64) flip =
         // the kept interval reaching furthest: its end, and its start on each side
         let mutable past, from, at = 0, 0, 0

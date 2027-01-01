@@ -20,12 +20,10 @@ let private parentsOf (g: Graph) =
 type Index =
     { Parents: List<struct (int * int)> array
       /// The classes that can be a match, by their label.
-      ByLabel: Dictionary<int, int array> }
+      ByLabel: IReadOnlyDictionary<int, int array> }
 
 let indexOf (g: Graph) (ids: int array) =
-    let byLabel = Dictionary<int, int array> ()
-    for l, cs in ids |> Array.groupBy (fun c -> g.Label[c]) do byLabel[l] <- cs
-    { Parents = parentsOf g; ByLabel = byLabel }
+    { Parents = parentsOf g; ByLabel = ids |> Array.groupBy (fun c -> g.Label[c]) |> readOnlyDict }
 
 /// What a variable is bound to before a match binds it.
 let private unbound = -1
@@ -71,9 +69,7 @@ let private candidates (g: Graph) (index: Index) (p: Pattern) =
     | None ->
         match p with
         | PNode (l, kids) ->
-            match index.ByLabel.TryGetValue l with
-            | true, cs -> cs |> Array.filter (fun c -> g.Kids[c].Length = kids.Length)
-            | _ -> [||]
+            index.ByLabel.GetValueOrDefault (l, [||]) |> Array.filter (fun c -> g.Kids[c].Length = kids.Length)
         | _ -> [||]
     | Some (_, k, path) ->
         // path is root-first, the child index at each step; labels pairs each with its node's label

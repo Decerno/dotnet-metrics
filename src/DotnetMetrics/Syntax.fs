@@ -83,9 +83,7 @@ type NameUse =
 type NameUses = System.Collections.Generic.Dictionary<SourcePosition, NameUse>
 
 let addUse (uses: NameUses) at (said: NameUse) =
-    match uses.TryGetValue at with
-    | true, known when known >= said -> ()
-    | _ -> uses[at] <- said
+    if Dictionary.tryGetValue at uses |> Option.forall (fun known -> known < said) then uses[at] <- said
 
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls

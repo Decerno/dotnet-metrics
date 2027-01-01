@@ -157,17 +157,13 @@ let private resolve (labels: int array) (children: int array) (flags: TermFlags 
     let show binder = (getOrAdd inSight labels[binder] Stack).Push binder
     let waiting = Dictionary<int, List<int>> ()
     for i in 0 .. n - 1 do
-        match waiting.TryGetValue i with
-        | true, binders -> for binder in binders do show binder
-        | _ -> ()
+        FSharpPlus.Dictionary.tryGetValue i waiting |> Option.iter (Seq.iter show)
         if hasAny TermFlags.Binder flags[i] then
             if seenFrom[i] = i then show i
             else (getOrAdd waiting seenFrom[i] List).Add i
         if hasAny TermFlags.Local flags[i] then
             refs[i] <- ValueSome (if hasAny TermFlags.Binder flags[i] then Bound starts[i] else placeOf i labels[i])
-        match asked.TryGetValue i with
-        | true, ls -> for l in ls do answers[struct (i, l)] <- placeOf i l
-        | _ -> ()
+        FSharpPlus.Dictionary.tryGetValue i asked |> Option.iter (Seq.iter (fun l -> answers[struct (i, l)] <- placeOf i l))
     refs, answers
 
 /// Each node's innermost Unseen node whose code reaches it, itself or above
@@ -334,9 +330,7 @@ type Builder () =
 
     /// How many locals of a label there are from a node on.
     member _.Uses (label: int, from: int) =
-        match named.TryGetValue label with
-        | true, nodes -> nodes.Count - before nodes from
-        | _ -> 0
+        FSharpPlus.Dictionary.tryGetValue label named |> Option.map (fun nodes -> nodes.Count - before nodes from) |> Option.defaultValue 0
 
     /// The term, each local resolved: a leaf reads its place, or declares it.
     /// Unseen code mutates each place read in its reach.
@@ -359,14 +353,12 @@ type Builder () =
         // always tell, and the local it reads as is then the one meant
         let touchAt leaf node access =
             touch node access refs[leaf].Value
-            match members.TryGetValue leaf with
-            | true, target ->
+            FSharpPlus.Dictionary.tryGetValue leaf members |> Option.iter (fun target ->
                 let access = if access = Access.Rebinds then Access.Mutates else access
                 match target with
                 | Outside name -> touch node access (Outer name)
                 | _ -> touch node access This
-                if access = Access.Mutates then touch node access This
-            | _ -> ()
+                if access = Access.Mutates then touch node access This)
             match outward.TryGetValue leaf, refs[leaf] with
             | (true, name), ValueSome (Free _) ->
                 let access = if access = Access.Rebinds then Access.Mutates else access
@@ -427,13 +419,6 @@ type Builder () =
 
 /// What the code of a node's subtree does.
 let effects (t: Term) (ends: int array) (node: int) =
-    /// The first position in xs, in order of node, whose node isn't before n.
-    let first (nodeOf: 'x -> int) (xs: 'x array) n =
-        let mutable lo, hi = 0, xs.Length
-        while lo < hi do
-            let mid = (lo + hi) / 2
-            if nodeOf xs[mid] < n then lo <- mid + 1 else hi <- mid
-        lo
     let reads, declares, rebinds, mutates = HashSet<Ref> (), HashSet<Ref> (), HashSet<Ref> (), HashSet<Ref> ()
     let add access place =
         match access with
@@ -442,9 +427,9 @@ let effects (t: Term) (ends: int array) (node: int) =
         | Access.Rebinds -> rebinds.Add place
         | _ -> mutates.Add place
         |> ignore
-    for k in first _.Node t.Touches node .. first _.Node t.Touches ends[node] - 1 do
+    for k in firstNotBefore _.Node t.Touches node .. firstNotBefore _.Node t.Touches ends[node] - 1 do
         add t.Touches[k].Access t.Touches[k].Ref
-    if first id t.Unseen node < first id t.Unseen ends[node] then
+    if firstNotBefore id t.Unseen node < firstNotBefore id t.Unseen ends[node] then
         for struct (access, place) in t.LaterTouches do add access place
     { Reads = Array.ofSeq reads
       Declares = Array.ofSeq declares
