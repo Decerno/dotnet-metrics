@@ -240,6 +240,13 @@ End Class"
             Check.equal (Core.analyzeFiles [ "A.vb", code ] Core.defaultOptions |> findings "overlapping-literal-sets" |> List.sort)
                 [ 3, 8; 6, 8 ] "signed VB"
         }
+        test "overlapping-literal-sets counts -1 and 1 separately in C# and VB" {
+            let sites file = Core.analyzeFiles [ file ] Core.defaultOptions |> findings "overlapping-literal-sets" |> List.sort
+            Check.equal (sites ("A.cs", "class A { int[] One() => new[]\n{ -1, 0, 1 }; int[] Two() => new[]\n{ -1, 0, 1, 2 }; }"))
+                [ 2, 1; 3, 1 ] "C#"
+            Check.equal (sites ("B.vb", "Class B\nFunction One() As Integer()\nReturn New Integer() {-1, 0, 1}\nEnd Function\nFunction Two() As Integer()\nReturn New Integer() {-1, 0, 1, 2}\nEnd Function\nEnd Class"))
+                [ 3, 22; 6, 22 ] "VB"
+        }
         test "overlapping-literal-sets skips wider negated values and nonliteral operands" {
             let files =
                 [ "A.cs", "class A { int[] F() => new[] {1,2,3}; long[] G() => new[] {1,2,3,-2147483648U}; int[] H(int x) => new[] {1,2,3,-x}; }"
