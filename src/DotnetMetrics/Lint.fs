@@ -19,6 +19,7 @@ let rules =
       { Id = LintRule.InconsistentBoundary; Level = LintLevel.Warning; Message = "Another function treats equality at this boundary differently. Check whether the limit is inclusive" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
+      { Id = LintRule.DependentOptionals; Level = LintLevel.Off; Message = "Multiple functions check or initialize these optional members together. Consider grouping them in a single optional value" }
       { Id = LintRule.CorrelatedBooleans; Level = LintLevel.Off; Message = "Multiple functions test these flags together. Check whether one state type could describe the valid combinations" }
       { Id = LintRule.SentinelValue; Level = LintLevel.Off; Message = "Multiple functions use this fallback for missing data. Consider preserving absence explicitly" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
@@ -71,11 +72,25 @@ let flagMember (units: ParsedUnit list) =
         | _, Some (_ :: _ as path) -> Some (FlagReceiver.Named path, name)
         | _ -> None
 
-let booleanPair position flag left right =
+let private memberPair fact position flag left right =
     match flag left, flag right with
     | Some (a, x), Some (b, y) when a = b && x <> y ->
-        Some (position, LintEvidence.BooleanPair (a, min x y, max x y))
+        Some (position, fact (a, min x y, max x y))
     | _ -> None
+
+let booleanPair position = memberPair LintEvidence.BooleanPair position
+
+let presencePair position =
+    memberPair (fun (receiver, x, y) -> LintEvidence.OptionalPair (OptionalSite.Presence receiver, x, y)) position
+
+/// Bound the quadratic expansion even for generated records.
+let initializedPairs position typeName fields =
+    let names = fields |> Seq.truncate 33 |> Seq.toList
+    [ if names.Length <= 32 then
+          let sorted = names |> List.distinct |> List.sort |> List.toArray
+          for i = 0 to sorted.Length - 2 do
+              for j = i + 1 to sorted.Length - 1 do
+                  yield position, LintEvidence.OptionalPair (OptionalSite.Initialization typeName, sorted[i], sorted[j]) ]
 
 let sentinel position subject fallback =
     match subject, fallback with
@@ -212,9 +227,13 @@ let private linked rule select entries =
               for _, (path, _), position in select sites do
                   yield finding path position rule ]
 
+type private OptionalUse = CheckPresence | InitializeMembers
+
 let crossFunction files =
     let discriminators = ResizeArray<_> ()
     let pairs = ResizeArray<_> ()
+    let optionals = ResizeArray<_> ()
+    let mixed = ResizeArray<_> ()
     let sentinels = ResizeArray<_> ()
     let predicates = ResizeArray<_> ()
     let sets = ResizeArray<_> ()
@@ -225,6 +244,15 @@ let crossFunction files =
                 let entry key variant = (language, key), (variant, owner, position)
                 match fact with
                 | LintEvidence.Discriminator cases -> discriminators.Add (entry cases ())
+                | LintEvidence.OptionalPair (site, x, y) ->
+                    optionals.Add (entry (site, x, y) ())
+                    // A check names a receiver and an initializer names a type.
+                    // Across the two forms only the field names are comparable.
+                    let kind =
+                        match site with
+                        | OptionalSite.Presence _ -> CheckPresence
+                        | OptionalSite.Initialization _ -> InitializeMembers
+                    mixed.Add (entry (x, y) kind)
                 | LintEvidence.BooleanPair (receiver, x, y) -> pairs.Add (entry (receiver, x, y) ())
                 | LintEvidence.Sentinel (names, value) -> sentinels.Add (entry (names, value) ())
                 | LintEvidence.Predicate tokens -> predicates.Add (entry tokens ())
@@ -234,6 +262,8 @@ let crossFunction files =
                 | LintEvidence.Boundary (lower, upper, strictness) ->
                     boundaries.Add (entry (lower, upper) strictness)
     [ yield! linked LintRule.RepeatedDiscriminator repeated discriminators
+      yield! linked LintRule.DependentOptionals repeated optionals
+      yield! linked LintRule.DependentOptionals conflicts mixed
       yield! linked LintRule.CorrelatedBooleans repeated pairs
       yield! linked LintRule.SentinelValue repeated sentinels
       yield! linked LintRule.DuplicatePredicate repeated predicates

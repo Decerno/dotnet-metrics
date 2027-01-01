@@ -1702,20 +1702,52 @@ let private patternLabels (pattern: PatternSyntax) =
 
 let private observations units (nodes: SyntaxNode list) =
     let memberAt = Lint.flagMember units
-    let flag expression =
-        let operand =
-            match unparenthesized expression with
-            | :? PrefixUnaryExpressionSyntax as u when u.IsKind SyntaxKind.LogicalNotExpression -> unparenthesized u.Operand
-            | e -> e
+    let field (operand: ExpressionSyntax) =
         match operand with
         | :? IdentifierNameSyntax as id -> memberAt (sourceSpan id).Start id.Identifier.ValueText None
         | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
             memberAt (sourceSpan m.Name).Start m.Name.Identifier.ValueText (namePath m.Expression)
         | _ -> None
+    let operand expression =
+        match unparenthesized expression with
+        | :? PrefixUnaryExpressionSyntax as u when u.IsKind SyntaxKind.LogicalNotExpression -> unparenthesized u.Operand
+        | e -> e
+    let flag expression = field (operand expression)
+    let missing e = (unparenthesized e).IsKind SyntaxKind.NullLiteralExpression
+    let presence expression =
+        match operand expression with
+        | :? MemberAccessExpressionSyntax as m when m.Name.Identifier.ValueText = "HasValue" && not (isNull m.Expression) ->
+            field (unparenthesized m.Expression)
+        | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
+            if missing b.Left then field (unparenthesized b.Right)
+            elif missing b.Right then field (unparenthesized b.Left)
+            else None
+        | :? IsPatternExpressionSyntax as p ->
+            let pattern =
+                match p.Pattern with
+                | :? UnaryPatternSyntax as u when u.IsKind SyntaxKind.NotPattern -> u.Pattern
+                | other -> other
+            match pattern with
+            | :? ConstantPatternSyntax as c when missing c.Expression -> field (unparenthesized p.Expression)
+            | _ -> None
+        | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
     [ for n in nodes do
           yield! evidence n |> Option.toList
           match n with
+          | :? InitializerExpressionSyntax as c when c.IsKind SyntaxKind.ObjectInitializerExpression ->
+              let typeName =
+                  match c.Parent with
+                  | :? ObjectCreationExpressionSyntax as o -> Some (o.Type.ToString ())
+                  | _ -> None
+              let optional (e: ExpressionSyntax) =
+                  match e with
+                  | :? AssignmentExpressionSyntax as a when missing a.Right ->
+                      match a.Left with
+                      | :? IdentifierNameSyntax as id -> Some id.Identifier.ValueText
+                      | _ -> None
+                  | _ -> None
+              yield! Lint.initializedPairs (sourceSpan c).Start typeName (Seq.choose optional c.Expressions)
           | :? SwitchExpressionSyntax as s ->
               let labels = s.Arms |> Seq.collect (fun arm -> patternLabels arm.Pattern)
               yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
@@ -1750,6 +1782,7 @@ let private observations units (nodes: SyntaxNode list) =
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
               if b.IsKind SyntaxKind.LogicalAndExpression || b.IsKind SyntaxKind.LogicalOrExpression then
+                  yield! Lint.presencePair (sourceSpan b).Start presence b.Left b.Right |> Option.toList
                   yield! Lint.booleanPair (sourceSpan b).Start flag b.Left b.Right |> Option.toList
               match boundary b with
               | Some fact -> yield (sourceSpan b).Start, fact

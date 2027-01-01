@@ -101,6 +101,7 @@ type LintRule =
     | DuplicatePredicate
     | OverlappingLiteralSets
     | PositionalBoolean
+    | DependentOptionals
     | CorrelatedBooleans
     | SentinelValue
     | BoolLiteralComparison
@@ -132,6 +133,7 @@ type LintRule =
         | LintRule.InconsistentBoundary -> "inconsistent-boundary"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
+        | LintRule.DependentOptionals -> "dependent-optionals"
         | LintRule.CorrelatedBooleans -> "correlated-booleans"
         | LintRule.SentinelValue -> "sentinel-value"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
@@ -659,11 +661,17 @@ type FlagReceiver =
     | EnclosingType of string
     | Named of string list
 
+[<RequireQualifiedAccess>]
+type OptionalSite =
+    | Presence of FlagReceiver
+    | Initialization of typeName: string option
+
 /// Syntax facts awaiting comparison across functions, discarded after linking.
 [<RequireQualifiedAccess>]
 type LintEvidence =
     | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
     | Discriminator of Set<CaseLabel>
+    | OptionalPair of OptionalSite * string * string
     | BooleanPair of FlagReceiver * string * string
     | Sentinel of subject: string list * fallback: LiteralValue
     | Predicate of tokens: string

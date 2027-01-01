@@ -22,9 +22,53 @@ let private correlatedOptions =
     let levels = Lint.parseLevels (Map.ofList [ "correlated-booleans", "warning" ]) |> Result.defaultValue Map.empty
     { Core.defaultOptions with Linters = levels }
 
+let private optionalOptions =
+    let levels = Lint.parseLevels (Map.ofList [ "dependent-optionals", "warning" ]) |> Result.defaultValue Map.empty
+    { Core.defaultOptions with Linters = levels }
+
 [<Tests>]
 let tests =
     testList "design lints" [
+        test "dependent-optionals links joint presence checks across functions" {
+            let sites path code = Core.analyzeFiles [ path, code ] optionalOptions |> findings "dependent-optionals" |> List.sort
+            Check.equal (sites "A.cs" "class A { int? x, y; bool F() =>\nx.HasValue && this.y.HasValue; bool G() =>\ny is null || x != null; }")
+                [ 2, 1; 3, 1 ] "C#"
+            Check.equal (sites "A.vb" "Class A\nFunction F(p As Pair) As Boolean\nReturn p.X.HasValue AndAlso p.Y.HasValue\nEnd Function\nFunction G(p As Pair) As Boolean\nReturn P.y Is Nothing OrElse P.x IsNot Nothing\nEnd Function\nEnd Class")
+                [ 3, 8; 6, 8 ] "VB"
+            Check.equal (sites "A.fs" "module A\ntype Pair = { X: int option; Y: int option }\nlet f p = p.X.IsSome && p.Y.IsSome\nlet g p = Option.isNone p.Y || Option.isNone p.X")
+                [ 3, 11; 4, 11 ] "F#"
+        }
+        test "dependent-optionals links optional initializers and checks and defaults off" {
+            for path, code in
+                [ "A.cs", "class A { A F() => new A { X = null, Y = null }; bool G(A p) => p.Y is not null && p.X != null; }"
+                  "A.vb", "Class A\nFunction F() As A\nReturn New A With {.X = Nothing, .Y = Nothing}\nEnd Function\nFunction G() As A\nReturn New A With {.y = Nothing, .x = Nothing}\nEnd Function\nEnd Class"
+                  "A.fs", "module A\ntype Pair = { X: int option; Y: int option }\nlet f () = { X = Some 1; Y = Some 2 }\nlet g () = { Y = None; X = None }" ] do
+                let sites opts = Core.analyzeFiles [ path, code ] opts |> findings "dependent-optionals"
+                Check.isEmpty (sites Core.defaultOptions) path
+                Check.equal (sites optionalOptions |> List.length) 2 path
+        }
+        test "dependent-optionals excludes ordinary fields, mixed receivers, parameters and one owner" {
+            let code = "class A { bool F(A p, A q) => p.X.HasValue && q.Y.HasValue; bool G(A p) => (p.X.HasValue && p.Y.HasValue) || (p.Y == null && p.X == null); bool H(int? X, int? Y) => X.HasValue && Y.HasValue; A I() => new A { X = 1, Y = 2 }; }"
+            Check.isEmpty (Core.analyzeFiles [ "A.cs", code ] optionalOptions |> findings "dependent-optionals") "unrelated"
+        }
+        test "dependent-optionals links negated checks across files" {
+            let code = [ "A.cs", "class A { bool F(Pair p) =>\n!p.X.HasValue || !p.Y.HasValue; }"
+                         "B.cs", "class B { bool G(Pair p) =>\np.Y.HasValue && p.X.HasValue; }" ]
+            Check.equal (Core.analyzeFiles code optionalOptions |> findings "dependent-optionals") [ 2, 1; 2, 1 ] "cross-file"
+        }
+        test "dependent-optionals distinguishes receivers and written types and skips very large initializers" {
+            let fields = [ 1 .. 33 ] |> List.map (sprintf "X%d = null") |> String.concat ", "
+            let source =
+                "class C { bool F(A p) => !p.X.HasValue || !p.Y.HasValue; bool G(A q) => q.X.HasValue && q.Y.HasValue; " +
+                "A H() => new A { First = null, Last = null }; B I() => new B { First = null, Last = null }; " +
+                "A J() => new A { " + fields + " }; A K() => new A { " + fields + " }; }"
+            Check.isEmpty (Core.analyzeFiles [ "A.cs", source ] optionalOptions |> findings "dependent-optionals") "unrelated or oversized"
+        }
+        test "dependent-optionals honors ignores and configured level" {
+            let code = "module A\ntype Pair = { X: int option; Y: int option }\n// dotnet-metrics:ignore dependent-optionals\nlet f p = p.X.IsSome && p.Y.IsSome\nlet g p = p.Y.IsNone || p.X.IsNone"
+            let report = Core.analyzeFiles [ "A.fs", code ] optionalOptions
+            Check.equal (report.Lints |> List.filter (fun l -> l.Rule.Key = "dependent-optionals") |> List.map (fun l -> l.Line, l.Level)) [ 5, LintLevel.Warning ] "visible site"
+        }
         test "repeated-discriminator links named cases across functions regardless of order or binding" {
             let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "repeated-discriminator" |> List.sort
             Check.equal (sites [ "A.cs", "class A { int F(Status x) {\nswitch (x) { case Status.New: case Status.Open: return 1; case Status.Closed: return 0; default: return -1; } } }"

@@ -3750,16 +3750,35 @@ let private caseLabels clauses =
 
 let private lints path code units (nodes: obj seq) =
     let memberAt = Lint.flagMember units
+    let field ids =
+        match List.rev ids with
+        | (name: Ident) :: receiver -> memberAt (sourceSpan name.idRange).Start name.idText (Some (List.rev receiver |> List.map _.idText))
+        | [] -> None
+    let operand expr =
+        match stripTyped expr with
+        | SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = arg) when f.idText = "not" -> stripTyped arg
+        | e -> e
     let flag expr =
-        let operand =
-            match stripTyped expr with
-            | SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = arg) when f.idText = "not" -> stripTyped arg
-            | e -> e
-        match operand with
+        match operand expr with
+        | Path ids -> field ids
+        | _ -> None
+    let presence expr =
+        match operand expr with
         | Path ids ->
             match List.rev ids with
-            | name :: receiver -> memberAt (sourceSpan name.idRange).Start name.idText (Some (List.rev receiver |> List.map _.idText))
-            | [] -> None
+            | test :: rest when test.idText = "IsSome" || test.idText = "IsNone" || test.idText = "HasValue" ->
+                field (List.rev rest)
+            | _ -> None
+        | SynExpr.App (funcExpr = Path [ m; f ]; argExpr = arg)
+            when m.idText = "Option" && (f.idText = "isSome" || f.idText = "isNone") ->
+            match stripTyped arg with
+            | Path ids -> field ids
+            | _ -> None
+        | _ -> None
+    let optional (SynExprRecordField (fieldName = (SynLongIdent (id = names), _); expr = value)) =
+        match Option.map stripTyped value, List.rev names with
+        | Some (Path [ id ]), name :: _ when id.idText = "None" -> Some name.idText
+        | Some (SynExpr.App (funcExpr = Path [ id ])), name :: _ when id.idText = "Some" -> Some name.idText
         | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e.Range).Start)
     let evidence = ResizeArray<_> ()
@@ -3819,7 +3838,10 @@ let private lints path code units (nodes: obj seq) =
                       match items x with
                       | Some (xs, []) -> Lint.collection (sourceSpan x.Range).Start (Seq.map literal xs) |> Option.iter evidence.Add
                       | _ -> ()
+                  | SynExpr.Record (recordFields = fields) ->
+                      evidence.AddRange (Lint.initializedPairs (sourceSpan x.Range).Start None (Seq.choose optional fields))
                   | Infix (op, l, r) when logicalOps.Contains op ->
+                      Lint.presencePair (sourceSpan x.Range).Start presence l r |> Option.iter evidence.Add
                       evidence.AddRange (observe x)
                       Lint.booleanPair (sourceSpan x.Range).Start flag l r |> Option.iter evidence.Add
                   | SynExpr.Lambda (parsedData = Some (pats, _)) -> yield! interchangeable path pats

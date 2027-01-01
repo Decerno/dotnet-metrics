@@ -1369,20 +1369,41 @@ let private classify (e: ExpressionSyntax) =
 
 let private observations units (nodes: SyntaxNode list) =
     let memberAt = Lint.flagMember units
-    let flag expression =
-        let operand =
-            match unparenthesized expression with
-            | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression -> unparenthesized u.Operand
-            | e -> e
+    let field (operand: ExpressionSyntax) =
         match operand with
         | :? IdentifierNameSyntax as id -> memberAt (sourceSpan id).Start (lower id.Identifier.ValueText) None
         | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
             memberAt (sourceSpan m.Name).Start (lower m.Name.Identifier.ValueText) (namePath m.Expression |> Option.map (List.map lower))
         | _ -> None
+    let operand expression =
+        match unparenthesized expression with
+        | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.NotExpression -> unparenthesized u.Operand
+        | e -> e
+    let flag expression = field (operand expression)
+    let missing e = (unparenthesized e).IsKind SyntaxKind.NothingLiteralExpression
+    let presence expression =
+        match operand expression with
+        | :? MemberAccessExpressionSyntax as m when lower m.Name.Identifier.ValueText = "hasvalue" && not (isNull m.Expression) ->
+            field (unparenthesized m.Expression)
+        | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.IsExpression || b.IsKind SyntaxKind.IsNotExpression ->
+            if missing b.Left then field (unparenthesized b.Right)
+            elif missing b.Right then field (unparenthesized b.Left)
+            else None
+        | _ -> None
     let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
     [ for n in nodes do
           yield! evidence n |> Option.toList
           match n with
+          | :? ObjectMemberInitializerSyntax as c ->
+              let typeName =
+                  match c.Parent with
+                  | :? ObjectCreationExpressionSyntax as o when not (isNull o.Type) -> Some (lower (o.Type.ToString ()))
+                  | _ -> None
+              let optional (f: FieldInitializerSyntax) =
+                  match f with
+                  | :? NamedFieldInitializerSyntax as n when missing n.Expression -> Some (lower n.Name.Identifier.ValueText)
+                  | _ -> None
+              yield! Lint.initializedPairs (sourceSpan c).Start typeName (Seq.choose optional c.Initializers)
           | :? SelectBlockSyntax as s ->
               let labels =
                   seq {
@@ -1407,6 +1428,7 @@ let private observations units (nodes: SyntaxNode list) =
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
               if b.IsKind SyntaxKind.AndAlsoExpression || b.IsKind SyntaxKind.OrElseExpression then
+                  yield! Lint.presencePair (sourceSpan b).Start presence b.Left b.Right |> Option.toList
                   yield! Lint.booleanPair (sourceSpan b).Start flag b.Left b.Right |> Option.toList
               match boundary b with
               | Some fact -> yield (sourceSpan b).Start, fact
