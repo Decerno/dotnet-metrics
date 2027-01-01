@@ -292,7 +292,7 @@ let private readers =
 
 let private bodyOf line r : RepeatedBodies.Body =
     let token role text = { Line = line; Text = text; Window = WindowKind.Content; Role = role }
-    { Place = { Path = "A.cs"; Name = $"{line}"; Line = line; Column = 1; EndLine = line; EndColumn = 2 }
+    { Place = { Path = "A.cs"; Name = $"{line}"; Span = fixtureSpan { FromLine = line; ToLine = line } 2 }
       Container = string r.Type
       Language = SourceLanguage.CSharp
       DeclaredIn = Map.empty

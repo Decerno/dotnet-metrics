@@ -94,12 +94,11 @@ let withoutRules (e: QueueEntry) (rules: Set<QueueRule>) =
     | [] -> None
     | left -> Some { judged e left with Score = e.Score * float (weight left) / float (weight e.Violations) }
 
-let private blank kind name path line endLine changes =
+let private blank kind name path lines changes =
     { Kind = kind
       Name = name
       Path = path
-      Line = line
-      EndLine = endLine
+      Lines = lines
       Metrics = []
       Changes = changes
       Violations = []
@@ -114,14 +113,14 @@ let private functionEntries t (file: FileMetrics) risk =
               match functionViolations t metrics with
               | [] -> ()
               | violations ->
-                  let e = entry { blank (QueueKind.Definition f.Kind) f.Name file.Path f.Line f.EndLine file.Context.Changes with Metrics = metrics } violations risk
+                  let e = entry { blank (QueueKind.Definition f.Kind) f.Name file.Path f.Span.Lines file.Context.Changes with Metrics = metrics } violations risk
                   // what depends on it breaks with it, so the more that does, the sooner
                   yield { e with Score = e.Score * Calls.reachFactor (f.CallCounts |> Option.map _.Reach |> Option.defaultValue 0) } ]
 
 let private fileEntry t (file: FileMetrics) risk =
     match fileViolations t file risk with
     | violations when not violations.IsEmpty && not file.Context.Test ->
-        [ entry (blank QueueKind.File file.Path file.Path 1 file.Loc.Loc file.Context.Changes) violations risk ]
+        [ entry (blank QueueKind.File file.Path file.Path { FromLine = 1; ToLine = file.Loc.Loc } file.Context.Changes) violations risk ]
     | _ -> []
 
 let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =

@@ -6,9 +6,9 @@
 module DotnetMetrics.Ignore
 
 let private covers (m: IgnoreMarker) line rule =
-    m.From <= line && line <= m.To && (match m.Rules with None -> true | Some rs -> Set.contains rule rs)
+    m.Lines.FromLine <= line && line <= m.Lines.ToLine && (match m.Rules with None -> true | Some rs -> Set.contains rule rs)
 
-let private markerId path (m: IgnoreMarker) = path, m.Line, m.Column
+let private markerId path (m: IgnoreMarker) = path, m.Position
 
 let private sift (items: 'T list) (ignores: Map<string, IgnoreMarker list>) (place: 'T -> string * int) (rule: 'T -> string) =
     items
@@ -46,6 +46,6 @@ let reviewed (queue: QueueEntry list) (cleanup: CleanupCandidates) (files: FileM
     let redundant =
         [ for KeyValue (path, markers) in ignores do
               for m in markers do
-                  if not (used.Contains (markerId path m)) then yield Lint.finding path m.Line m.Column LintRule.RedundantIgnore ]
+                  if not (used.Contains (markerId path m)) then yield Lint.finding path m.Position LintRule.RedundantIgnore ]
         |> Lint.withLevels linters
     queue, { UnusedPrivate = priv; UnusedPublic = pub }, (lints @ redundant |> List.sortBy (fun l -> l.Path, l.Line, l.Column))

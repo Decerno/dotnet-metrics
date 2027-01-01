@@ -6,11 +6,21 @@ open System.Collections.Generic
 open Microsoft.CodeAnalysis
 
 let private lineSpan (n: SyntaxNode) = n.SyntaxTree.GetLineSpan n.Span
-let startLine (n: SyntaxNode) = (lineSpan n).StartLinePosition.Line + 1
-let endLine (n: SyntaxNode) = (lineSpan n).EndLinePosition.Line + 1
-let startColumn (n: SyntaxNode) = (lineSpan n).StartLinePosition.Character + 1
+let private position (p: Text.LinePosition) =
+    { SourcePosition.Line = p.Line + 1; SourcePosition.Column = p.Character + 1 }
+
+let sourceSpan (n: SyntaxNode) =
+    let span = lineSpan n
+    { SourceSpan.Start = position span.StartLinePosition; SourceSpan.End = position span.EndLinePosition }
+
+let offsetSpan (span: Text.TextSpan) =
+    ValueSome { OffsetSpan.Offset = span.Start; OffsetSpan.Length = span.Length }
+
+let startLine (n: SyntaxNode) = (sourceSpan n).Start.Line
+let endLine (n: SyntaxNode) = (sourceSpan n).End.Line
+let startColumn (n: SyntaxNode) = (sourceSpan n).Start.Column
 /// Just past the node's last character.
-let endColumn (n: SyntaxNode) = (lineSpan n).EndLinePosition.Character + 1
+let endColumn (n: SyntaxNode) = (sourceSpan n).End.Column
 
 /// The nodes under n, not descending into (nor yielding) those stop picks.
 let within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
@@ -22,7 +32,7 @@ let spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
     [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
 
 /// A lint finding where n starts.
-let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startLine n) (startColumn n) ruleId
+let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (sourceSpan n).Start ruleId
 
 /// Where the names under n that says name something other than a value start.
 let labels<'t when 't :> SyntaxNode> (says: 't -> bool) (n: SyntaxNode) =

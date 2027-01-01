@@ -185,7 +185,7 @@ let tests =
         }
         test "ignore markers in F# comments" {
             let file = fsharp "module M\n\n// dotnet-metrics:ignore\nlet f x =\n    x + 1\n"
-            Check.equal (file.Ignores |> List.map (fun m -> m.From, m.To, m.Rules)) [ 4, 5, None ] ""
+            Check.equal (file.Ignores |> List.map (fun m -> m.Lines.FromLine, m.Lines.ToLine, m.Rules)) [ 4, 5, None ] ""
         }
         test "a new exception raised in a handler passes on the caught one" {
             let rules handler = ruleNames (fsharp ("module M\nopen System\nlet f g =\n    try g ()\n    with\n    " + handler + "\n"))

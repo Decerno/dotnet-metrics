@@ -89,16 +89,16 @@ let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) a
     // a copy outside the roots is of code the pattern doesn't show, as the
     // x + 1 of x = x + 1 is to a pattern of x alone
     let shown (e: Echo) =
-        roots |> Array.exists (fun (struct (_, at)) -> e.CopyStart >= term.Starts[at] && e.CopyStart + e.CopyLength <= term.Starts[at] + term.Lengths[at])
-    let copies = term.Echoes |> Array.filter shown |> Array.groupBy (fun e -> struct (e.Start, e.Length)) |> dict
+        roots |> Array.exists (fun (struct (_, at)) -> e.Copy.Offset >= term.Starts[at] && e.Copy.Offset + e.Copy.Length <= term.Starts[at] + term.Lengths[at])
+    let copies = term.Echoes |> Array.filter shown |> Array.groupBy _.Original |> dict
     let mutable asWritten = true
     let rec walk p i =
         match p with
         | PWhole _ -> ()
         | PVar v ->
             holes.Add (struct (term.Starts[i], term.Lengths[i], v))
-            match copies.TryGetValue (struct (term.Starts[i], term.Lengths[i])) with
-            | true, es -> for e in es do holes.Add (struct (e.CopyStart, e.CopyLength, v))
+            match copies.TryGetValue (term.OffsetSpanAt i) with
+            | true, es -> for e in es do holes.Add (struct (e.Copy.Offset, e.Copy.Length, v))
             | _ -> ()
             asWritten <- asWritten && term.Flags[i] &&& TermFlags.Respelled = TermFlags.None
         | PNode (_, kids) ->

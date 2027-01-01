@@ -268,7 +268,7 @@ let apply (r: Rewrites) (t: Term) =
                 | (true, compound), ValueSome (struct (again, e)) when same target again && Seq.forall readOnce (subtree target) ->
                     fold i (Seq.append [ value ] (subtree again))
                     for struct (x, y) in pairs target again do
-                        echoes.Add { Start = t.Starts[x]; Length = t.Lengths[x]; CopyStart = t.Starts[y]; CopyLength = t.Lengths[y] }
+                        echoes.Add { Original = t.OffsetSpanAt x; Copy = t.OffsetSpanAt y }
                     labels[i] <- compound
                     rewritten[i] <- [| target; e |]
                     true

@@ -55,12 +55,32 @@ type MaintainabilityIndex =
       WithoutComments: float
       CommentWeight: float }
 
-/// A marker covering lines From..To, for every rule (Rules = None) or the named ones.
+/// Source lines FromLine..ToLine, both included.
+type LineRange = { FromLine: int; ToLine: int }
+
+/// One-based coordinates in a source file.
+[<Struct; RequireQualifiedAccess>]
+type SourcePosition = { Line: int; Column: int }
+
+/// Includes Start and stops just before End.
+[<Struct; RequireQualifiedAccess>]
+type SourceSpan =
+    { Start: SourcePosition
+      End: SourcePosition }
+
+    member span.Lines = { FromLine = span.Start.Line; ToLine = span.End.Line }
+
+    member span.StrictlyContains (other: SourceSpan) =
+        span <> other && span.Start <= other.Start && other.End <= span.End
+
+/// Zero-based UTF-16 offset and character count for a syntax node.
+[<Struct; RequireQualifiedAccess>]
+type OffsetSpan = { Offset: int; Length: int }
+
+/// The comment position and the lines it covers for all or selected rules.
 type IgnoreMarker =
-    { Line: int
-      Column: int
-      From: int
-      To: int
+    { Position: SourcePosition
+      Lines: LineRange
       Rules: Set<string> option }
 
 [<RequireQualifiedAccess>]
@@ -125,11 +145,13 @@ type LintLevel =
 
 type LintFinding =
     { Path: string
-      Line: int
-      Column: int
+      Position: SourcePosition
       Rule: LintRule
       Message: string
       Level: LintLevel }
+
+    member finding.Line = finding.Position.Line
+    member finding.Column = finding.Position.Column
 
 /// An argument of a call as written, and whether it is a literal: a number,
 /// string, char, bool, null or default.
@@ -143,8 +165,7 @@ type Invocation =
       Name: string
       Arguments: Argument list
       Chain: string
-      Start: int * int
-      End: int * int }
+      Span: SourceSpan }
 
 /// A test its attributes skip, and the reason they give.
 type TestSkip = { Reason: string option }
@@ -338,7 +359,7 @@ module Effects =
 
 /// Where a node's code is written again in the source, by spans.
 [<Struct>]
-type Echo = { Start: int; Length: int; CopyStart: int; CopyLength: int }
+type Echo = { Original: OffsetSpan; Copy: OffsetSpan }
 
 /// A definition's body as a tree of syntax nodes, in preorder. A node's label
 /// is its kind and the words it holds, as an index into Terms.labels; its
@@ -366,6 +387,9 @@ type Term =
       LaterTouches: struct (Access * Ref) array
       /// How each node's code may leave, its lambdas' aside.
       Exits: Exits array }
+
+    member term.OffsetSpanAt node =
+        { OffsetSpan.Offset = term.Starts[node]; OffsetSpan.Length = term.Lengths[node] }
 
 /// What a body token names, as the field and parameterized comparisons read it. A self
 /// qualifier is the this, Me or self before a field, followed by the dot. A
@@ -452,12 +476,9 @@ type ParsedUnit =
       FieldOwner: string
       /// The types that declare each field its body names, where a type check settled it.
       FieldsDeclaredIn: Map<string, Set<string>>
-      Line: int
-      Column: int
-      EndLine: int
-      EndColumn: int
+      Span: SourceSpan
       /// Line ranges of named helpers inside it, measured as units of their own.
-      Helpers: (int * int) list
+      Helpers: LineRange list
       Params: int
       Private: bool
       /// Never a cleanup candidate: overrides, interface members, attributed or entry points.
@@ -487,6 +508,11 @@ type ParsedUnit =
       Term: Term option
       References: string list
       TestFacts: TestFacts option }
+
+    member x.Line = x.Span.Start.Line
+    member x.Column = x.Span.Start.Column
+    member x.EndLine = x.Span.End.Line
+    member x.EndColumn = x.Span.End.Column
 
 /// What a type check can settle that syntax alone guesses at.
 type Fact =
@@ -566,10 +592,7 @@ type FunctionMetrics =
       FieldOwner: string
       /// The types that declare each field its body names, where a type check settled it.
       FieldsDeclaredIn: Map<string, Set<string>>
-      Line: int
-      Column: int
-      EndLine: int
-      EndColumn: int
+      Span: SourceSpan
       Params: int
       Private: bool
       Pinned: bool
@@ -595,6 +618,11 @@ type FunctionMetrics =
       Term: Term option
       References: string list
       TestFacts: TestFacts option }
+
+    member x.Line = x.Span.Start.Line
+    member x.Column = x.Span.Start.Column
+    member x.EndLine = x.Span.End.Line
+    member x.EndColumn = x.Span.End.Column
 
 /// Facts that require the project, its configuration or its history.
 type FileContext =
@@ -709,8 +737,7 @@ type QueueEntry =
     { Kind: QueueKind
       Name: string
       Path: string
-      Line: int
-      EndLine: int
+      Lines: LineRange
       /// Metric name and value, in display order; absent metrics are left out.
       Metrics: (QueueMetric * float) list
       Changes: int option
@@ -718,6 +745,9 @@ type QueueEntry =
       Severity: Band
       Actions: string list
       Score: float }
+
+    member entry.Line = entry.Lines.FromLine
+    member entry.EndLine = entry.Lines.ToLine
 
 type HotspotEntry =
     { Path: string
@@ -745,14 +775,16 @@ type UnusualFile =
 type Place =
     { Path: string
       Name: string
-      Line: int
-      Column: int
-      EndLine: int
-      EndColumn: int }
+      Span: SourceSpan }
+
+    member x.Line = x.Span.Start.Line
+    member x.Column = x.Span.Start.Column
+    member x.EndLine = x.Span.End.Line
+    member x.EndColumn = x.Span.End.Column
 
 module Place =
     let ofFunction path (fn: FunctionMetrics) =
-        ({ Path = path; Name = fn.Name; Line = fn.Line; Column = fn.Column; EndLine = fn.EndLine; EndColumn = fn.EndColumn }: Place)
+        ({ Path = path; Name = fn.Name; Span = fn.Span }: Place)
 
 type Duplicate =
     { Distance: float
@@ -811,9 +843,6 @@ type Abstraction =
       /// The definitions it is used in.
       Sites: Place list }
 
-/// Source lines FromLine..ToLine, both included.
-type LineRange = { FromLine: int; ToLine: int }
-
 type ClonePartner =
     { Place: Place
       SharedWindows: int
@@ -869,7 +898,6 @@ type TestHistory =
 type TestCase =
     { Id: string
       Place: Place
-      Column: int
       Language: SourceLanguage
       /// xunit, nunit, mstest, expecto or fuchu, from its attributes or the file's imports.
       Framework: string option
@@ -885,6 +913,8 @@ type TestCase =
       Refers: Place list
       /// Its results in the test runs read, if any mention it.
       History: TestHistory option }
+
+    member test.Column = test.Place.Column
 
 /// Two tests that read alike: the cosine of their TF-IDF word vectors.
 type SimilarTests = { Similarity: float; A: TestCase; B: TestCase }

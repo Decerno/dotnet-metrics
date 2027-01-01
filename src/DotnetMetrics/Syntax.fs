@@ -131,7 +131,7 @@ let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dot
 /// The ignore markers among comments (line, column, text). A marker covers the
 /// widest of the extents (first line, last line) that start first after it,
 /// with nothing but blank and comment lines between.
-let ignoreMarkers (classes: LineClass array) (extents: (int * int) list) (comments: (int * int * string) seq) =
+let ignoreMarkers (classes: LineClass array) (extents: LineRange list) (comments: (int * int * string) seq) =
     let onlyGapsBetween a b =
         seq { a + 1 .. b - 1 } |> Seq.forall (fun l -> l < 1 || l > classes.Length || classes[l - 1] <> Code)
     comments
@@ -145,13 +145,12 @@ let ignoreMarkers (classes: LineClass array) (extents: (int * int) list) (commen
                     | [||] -> None
                     | names -> Some (Set.ofArray names)
                 else None
-            let following = extents |> List.filter (fun (s, _) -> s > line && onlyGapsBetween line s)
-            match following with
-            | [] -> Some { Line = line; Column = column; From = line + 1; To = line + 1; Rules = rules }
-            | _ ->
-                let start = following |> List.map fst |> List.min
-                let stop = following |> List.filter (fst >> (=) start) |> List.map snd |> List.max
-                Some { Line = line; Column = column; From = start; To = stop; Rules = rules })
+            let following = extents |> List.filter (fun r -> r.FromLine > line && onlyGapsBetween line r.FromLine)
+            let lines =
+                match following with
+                | [] -> { FromLine = line + 1; ToLine = line + 1 }
+                | _ -> following |> List.minBy (fun r -> r.FromLine, -r.ToLine)
+            Some { Position = { SourcePosition.Line = line; SourcePosition.Column = column }; Lines = lines; Rules = rules })
     |> List.ofSeq
 
 /// The class of each line from what each holds: code anywhere makes it code.

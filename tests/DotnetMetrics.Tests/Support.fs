@@ -4,6 +4,10 @@ open System.IO
 open Fuchu
 open DotnetMetrics
 
+let fixtureSpan (lines: LineRange) endColumn =
+    { SourceSpan.Start = { SourcePosition.Line = lines.FromLine; SourcePosition.Column = 1 }
+      SourceSpan.End = { SourcePosition.Line = lines.ToLine; SourcePosition.Column = endColumn } }
+
 /// Assertions on Fuchu's: Assert.Equal for equality, failtestf for the rest.
 /// Arguments run actual, then expected, then what the check is about.
 module Check =

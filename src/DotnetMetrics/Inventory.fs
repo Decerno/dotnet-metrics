@@ -26,11 +26,11 @@ let assertions isAssertion (calls: Invocation list) =
     let matched =
         calls
         |> List.filter isAssertion
-        |> List.distinctBy (fun c -> c.Start, c.End)
-    let inside (a: Invocation) (b: Invocation) = (a.Start, a.End) <> (b.Start, b.End) && b.Start <= a.Start && a.End <= b.End
+        |> List.distinctBy _.Span
+    let inside (a: Invocation) (b: Invocation) = b.Span.StrictlyContains a.Span
     matched
     |> List.filter (fun a -> not (matched |> List.exists (inside a)))
-    |> List.sortBy _.Start
+    |> List.sortBy _.Span.Start
     |> List.map _.Chain
 
 let private byAttribute =
@@ -81,7 +81,7 @@ let sleeps language (c: Invocation) =
 /// runner name, and assemblyOf the assembly a file builds into, for a runner
 /// that may put it before a test's id.
 /// A vacuous assertion doesn't count as one.
-let cases (patterns: string list) (refers: Map<string * int * int, Place list>) (history: SourceLanguage -> string -> TestHistory option) (assemblyOf: string -> string option) (files: FileMetrics list) : TestCase list =
+let cases (patterns: string list) (refers: Map<string * SourcePosition, Place list>) (history: SourceLanguage -> string -> TestHistory option) (assemblyOf: string -> string option) (files: FileMetrics list) : TestCase list =
     let isAssertion = isAssertion patterns
     [ for f in files do
           for fn in f.Functions do
@@ -91,7 +91,6 @@ let cases (patterns: string list) (refers: Map<string * int * int, Place list>) 
                   yield
                       { Id = t.Id
                         Place = Place.ofFunction f.Path fn
-                        Column = fn.Column
                         Language = f.Language
                         Framework = framework f.Language f.Imports t.Attributes
                         Traits = t.Traits
@@ -104,7 +103,7 @@ let cases (patterns: string list) (refers: Map<string * int * int, Place list>) 
                         TimeoutMs = t.TimeoutMs
                         SourceHash = Syntax.sourceHash t.Source
                         Source = t.Source
-                        Refers = Map.tryFind (f.Path, fn.Line, fn.Column) refers |> Option.defaultValue []
+                        Refers = Map.tryFind (f.Path, fn.Span.Start) refers |> Option.defaultValue []
                         History =
                           history f.Language t.Id
                           <|> (if t.AssemblyPrefixed then assemblyOf f.Path >>= fun a -> history f.Language (a + "." + t.Id) else None) } ]
@@ -113,18 +112,18 @@ let cases (patterns: string list) (refers: Map<string * int * int, Place list>) 
 /// A test's lint findings: empty, or else without an assertion; skipped
 /// without a reason; and calls that assert a constant or sleep.
 let private testLints isAssertion language path (fn: FunctionMetrics) (t: TestFacts) asserts =
-    let at (line, column) rule = Lint.finding path line column rule
-    [ if t.Empty then at (fn.Line, fn.Column) LintRule.EmptyTest
-      elif not asserts && not t.ChecksResult then at (fn.Line, fn.Column) LintRule.TestWithoutAssertion
-      if t.Skip = Some { Reason = None } then at (fn.Line, fn.Column) LintRule.SkippedWithoutReason
+    let at = Lint.finding path
+    [ if t.Empty then at fn.Span.Start LintRule.EmptyTest
+      elif not asserts && not t.ChecksResult then at fn.Span.Start LintRule.TestWithoutAssertion
+      if t.Skip = Some { Reason = None } then at fn.Span.Start LintRule.SkippedWithoutReason
       for c in t.Invocations do
-          if isAssertion c && vacuous language c then at c.Start LintRule.VacuousAssertion
-          if sleeps language c then at c.Start LintRule.SleepInTest ]
+          if isAssertion c && vacuous language c then at c.Span.Start LintRule.VacuousAssertion
+          if sleeps language c then at c.Span.Start LintRule.SleepInTest ]
     |> List.distinct
 
 /// The files with each test's lint findings added.
 let withTestLints (patterns: string list) (cases: TestCase list) (files: FileMetrics list) =
-    let asserting = cases |> List.filter (_.Assertions >> List.isEmpty >> not) |> List.map (fun c -> c.Place.Path, c.Place.Line, c.Column) |> Set.ofList
+    let asserting = cases |> List.filter (_.Assertions >> List.isEmpty >> not) |> List.map (fun c -> c.Place.Path, c.Place.Span.Start) |> Set.ofList
     let isAssertion = isAssertion patterns
     files
     |> List.map (fun f ->
@@ -132,6 +131,6 @@ let withTestLints (patterns: string list) (cases: TestCase list) (files: FileMet
             f.Functions
             |> List.collect (fun fn ->
                 match fn.TestFacts with
-                | Some t -> testLints (isAssertion f.Language) f.Language f.Path fn t (asserting.Contains (f.Path, fn.Line, fn.Column))
+                | Some t -> testLints (isAssertion f.Language) f.Language f.Path fn t (asserting.Contains (f.Path, fn.Span.Start))
                 | None -> [])
         if found.IsEmpty then f else { f with Lints = f.Lints @ found })

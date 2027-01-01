@@ -755,6 +755,10 @@ let private constructed (d: Declared) (t: SynType) =
     | [ name ] -> classCallee d name.idText
     | ids -> declaredClass d (declaredAt d (reversedNames ids)) |> Option.defaultValue Unknown
 
+let private sourceSpan (r: range) =
+    { SourceSpan.Start = { SourcePosition.Line = r.StartLine; SourcePosition.Column = r.StartColumn + 1 }
+      SourceSpan.End = { SourcePosition.Line = r.EndLine; SourcePosition.Column = r.EndColumn + 1 } }
+
 /// The names that label rather than refer: where record and anonymous record
 /// fields start, and where each name of an argument `name = value` starts with
 /// whether the callee takes it for a named argument rather than a comparison.
@@ -1666,8 +1670,7 @@ let rec private invocations (text: range -> string) (e: SynExpr) : Invocation li
                             Name = n
                             Arguments = arguments text args
                             Chain = collapse (text r)
-                            Start = r.StartLine, r.StartColumn + 1
-                            End = r.EndLine, r.EndColumn + 1 }
+                            Span = sourceSpan r }
                   | None -> () ]
             @ (others |> List.collect (invocations text))
         | SynExpr.Paren (expr = inner) when outer.IsSome -> within outer inner
@@ -2699,7 +2702,9 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
     let offset (p: pos) =
         let line = p.Line - 1
         if line < 0 || line >= ctx.LineStarts.Length then 0 else ctx.LineStarts[line] + p.Column
-    let spanOf (r: range) = offset r.Start, max 0 (offset r.End - offset r.Start)
+    let spanOf (r: range) =
+        let start = offset r.Start
+        ValueSome { OffsetSpan.Offset = start; OffsetSpan.Length = max 0 (offset r.End - start) }
     let effects = Effector (b, ctx.Known, ctx.Fields, ctx.Binders, locals, parameters, offset, body)
     /// Adds an expression's node and tells what its own code does.
     let enter (e: SynExpr) =
@@ -2707,8 +2712,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
         effects.Enter e
         node
     let leaf text (r: range) flags =
-        let start, length = spanOf r
-        let node = b.Add (start, length)
+        let node = b.Add (spanOf r)
         b.Finish (node, Terms.label text, 0, flags)
     /// The leaf of a name that may be a local's, which the expression e is, if it is one alone.
     let localLeaf (e: SynExpr option) (i: Ident) flags =
@@ -2736,7 +2740,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
         let left = names |> List.map label |> Set.ofList
         let shadows = left |> Set.exists (fun l -> b.Uses (l, node) > (names |> List.filter (label >> (=) l) |> List.length))
         if not (left.IsEmpty || shadows || hasArgs binding) && (Set.intersect left captured).IsEmpty then
-            b.Span (node, start, offset binding.RangeOfBindingWithRhs.End - start)
+            b.Span (node, { OffsetSpan.Offset = start; OffsetSpan.Length = offset binding.RangeOfBindingWithRhs.End - start })
             b.Mark (node, TermFlags.Declares)
             for struct (i, _, _, _) in names do b.Mark (i, TermFlags.Outlives)
     let ordinary = { Position = HolePosition.Fixed; Sequence = SequenceKind.Statements }
@@ -2810,8 +2814,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
     and structural context (r: range option) (o: obj) =
         let elements = context.Sequence = SequenceKind.Elements
         let hole = context.Position = HolePosition.Replaceable
-        let start, length = r |> Option.map spanOf |> Option.defaultValue (0, 0)
-        let node = b.Add (start, length)
+        let node = b.Add (match r with Some range -> spanOf range | None -> ValueNone)
         match o with
         | :? SynExpr as e -> effects.Enter e
         | :? SynBinding as binding -> effects.Bind binding
@@ -2906,7 +2909,7 @@ let private termOf (ctx: Context) (locals: Set<string>) (parameters: SynPat list
                 else true
         (caseOf v).Read v |> Array.forall said
     try
-        let top = b.Add (0, 0)
+        let top = b.Add ValueNone
         build replaceable body |> ignore
         b.Finish (top, Terms.label Terms.bodyText, 1, TermFlags.None)
         let t = Canonical.apply rewrites b.Term
@@ -3032,11 +3035,8 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
       Container = container
       FieldOwner = ctx.Fields.Owner
       FieldsDeclaredIn = Map.empty
-      Line = r.StartLine
-      Column = r.StartColumn + 1
-      EndLine = r.EndLine
-      EndColumn = r.EndColumn + 1
-      Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
+      Span = sourceSpan r
+      Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
       Params = paramCount b
       Private = (visibility = Visibility.Private)
       Pinned = not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
@@ -3204,11 +3204,8 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Container = container
           FieldOwner = ctx.Fields.Owner
           FieldsDeclaredIn = Map.empty
-          Line = r.StartLine
-          Column = r.StartColumn + 1
-          EndLine = r.EndLine
-          EndColumn = r.EndColumn + 1
-          Helpers = helperRanges |> List.map (fun h -> h.StartLine, h.EndLine)
+          Span = sourceSpan r
+          Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
           Params = 0
           Private = false
           Pinned = true
@@ -3466,7 +3463,7 @@ let rec private members ctx container (ms: SynMemberDefn list) =
                           Term = Terms.merge <!> g.Term <*> s.Term <|> g.Term <|> s.Term
                           References = g.References @ s.References } ]
                 | units -> units
-                |> List.map (fun u -> { u with Line = r.StartLine; Column = r.StartColumn + 1; EndLine = r.EndLine; EndColumn = r.EndColumn + 1 })
+                |> List.map (fun u -> { u with Span = sourceSpan r })
             { empty with Units = property @ (accessors |> List.collect List.tail) }
         | SynMemberDefn.Interface (members = Some ms) ->
             let inner = members ctx container ms
@@ -3713,7 +3710,7 @@ let private lineComments (lines: string array) (lexemes: Lexeme list) =
         else None)
 
 let private lints path (nodes: obj seq) =
-    let at rule (r: range) = Lint.finding path r.StartLine (r.StartColumn + 1) rule
+    let at rule (r: range) = Lint.finding path (sourceSpan r).Start rule
     let isBool =
         function
         | SynExpr.Const (SynConst.Bool _, _) -> true
@@ -3739,7 +3736,7 @@ let private lints path (nodes: obj seq) =
         && (match result with SynExpr.Const (SynConst.Unit, _) -> true | _ -> false)
     let complex (c: SynExpr) =
         match logicalCount c with
-        | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path c.Range.StartLine (c.Range.StartColumn + 1) count ]
+        | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path (sourceSpan c.Range).Start count ]
         | _ -> []
     [ for o in nodes do
               match o with
@@ -3791,8 +3788,8 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
             let first = ls |> List.minBy _.Token.Column
             line, first.Token.Column, lines[line - 1].Substring (first.Token.Column - 1))
     let extents =
-        let fromUnits = collected.Units |> List.map (fun u -> u.Line, u.EndLine)
-        let fromTop = collected.Top |> List.map (fun e -> e.Range.StartLine, e.Range.EndLine)
+        let fromUnits = collected.Units |> List.map _.Span.Lines
+        let fromTop = collected.Top |> List.map (fun e -> (sourceSpan e.Range).Lines)
         fromUnits @ fromTop
     { Namespaces = collected.Namespaces |> List.filter ((<>) "") |> List.distinct
       Imports = collected.Imports |> List.distinct

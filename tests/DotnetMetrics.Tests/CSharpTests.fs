@@ -152,7 +152,7 @@ let tests =
         }
         test "ignore markers cover the next member" {
             let file = csharp "class A\n{\n    // dotnet-metrics:ignore cyclomatic\n    void M()\n    {\n    }\n}\n"
-            Check.equal file.Ignores [ { Line = 3; Column = 5; From = 4; To = 6; Rules = Some (set [ "cyclomatic" ]) } ] ""
+            Check.equal file.Ignores [ { Position = { SourcePosition.Line = 3; SourcePosition.Column = 5 }; Lines = { FromLine = 4; ToLine = 6 }; Rules = Some (set [ "cyclomatic" ]) } ] ""
         }
         test "a comment that only mentions the marker is none" {
             Check.isEmpty (csharp "class A\n{\n    // see dotnet-metrics:ignore\n    void M() { }\n}\n").Ignores ""
