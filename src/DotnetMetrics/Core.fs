@@ -47,9 +47,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Locs = locs
       CompressedSize = Compression.sizeOf u.Tokens
       Maintainability = scopeIndex h.Volume (float cc) (float locs.Sloc) locs
-      FanIn = None
-      FanOut = None
-      Reach = None
+      CallCounts = None
       Tokens = u.Tokens
       BodyTokens = u.BodyTokens
       Forwards = u.Forwards

@@ -151,7 +151,7 @@ let tests =
             let r = Core.analyzeFiles [ "A.vb", source ] Core.defaultOptions
             Check.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "A.Stale" ] "HELPER() calls Helper"
             let helper = r.Files.Head |> unitNamed "Helper"
-            Check.equal helper.FanIn (Some 1) ""
+            Check.equal (helper.CallCounts |> Option.map _.FanIn) (Some 1) ""
         }
         test "generated VB is left out by its header comment or its name" {
             let r =
@@ -186,7 +186,7 @@ let tests =
                     Core.defaultOptions
             Check.equal r.Edges [ "Invoice.vb", "Tax.cs" ] "Imports shop reaches namespace Shop"
             let apply = r.Files |> List.find (fun f -> f.Path = "Tax.cs") |> unitNamed "Apply"
-            Check.equal apply.FanIn (Some 1) ""
+            Check.equal (apply.CallCounts |> Option.map _.FanIn) (Some 1) ""
             Check.equal (r.Cleanup.UnusedPublic |> List.map _.Name) [ "Invoice.Total" ] "apply counts as a use of Apply; nothing calls Total"
         }
         test "a project mixing VB and C# couples across languages" {
@@ -197,7 +197,7 @@ let tests =
                     Core.defaultOptions
             Check.equal r.Edges [ "Invoice.vb", "Tax.cs" ] ""
             let apply = r.Files |> List.find (fun f -> f.Path = "Tax.cs") |> unitNamed "Apply"
-            Check.equal apply.FanIn (Some 1) ""
+            Check.equal (apply.CallCounts |> Option.map _.FanIn) (Some 1) ""
         }
         test "a new exception thrown in a Catch passes on the caught one" {
             let rules handler = ruleNames (vb ("Imports System\nClass A\n    Sub F()\n        Try\n            F()\n        " + handler + "\n        End Try\n    End Sub\nEnd Class\n"))

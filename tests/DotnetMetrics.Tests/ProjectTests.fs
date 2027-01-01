@@ -50,7 +50,7 @@ let tests =
         test "the call graph resolves by name and container" {
             let r = analyze true
             let apply = r.Files |> List.find (fun f -> f.Path = "src/Billing/Tax.cs") |> unitNamed "Apply"
-            Check.equal (apply.FanIn, apply.Reach) (Some 1, Some 2) "Total calls it, and Charge calls Total"
+            Check.equal (apply.CallCounts |> Option.map (fun c -> c.FanIn, c.Reach)) (Some (1, 2)) "Total calls it, and Charge calls Total"
         }
         test "tests are measured but never queued or unused" {
             let r = analyze true
