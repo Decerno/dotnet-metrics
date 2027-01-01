@@ -102,7 +102,7 @@ let annotate (files: FileMetrics list) =
 type TestLinks =
     { /// For each test, by path, line and column, the production functions it
       /// refers to, itself or through other test code.
-      Refers: Map<string * int * int, Place list>
+      Refers: Map<string * SourcePosition, Place list>
       /// Production functions no test, setup or teardown reaches at any
       /// distance; empty when there are no tests. Operators, finalizers,
       /// indexers, constructors not named after their type and pinned
@@ -191,7 +191,7 @@ let testLinks (files: FileMetrics list) =
         tests
         |> List.map (fun t ->
             let fn = fnAt t
-            (fs[t.File].Path, fn.Line, fn.Column), linked (t :: fixturesOf t))
+            (fs[t.File].Path, fn.Span.Start), linked (t :: fixturesOf t))
         |> Map.ofList
       Unreached =
         if tests.IsEmpty then []

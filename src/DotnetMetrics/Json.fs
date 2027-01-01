@@ -173,7 +173,7 @@ let private testCase (c: TestCase) =
           "path", str c.Place.Path
           "name", str c.Place.Name
           "line", int' c.Place.Line
-          "column", int' c.Column
+          "column", int' c.Place.Column
           "end_line", int' c.Place.EndLine
           "language", str c.Language.Id
           "framework", optStr c.Framework
@@ -378,8 +378,7 @@ module private Findings =
                     { Kind = baselineKind kind
                       Name = name
                       Path = path
-                      Line = line
-                      EndLine = endLine
+                      Lines = { FromLine = line; ToLine = endLine }
                       Metrics = metrics
                       Changes = None
                       Violations = []

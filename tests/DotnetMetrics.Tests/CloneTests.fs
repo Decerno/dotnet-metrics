@@ -17,7 +17,7 @@ let private bodyOf path name source =
 
 let private range a b = { FromLine = a; ToLine = b }
 
-let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }
+let private place path line endLine = { Path = path; Name = $"{path}:{line}"; Span = fixtureSpan { FromLine = line; ToLine = endLine } 2 }
 
 /// A token standing for a line of code that names something.
 let private token line text = { Line = line; Text = text; Window = WindowKind.Content; Role = BodyRole.Other }

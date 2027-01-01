@@ -229,7 +229,12 @@ type Builder () =
         if i >= 0 then i else ~~~i
     let place node p = placements[node] <- placements[node] ||| p
 
-    member _.Add (start: int, length: int) =
+    /// Synthetic nodes have no source. Only the compact arrays encode them as zeroes.
+    member _.Add (span: OffsetSpan voption) =
+        let struct (start, length) =
+            match span with
+            | ValueSome s -> struct (s.Offset, s.Length)
+            | ValueNone -> struct (0, 0)
         labels.Add 0
         children.Add 0
         flags.Add TermFlags.None
@@ -314,9 +319,9 @@ type Builder () =
     /// Marks a finished node as f too.
     member _.Mark (node: int, f: TermFlags) = flags[node] <- flags[node] ||| f
 
-    member _.Span (node: int, start: int, length: int) =
-        starts[node] <- start
-        lengths[node] <- length
+    member _.Span (node: int, span: OffsetSpan) =
+        starts[node] <- span.Offset
+        lengths[node] <- span.Length
 
     /// The locals from a node on: each one's node, label, start, and whether it is declared there.
     member _.Locals (from: int) =

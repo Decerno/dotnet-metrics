@@ -11,7 +11,7 @@ let private average (xs: float list) = if xs.IsEmpty then None else Some (List.a
 /// The lines a definition's named helpers span, which are theirs; its first
 /// line stays its own.
 let private helperLines (u: ParsedUnit) =
-    u.Helpers |> List.collect (fun (s, e) -> [ max s (u.Line + 1) .. e ]) |> Set.ofList
+    u.Helpers |> List.collect (fun lines -> [ max lines.FromLine (u.Line + 1) .. lines.ToLine ]) |> Set.ofList
 
 let private unitLocs (u: ParsedUnit) (classes: LineClass array) =
     let theirs = helperLines u
@@ -31,10 +31,7 @@ let private functionMetrics (classes: LineClass array) (u: ParsedUnit) : Functio
       Container = u.Container
       FieldOwner = u.FieldOwner
       FieldsDeclaredIn = u.FieldsDeclaredIn
-      Line = u.Line
-      Column = u.Column
-      EndLine = u.EndLine
-      EndColumn = u.EndColumn
+      Span = u.Span
       Params = u.Params
       Private = u.Private
       Pinned = u.Pinned

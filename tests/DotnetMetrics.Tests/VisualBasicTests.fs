@@ -113,7 +113,7 @@ let tests =
         }
         test "ignore markers in VB comments" {
             let file = vb "Class A\n    ' dotnet-metrics:ignore cyclomatic\n    Sub M()\n    End Sub\nEnd Class\n"
-            Check.equal (file.Ignores |> List.map (fun m -> m.From, m.To, m.Rules)) [ 3, 4, Some (set [ "cyclomatic" ]) ] ""
+            Check.equal (file.Ignores |> List.map (fun m -> m.Lines.FromLine, m.Lines.ToLine, m.Rules)) [ 3, 4, Some (set [ "cyclomatic" ]) ] ""
         }
         test "+= in a loop is string concatenation only when it adds a string" {
             let rules body = ruleNames (vb ("Class A\n    Sub F(xs As Integer())\n        Dim n = 0\n        Dim s = \"\"\n        For Each x In xs\n            " + body + "\n        Next\n    End Sub\nEnd Class\n"))

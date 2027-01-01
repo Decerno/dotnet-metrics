@@ -41,13 +41,13 @@ let private union (a: Effects) (b: Effects) =
 /// A term of a scope holding the binder x, an inner scope binding x again, and uses of x around it.
 let private shadowing () =
     let b = Terms.Builder ()
-    let leaf start flags = b.Finish (b.Add (start, 1), local "x", 0, flags)
-    let top = b.Add (0, 100)
+    let leaf start flags = b.Finish (b.Add (ValueSome { OffsetSpan.Offset = start; OffsetSpan.Length = 1 }), local "x", 0, flags)
+    let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
     leaf 0 TermFlags.Local
-    let scope = b.Add (10, 50)
+    let scope = b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 50 })
     leaf 10 (TermFlags.Local ||| TermFlags.Binder)
     leaf 20 TermFlags.Local
-    let inner = b.Add (30, 20)
+    let inner = b.Add (ValueSome { OffsetSpan.Offset = 30; OffsetSpan.Length = 20 })
     leaf 30 (TermFlags.Local ||| TermFlags.Binder)
     leaf 40 TermFlags.Local
     b.Finish (inner, Terms.label "Inner", 2, TermFlags.Scope)
@@ -402,10 +402,10 @@ let tests =
         }
         test "what a front end tells of a node lands on it, its local resolved" {
             let b = Terms.Builder ()
-            let top = b.Add (0, 100)
-            b.Finish (b.Add (0, 1), local "o", 0, TermFlags.Local ||| TermFlags.Binder ||| TermFlags.Outlives)
-            let call = b.Add (10, 20)
-            b.Finish (b.Add (10, 1), local "o", 0, TermFlags.Local)
+            let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 1 }), local "o", 0, TermFlags.Local ||| TermFlags.Binder ||| TermFlags.Outlives)
+            let call = b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 20 })
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 1 }), local "o", 0, TermFlags.Local)
             b.Tell (Access.Mutates, Terms.LocalAt 10)
             b.Tell (Access.Mutates, Terms.Instance)
             b.Tell (Access.Reads, Terms.Outside (Terms.label "Total"))
@@ -419,15 +419,15 @@ let tests =
         }
         test "exits reach every node above, unless a node contains the exits" {
             let b = Terms.Builder ()
-            let top = b.Add (0, 100)
-            let lambda = b.Add (0, 50)
-            let inner = b.Add (0, 10)
+            let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
+            let lambda = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 50 })
+            let inner = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 10 })
             b.Exit Exits.Leaves
             b.Finish (inner, Terms.label "Return", 0, TermFlags.None)
             Check.equal b.Exiting Exits.Leaves "before it is contained"
             b.Contain Exits.Leaves
             b.Finish (lambda, Terms.label "Lambda", 1, TermFlags.None)
-            let thrown = b.Add (60, 10)
+            let thrown = b.Add (ValueSome { OffsetSpan.Offset = 60; OffsetSpan.Length = 10 })
             b.Exit Exits.Throws
             b.Finish (thrown, Terms.label "Throw", 0, TermFlags.None)
             b.Finish (top, Terms.label "Top", 2, TermFlags.None)
@@ -436,15 +436,15 @@ let tests =
         }
         test "unseen code mutates every place read under it, short of what Naming or OutOfReach keeps out" {
             let b = Terms.Builder ()
-            let top = b.Add (0, 100)
-            let call = b.Add (0, 50)
+            let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
+            let call = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 50 })
             b.Conduct Unseen
-            b.Finish (b.Add (2, 1), local "o", 0, TermFlags.Local)
-            let named = b.Add (10, 10)
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 2; OffsetSpan.Length = 1 }), local "o", 0, TermFlags.Local)
+            let named = b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 10 })
             b.Conduct Naming
-            b.Finish (b.Add (12, 1), local "n", 0, TermFlags.Local)
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 12; OffsetSpan.Length = 1 }), local "n", 0, TermFlags.Local)
             b.Finish (named, Terms.label "Nameof", 1, TermFlags.None)
-            let body = b.Add (30, 10)
+            let body = b.Add (ValueSome { OffsetSpan.Offset = 30; OffsetSpan.Length = 10 })
             b.Tell (Access.Reads, Terms.Outside (Terms.label "Total"))
             b.Finish (body, Terms.label "Body", 0, TermFlags.None)
             b.OutOfReach body
@@ -457,13 +457,13 @@ let tests =
         }
         test "unseen code above a lambda reaches what the lambda reads, but the lambda's own statements don't take its mutations" {
             let b = Terms.Builder ()
-            let top = b.Add (0, 100)
-            let call = b.Add (0, 50)
+            let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
+            let call = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 50 })
             b.Conduct Unseen
-            let lambda = b.Add (5, 40)
+            let lambda = b.Add (ValueSome { OffsetSpan.Offset = 5; OffsetSpan.Length = 40 })
             b.RunsLater ()
-            let statement = b.Add (10, 5)
-            b.Finish (b.Add (10, 1), local "o", 0, TermFlags.Local)
+            let statement = b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 5 })
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 1 }), local "o", 0, TermFlags.Local)
             b.Finish (statement, Terms.label "Statement", 1, TermFlags.None)
             b.Finish (lambda, Terms.label "Lambda", 1, TermFlags.None)
             b.Finish (call, Terms.label "Call", 1, TermFlags.None)
@@ -475,19 +475,19 @@ let tests =
         }
         test "what code run later writes outside itself, any unseen code may write" {
             let b = Terms.Builder ()
-            let top = b.Add (0, 100)
-            b.Finish (b.Add (0, 1), local "count", 0, TermFlags.Local ||| TermFlags.Binder ||| TermFlags.Outlives)
-            let lambda = b.Add (10, 20)
+            let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 1 }), local "count", 0, TermFlags.Local ||| TermFlags.Binder ||| TermFlags.Outlives)
+            let lambda = b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 20 })
             b.RunsLater ()
-            b.Finish (b.Add (12, 1), local "y", 0, TermFlags.Local ||| TermFlags.Binder)
-            let step = b.Add (15, 10)
-            b.Finish (b.Add (15, 5), local "count", 0, TermFlags.Local)
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 12; OffsetSpan.Length = 1 }), local "y", 0, TermFlags.Local ||| TermFlags.Binder)
+            let step = b.Add (ValueSome { OffsetSpan.Offset = 15; OffsetSpan.Length = 10 })
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 15; OffsetSpan.Length = 5 }), local "count", 0, TermFlags.Local)
             b.Tell (Access.Rebinds, Terms.LocalAt 15)
-            b.Finish (b.Add (21, 1), local "y", 0, TermFlags.Local)
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 21; OffsetSpan.Length = 1 }), local "y", 0, TermFlags.Local)
             b.Tell (Access.Rebinds, Terms.LocalAt 21)
             b.Finish (step, Terms.label "Step", 2, TermFlags.None)
             b.Finish (lambda, Terms.label "Lambda", 2, TermFlags.Scope)
-            let call = b.Add (40, 10)
+            let call = b.Add (ValueSome { OffsetSpan.Offset = 40; OffsetSpan.Length = 10 })
             b.Conduct Unseen
             b.Finish (call, Terms.label "Call", 0, TermFlags.None)
             b.Finish (top, Terms.label "Top", 3, TermFlags.None)
@@ -496,9 +496,9 @@ let tests =
         }
         test "a local named at a node is the one in sight there" {
             let b = Terms.Builder ()
-            let top = b.Add (0, 100)
-            b.Finish (b.Add (0, 1), local "count", 0, TermFlags.Local ||| TermFlags.Binder)
-            let helper = b.Add (10, 20)
+            let top = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 100 })
+            b.Finish (b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 1 }), local "count", 0, TermFlags.Local ||| TermFlags.Binder)
+            let helper = b.Add (ValueSome { OffsetSpan.Offset = 10; OffsetSpan.Length = 20 })
             b.Tell (Access.Rebinds, Terms.LocalNamed (local "count"))
             b.Tell (Access.Rebinds, Terms.LocalNamed (local "other"))
             b.Finish (helper, Terms.label "Helper", 0, TermFlags.None)
@@ -508,8 +508,8 @@ let tests =
         }
         test "nodes are finished innermost first" {
             let b = Terms.Builder ()
-            let outer = b.Add (0, 10)
-            b.Add (0, 5) |> ignore
+            let outer = b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 10 })
+            b.Add (ValueSome { OffsetSpan.Offset = 0; OffsetSpan.Length = 5 }) |> ignore
             Check.throws (fun () -> b.Finish (outer, Terms.label "Top", 1, TermFlags.None)) ""
         }
         test "a rewrite keeps each local's reads at its leaf" {

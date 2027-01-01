@@ -36,9 +36,9 @@ let private levelList = levels |> List.map _.Key |> intercalate ", "
 let private ruleKeys = rules |> List.map (fun r -> r.Id.Key, r.Id) |> Map.ofList
 let private levelKeys = levels |> List.map (fun l -> l.Key, l) |> Map.ofList
 
-let finding path line column ruleId =
+let finding path position ruleId =
     let r = byId[ruleId]
-    { Path = path; Line = line; Column = column; Rule = ruleId; Message = r.Message; Level = r.Level }
+    { Path = path; Position = position; Rule = ruleId; Message = r.Message; Level = r.Level }
 
 /// Decode external names once, reporting every invalid entry.
 let parseLevels (linters: Map<string, string>) =
@@ -62,8 +62,8 @@ let withLevels (linters: Map<LintRule, LintLevel>) (findings: LintFinding seq) =
 let conditionLimit = 4
 
 /// A complex-condition finding that names its count.
-let complexCondition path line column count =
-    { finding path line column LintRule.ComplexCondition with Message = $"Condition with {count} logical operators: split it or name its parts" }
+let complexCondition path position count =
+    { finding path position LintRule.ComplexCondition with Message = $"Condition with {count} logical operators: split it or name its parts" }
 
 let private stringLiteral = System.Text.RegularExpressions.Regex "\"(?:[^\"\\\\]|\\\\.)*\""
 
@@ -107,6 +107,6 @@ let commentedOutCode path (looksLikeCode: string -> bool) (comments: (int * int 
           let lines = run |> List.map (fun (_, _, text) -> text) |> List.filter (System.String.IsNullOrWhiteSpace >> not)
           let code = lines |> List.filter looksLikeCode |> List.length
           match run with
-          | (line, column, _) :: _ when code > 0 && code * 2 >= lines.Length -> yield finding path line column LintRule.CommentedOutCode
+          | (line, column, _) :: _ when code > 0 && code * 2 >= lines.Length -> yield finding path { SourcePosition.Line = line; SourcePosition.Column = column } LintRule.CommentedOutCode
           | _ -> () ]
 

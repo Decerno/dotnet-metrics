@@ -9,7 +9,7 @@ let private files = [ "src/A.cs", "class A { int M(int x) { return x + 1; } }\n"
 
 let private analyzed abstractions = Core.analyzeFiles files { Core.defaultOptions with Abstractions = abstractions }
 
-let private site name line = { Path = "src/A.cs"; Name = name; Line = line; Column = 1; EndLine = line + 2; EndColumn = 2 }
+let private site name line = { Path = "src/A.cs"; Name = name; Span = fixtureSpan { FromLine = line; ToLine = line + 2 } 2 }
 
 let private found =
     { Pattern = "Guard(?a, nameof(?a))"
@@ -127,7 +127,7 @@ let private copies (lead: string) (group: string) times =
 
 /// The shared runs of two methods made by copies, only the search timed.
 let private runsOfCopies (a: Term * string) (b: Term * string) =
-    let place path (_, source: string) = { Path = path; Name = path; Line = 1; Column = 1; EndLine = source.Split('\n').Length; EndColumn = 1 }
+    let place path (_, source: string) = { Path = path; Name = path; Span = fixtureSpan { FromLine = 1; ToLine = source.Split('\n').Length } 1 }
     let lines (_, source: string) = [ { FromLine = 1; ToLine = source.Split('\n').Length } ]
     let seed: StatementRuns.Seed = { A = place "A.cs" a; ALines = lines a; B = place "B.cs" b; BLines = lines b }
     let units = [| place "A.cs" a, fst a; place "B.cs" b, fst b |]

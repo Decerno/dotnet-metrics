@@ -1222,7 +1222,7 @@ let private rewrites =
 let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal: string -> SyntaxNode -> bool) (named: SyntaxNode -> string -> int -> Named) (bodies: SyntaxNode list) =
     let b = Terms.Builder ()
     let leaf text (t: SyntaxToken) flags =
-        let node = b.Add (t.SpanStart, t.Span.Length)
+        let node = b.Add (offsetSpan t.Span)
         b.Finish (node, Terms.label text, 0, flags)
     // names local functions use: the term leaves them out, so a local they
     // capture would look unused
@@ -1321,13 +1321,13 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
         match n with
         | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
         | :? MemberAccessExpressionSyntax as m when m.Expression.IsKind SyntaxKind.ThisExpression && (m.Name :? IdentifierNameSyntax) ->
-            let node = b.Add (at.SpanStart, at.Span.Length)
+            let node = b.Add (offsetSpan at.Span)
             let name = m.Name.Identifier.ValueText
             outside m m.Name
             b.Finish (node, Terms.label (Terms.labelOf (string SyntaxKind.IdentifierName) name), 0, hole)
         | :? IdentifierNameSyntax as i when locals.Contains i.Identifier.ValueText && not (memberName n) && not (SyntaxFacts.IsInNamespaceOrTypeContext i) ->
             let name = i.Identifier.ValueText
-            let node = b.Add (i.Identifier.SpanStart, i.Identifier.Span.Length)
+            let node = b.Add (offsetSpan i.Identifier.Span)
             if not (isLocal name i) then
                 let meaning = named i name 0
                 b.NamesMember (node, targetOf name meaning)
@@ -1340,7 +1340,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
         | _ ->
             let declared = binderToken n
             let words = System.Text.StringBuilder (n.Kind().ToString ())
-            let node = b.Add (at.SpanStart, at.Span.Length)
+            let node = b.Add (offsetSpan at.Span)
             let mutable count = 0
             let helpersBefore = helpers
             let left = leftBehind.Count
@@ -1377,7 +1377,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
                     let child = c.AsNode ()
                     if child :? LocalFunctionStatementSyntax then
                         helpers <- helpers + 1
-                        let barrier = b.Add (child.SpanStart, child.Span.Length)
+                        let barrier = b.Add (offsetSpan child.Span)
                         // whoever calls it may run its writes to this and the locals it captures
                         b.RunsLater ()
                         b.Tell (Access.Mutates, Terms.Instance)
@@ -1442,7 +1442,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
                     b.Mark (node, TermFlags.Declares)
                     for struct (i, _) in binders do b.Mark (i, TermFlags.Outlives)
             | _ -> ()
-    let top = b.Add (0, 0)
+    let top = b.Add ValueNone
     for body in bodies do build body body
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
     Canonical.apply rewrites b.Term
@@ -1485,11 +1485,8 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
             |> Seq.groupBy fst
             |> Seq.map (fun (name, all) -> name, all |> Seq.map snd |> Set.unionMany)
             |> Map.ofSeq
-      Line = startLine n
-      Column = startColumn n
-      EndLine = endLine n
-      EndColumn = endColumn n
-      Helpers = helpers |> List.map (fun h -> startLine h, endLine h)
+      Span = sourceSpan n
+      Helpers = helpers |> List.map (fun h -> (sourceSpan h).Lines)
       Params = paramCount n
       Private = isPrivate n
       Pinned = pinned n name
@@ -1638,7 +1635,7 @@ let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.map (fun c -> c, logicalCount c) with
-          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startLine c) (startColumn c) count
+          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (sourceSpan c).Start count
           | _ -> ()
           match n with
           | :? CatchClauseSyntax as c when not (isNull c.Block) && c.Block.Statements.Count = 0 && not (hasComment c.Block.CloseBraceToken) && not (hasComment c.Block.OpenBraceToken) ->
@@ -1707,7 +1704,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let extents =
         root.DescendantNodes ()
         |> Seq.filter (fun n -> n :? MemberDeclarationSyntax || n :? StatementSyntax)
-        |> Seq.map (fun n -> startLine n, endLine n)
+        |> Seq.map (fun n -> (sourceSpan n).Lines)
         |> List.ofSeq
     let comments =
         trivia

@@ -62,7 +62,7 @@ let tests =
                 let names = [ for i in 1 .. 20 -> $"UpdateProductDetailsForStore{i}WithLatestInformationFromSupplier{101 - i}" ]
                 let reordered = names |> List.chunkBySize 2 |> List.rev |> List.concat
                 let definition path tokens : Compression.Unit =
-                    { Place = { Path = path; Name = "Update"; Line = 1; Column = 1; EndLine = 10; EndColumn = 2 }
+                    { Place = { Path = path; Name = "Update"; Span = fixtureSpan { FromLine = 1; ToLine = 10 } 2 }
                       Language = SourceLanguage.CSharp
                       Tokens = tokens @ tokens }
                 let a, b = definition "a.cs" names, definition "b.cs" reordered
@@ -111,7 +111,7 @@ let tests =
             }
             test "near-duplicates pair copies, not containment" {
                 let body = [ for i in 1 .. 80 -> $"tok{i % 13}" ]
-                let unit path line endLine tokens = { Compression.Place = { Path = path; Name = $"f{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }; Compression.Language = SourceLanguage.CSharp; Compression.Tokens = tokens }
+                let unit path line endLine tokens = { Compression.Place = { Path = path; Name = $"f{line}"; Span = fixtureSpan { FromLine = line; ToLine = endLine } 2 }; Compression.Language = SourceLanguage.CSharp; Compression.Tokens = tokens }
                 let found = Compression.nearDuplicates [ unit "a.cs" 1 9 body; unit "b.cs" 1 9 (body @ [ "x" ]); unit "a.cs" 2 4 body ] 0.35 (fun _ -> 40)
                 Check.isNonEmpty found ""
                 Check.isFalse (found |> List.exists (fun d -> d.A.Path = "a.cs" && d.B.Path = "a.cs")) "one inside the other is no pair"
@@ -189,7 +189,7 @@ let tests =
         ]
         testList "baseline" [
             let entry name score =
-                { Kind = QueueKind.Definition DefinitionKind.Method; Name = name; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = [ QueueMetric.Checked FunctionRule.Cyclomatic, score ]; Changes = None
+                { Kind = QueueKind.Definition DefinitionKind.Method; Name = name; Path = "a.cs"; Lines = { FromLine = 1; ToLine = 2 }; Metrics = [ QueueMetric.Checked FunctionRule.Cyclomatic, score ]; Changes = None
                   Violations = []; Severity = Warning; Actions = []; Score = score }
             test "fixed, improved, worse, new, unchanged" {
                 let before = [ entry "gone" 1.0; entry "better" 5.0; entry "worse" 2.0; entry "same" 3.0 ]
@@ -202,7 +202,7 @@ let tests =
                 Check.equal s.Unchanged 1 ""
                 Check.equal s.Improved.Head.Changed [ QueueMetric.Checked FunctionRule.Cyclomatic, (5.0, 4.0) ] ""
             }
-            let at line score = { entry "M" score with Line = line }
+            let at line score = { entry "M" score with Lines = { FromLine = line; ToLine = 2 } }
             test "overloads pair by line, not by rank" {
                 let before = [ at 10 10.0; at 20 5.0 ]
                 let s = Baseline.compareQueues before [ at 20 6.0; at 10 3.0 ] None

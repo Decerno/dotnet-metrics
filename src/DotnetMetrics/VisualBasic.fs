@@ -992,7 +992,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
         | _ -> false
     let label (kind: string) = "vb:" + kind
     let leaf (t: SyntaxToken) flags =
-        let node = b.Add (t.SpanStart, t.Span.Length)
+        let node = b.Add (offsetSpan t.Span)
         b.Finish (node, Terms.label (Terms.localText (lower t.ValueText)), 0, TermFlags.Local ||| flags)
     // in the statement being built: bare throws with no catch of their own,
     // and members of a With's target, as .Name, with no With of their own
@@ -1005,14 +1005,14 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
         match n with
         | :? ParenthesizedExpressionSyntax as p -> build at p.Expression
         | :? CallStatementSyntax as c ->
-            let node = b.Add (at.SpanStart, at.Span.Length)
+            let node = b.Add (offsetSpan at.Span)
             let before = targets
             build c.Invocation c.Invocation |> ignore
             let root = if targets > before then TermFlags.None else TermFlags.Root
             b.Finish (node, Terms.label (label (string SyntaxKind.ExpressionStatement)), 1, root ||| TermFlags.Wrapper)
             false
         | :? MemberAccessExpressionSyntax as m when (m.Expression :? MeExpressionSyntax) && (m.Name :? IdentifierNameSyntax) ->
-            let node = b.Add (at.SpanStart, at.Span.Length)
+            let node = b.Add (offsetSpan at.Span)
             b.Finish (node, Terms.label (Terms.labelOf (label (string SyntaxKind.IdentifierName)) (lower m.Name.Identifier.ValueText)), 0, hole)
             false
         | :? IdentifierNameSyntax as i when isLocal n ->
@@ -1022,7 +1022,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
             leaf m.Identifier TermFlags.Binder
             false
         | _ ->
-            let node = b.Add (at.SpanStart, at.Span.Length)
+            let node = b.Add (offsetSpan at.Span)
             let throwsBefore, targetsBefore = rethrows, targets
             // the part of a With or ?. the rest reads its target from
             let target: SyntaxNode =
@@ -1095,7 +1095,7 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
             | _ -> ()
             jump
     and block (statements: StatementSyntax seq) =
-        let node = b.Add (0, 0)
+        let node = b.Add ValueNone
         let mutable count = 0
         let mutable jump = false
         let mutable first, past = 0, 0
@@ -1105,10 +1105,10 @@ let private termOf (calls: Calls) (locals: Set<string>) (n: SyntaxNode) =
                 past <- s.Span.End
                 jump <- build s s || jump
                 count <- count + 1
-        b.Span (node, first, past - first)
+        if count > 0 then b.Span (node, { OffsetSpan.Offset = first; OffsetSpan.Length = past - first })
         b.Finish (node, Terms.label (label (string Terms.MadeUp.Block)), count, TermFlags.Sequence)
         jump
-    let top = b.Add (0, 0)
+    let top = b.Add ValueNone
     let bodies = bodies n
     for statements in bodies do block statements |> ignore
     b.Finish (top, Terms.label Terms.bodyText, bodies.Length, TermFlags.None)
@@ -1147,10 +1147,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       Container = containerOf n
       FieldOwner = owner
       FieldsDeclaredIn = Map.empty
-      Line = startLine n
-      Column = startColumn n
-      EndLine = endLine n
-      EndColumn = endColumn n
+      Span = sourceSpan n
       Helpers = []
       Params = paramCount n
       Private = isPrivate n
@@ -1309,7 +1306,7 @@ let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
           match conditionOf n |> Option.filter (isNull >> not) |> Option.map (fun c -> c, logicalCount c) with
-          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startLine c) (startColumn c) count
+          | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (sourceSpan c).Start count
           | _ -> ()
           match n with
           | :? CatchBlockSyntax as c when c.Statements.Count = 0 ->
@@ -1377,7 +1374,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let extents =
         root.DescendantNodes ()
         |> Seq.filter (fun n -> isUnitNode n || n :? TypeBlockSyntax || n :? ExecutableStatementSyntax)
-        |> Seq.map (fun n -> startLine n, endLine n)
+        |> Seq.map (fun n -> (sourceSpan n).Lines)
         |> List.ofSeq
     let comments =
         trivia

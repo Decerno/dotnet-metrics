@@ -82,7 +82,7 @@ let tests =
                 Check.equal actual (Ok [ kind ]) kind.Label
         }
         test "baseline scores print with a decimal point in any culture" {
-            let e = { Kind = QueueKind.Definition DefinitionKind.Method; Name = "M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
+            let e = { Kind = QueueKind.Definition DefinitionKind.Method; Name = "M"; Path = "a.cs"; Lines = { FromLine = 1; ToLine = 2 }; Metrics = []; Changes = None
                       Violations = []; Severity = Warning; Actions = []; Score = 1.2 }
             let since = { Fixed = []; Improved = [ { Entry = e; BeforeScore = 2.5; Changed = [] } ]; Worse = []; New = []; Unchanged = 0; NotAnalyzed = [] }
             let saved = System.Globalization.CultureInfo.CurrentCulture
@@ -93,7 +93,7 @@ let tests =
                 System.Globalization.CultureInfo.CurrentCulture <- saved
         }
         test "names with backticks keep their code spans" {
-            let e = { Kind = QueueKind.Definition DefinitionKind.Method; Name = "A`1.M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
+            let e = { Kind = QueueKind.Definition DefinitionKind.Method; Name = "A`1.M"; Path = "a.cs"; Lines = { FromLine = 1; ToLine = 2 }; Metrics = []; Changes = None
                       Violations = []; Severity = Warning; Actions = []; Score = 1.0 }
             Check.stringContains (Report.renderQueue [ e ] 10) "``A`1.M``" "queue"
             let since = { Fixed = [ e ]; Improved = [ { Entry = e; BeforeScore = 2.0; Changed = [] } ]; Worse = []; New = []; Unchanged = 0; NotAnalyzed = [] }

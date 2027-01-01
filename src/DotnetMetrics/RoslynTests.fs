@@ -29,8 +29,6 @@ type Reader =
 /// A name as it reads unescaped: @class or [Class] is Class.
 let decoded (n: SyntaxNode) = n.DescendantTokens () |> Seq.map _.ValueText |> String.concat ""
 
-let private position (p: Text.LinePosition) = p.Line + 1, p.Character + 1
-
 /// The nodes under n that run: a local function's only when the code that
 /// runs names it.
 let private running (r: Reader) (n: SyntaxNode) =
@@ -53,14 +51,12 @@ let private invocations (r: Reader) (n: SyntaxNode) =
           | None -> ()
           | Some (invoked, name) ->
               let top = chain node
-              let span = top.SyntaxTree.GetLineSpan top.Span
               yield
                   { Callee = collapse (invoked.ToString ())
                     Name = name
                     Arguments = r.Arguments node
                     Chain = collapse (top.ToString ())
-                    Start = position span.StartLinePosition
-                    End = position span.EndLinePosition } ]
+                    Span = Roslyn.sourceSpan top } ]
 
 /// What a test declaration n, named name, holds; attributes are the names on
 /// it, marks those that make a test.
