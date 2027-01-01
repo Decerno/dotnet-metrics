@@ -1076,6 +1076,12 @@ type LoadStage =
     /// A source generator failed, so files that need its code have type errors; the rest is checked.
     | SourceGeneration
 
+    /// Whether a failure at this stage counts its project as not type-checked.
+    member stage.StopsCheck =
+        match stage with
+        | Restore | DesignTimeBuild | ReferenceResolution | TypeCheck -> true
+        | SourceGeneration -> false
+
 type ProjectFailure = { Project: string; Stage: LoadStage; Reason: string }
 
 /// A place where the type check settled a fact otherwise than syntax guessed.
