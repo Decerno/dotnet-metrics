@@ -97,19 +97,19 @@ let private blank kind name path line endLine changes =
 
 let private functionEntries t (file: FileMetrics) risk =
     [ for f in file.Functions do
-          if f.Kind <> "test" then
+          if f.Kind <> DefinitionKind.Test then
               let metrics = functionMetrics f
               match functionViolations t metrics with
               | [] -> ()
               | violations ->
-                  let e = entry { blank f.Kind f.Name file.Path f.Line f.EndLine file.Changes with Metrics = metrics } violations risk
+                  let e = entry { blank (QueueKind.Definition f.Kind) f.Name file.Path f.Line f.EndLine file.Changes with Metrics = metrics } violations risk
                   // what depends on it breaks with it, so the more that does, the sooner
                   yield { e with Score = e.Score * Calls.reachFactor (Option.defaultValue 0 f.Reach) } ]
 
 let private fileEntry t (file: FileMetrics) risk =
     match fileViolations t file risk with
     | violations when not violations.IsEmpty && not file.Test ->
-        [ entry (blank "file" file.Path file.Path 1 file.Loc.Loc file.Changes) violations risk ]
+        [ entry (blank QueueKind.File file.Path file.Path 1 file.Loc.Loc file.Changes) violations risk ]
     | _ -> []
 
 let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =

@@ -67,8 +67,22 @@ let tests =
                     Core.defaultOptions
             Check.equal (r.Cleanup.UnusedPrivate |> List.map _.Name) [ "A.Dead" ] ""
         }
+        test "a baseline recognizes every definition kind and preserves unfamiliar labels" {
+            let definitions =
+                Microsoft.FSharp.Reflection.FSharpType.GetUnionCases typeof<DefinitionKind>
+                |> Array.map (fun case ->
+                    Microsoft.FSharp.Reflection.FSharpValue.MakeUnion (case, [||]) :?> DefinitionKind
+                    |> QueueKind.Definition)
+                |> Array.toList
+            for kind in QueueKind.File :: QueueKind.UnknownBaselineKind "future-kind" :: definitions do
+                let json =
+                    sprintf """{"findings":[{"kind":"%s","name":"M","path":"a.cs","line":1,"end_line":2,"severity":"warning","score":1}]}"""
+                        kind.Label
+                let actual = Json.readQueue json |> Result.map (List.map _.Kind)
+                Check.equal actual (Ok [ kind ]) kind.Label
+        }
         test "baseline scores print with a decimal point in any culture" {
-            let e = { Kind = "method"; Name = "M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
+            let e = { Kind = QueueKind.Definition DefinitionKind.Method; Name = "M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
                       Violations = []; Severity = Warning; Actions = []; Score = 1.2 }
             let since = { Fixed = []; Improved = [ { Entry = e; BeforeScore = 2.5; Changed = [] } ]; Worse = []; New = []; Unchanged = 0; NotAnalyzed = [] }
             let saved = System.Globalization.CultureInfo.CurrentCulture
@@ -79,7 +93,7 @@ let tests =
                 System.Globalization.CultureInfo.CurrentCulture <- saved
         }
         test "names with backticks keep their code spans" {
-            let e = { Kind = "method"; Name = "A`1.M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
+            let e = { Kind = QueueKind.Definition DefinitionKind.Method; Name = "A`1.M"; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = []; Changes = None
                       Violations = []; Severity = Warning; Actions = []; Score = 1.0 }
             Check.stringContains (Report.renderQueue [ e ] 10) "``A`1.M``" "queue"
             let since = { Fixed = [ e ]; Improved = [ { Entry = e; BeforeScore = 2.0; Changed = [] } ]; Worse = []; New = []; Unchanged = 0; NotAnalyzed = [] }

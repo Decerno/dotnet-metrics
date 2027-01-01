@@ -157,10 +157,10 @@ let tests =
                 "module M\nopen Expecto\n[<Tests>]\nlet tests =\n    testList \"m\" [\n        test \"branches\" {\n            let pick x = if x > 0 then 1 else 2\n            if pick 1 = 1 then Expect.isTrue true \"t\" else Expect.isFalse false \"f\"\n        }\n        testCase \"plain\" <| fun () -> Expect.equal 1 1 \"one\"\n    ]\n"
             let f = fsharp source
             let branches = unitNamed "branches" f
-            Check.equal (branches.Kind, branches.Container, branches.Line, branches.EndLine) ("test", "M.tests", 6, 9) ""
+            Check.equal (branches.Kind.Label, branches.Container, branches.Line, branches.EndLine) ("test", "M.tests", 6, 9) ""
             Check.equal branches.Cyclomatic 2 "its own if"
             Check.equal ((unitNamed "pick" f).Container) "M.tests.branches" "a helper in its body is its own"
-            Check.equal ((unitNamed "plain" f).Kind) "test" ""
+            Check.equal ((unitNamed "plain" f).Kind.Label) "test" ""
             Check.equal f.Functions.Length 3 ""
             Check.equal f.Cyclomatic (2 + 2 + 1) "one per test and its decisions, none left at the top"
             Check.equal branches.Locs.Sloc 3 "the test's lines, its helper's aside"

@@ -225,7 +225,7 @@ let fixtureAttributes =
 
 /// Does a test framework run a definition around tests without naming it, to code in language?
 let isFixture language kind name (attributes: string list) =
-    kind = "constructor"
+    kind = DefinitionKind.Constructor
     || [ "Dispose"; "DisposeAsync"; "InitializeAsync" ] |> List.exists (sameName language name)
     || attributes |> List.exists (fun a -> fixtureAttributes |> Set.exists (sameName language a))
 

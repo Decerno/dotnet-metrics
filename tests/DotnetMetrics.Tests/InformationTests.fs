@@ -189,7 +189,7 @@ let tests =
         ]
         testList "baseline" [
             let entry name score =
-                { Kind = "method"; Name = name; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = [ "cyclomatic", score ]; Changes = None
+                { Kind = QueueKind.Definition DefinitionKind.Method; Name = name; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = [ "cyclomatic", score ]; Changes = None
                   Violations = []; Severity = Warning; Actions = []; Score = score }
             test "fixed, improved, worse, new, unchanged" {
                 let before = [ entry "gone" 1.0; entry "better" 5.0; entry "worse" 2.0; entry "same" 3.0 ]

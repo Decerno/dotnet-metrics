@@ -99,13 +99,13 @@ let private functionFigures (e: QueueEntry) =
 let private queueItem (e: QueueEntry) =
     let severity = Rules.bandName e.Severity
     let figures =
-        if e.Kind = "file" then Many (e.Violations |> List.map (fun v -> el "strong" [ t ((Report.fileFigure v).Trim '*') ]) |> List.collect (fun n -> [ t ", "; n ]) |> List.tail)
+        if e.Kind = QueueKind.File then Many (e.Violations |> List.map (fun v -> el "strong" [ t ((Report.fileFigure v).Trim '*') ]) |> List.collect (fun n -> [ t ", "; n ]) |> List.tail)
         else functionFigures e
     El ("li", [ "data-severity", severity ],
         [ El ("span", [ "class", "badge " + severity ], [ t severity ])
           t " "
           codeOf e.Name
-          t (if e.Kind = "file" then "" else $" ({e.Path}:{e.Line}-{e.EndLine})")
+          t (if e.Kind = QueueKind.File then "" else $" ({e.Path}:{e.Line}-{e.EndLine})")
           t ": "
           figures
           t (match e.Changes with Some c when c > 0 -> ", " + Report.plural c "change" | _ -> "")

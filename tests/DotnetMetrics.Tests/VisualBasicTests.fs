@@ -89,7 +89,7 @@ let tests =
         }
         test "properties are units" {
             let p = vb sample |> unitNamed "Name"
-            Check.equal p.Kind "property" ""
+            Check.equal p.Kind.Label "property" ""
             Check.equal p.Cyclomatic 2 "If(a, b) is a decision"
         }
         test "file facts" {
@@ -108,7 +108,7 @@ let tests =
         }
         test "tests and event handlers" {
             let file = vb "Class T\n    <Fact> Public Sub Works()\n    End Sub\n    Private Sub OnClick(sender As Object, e As EventArgs) Handles Button1.Click\n    End Sub\nEnd Class\n"
-            Check.equal (unitNamed "Works" file).Kind "test" ""
+            Check.equal (unitNamed "Works" file).Kind.Label "test" ""
             Check.isTrue (unitNamed "OnClick" file).Pinned "a handler is called by its event"
         }
         test "ignore markers in VB comments" {
@@ -137,8 +137,8 @@ let tests =
         test "VB lints and pins ignore case" {
             let file = vb "Class A\n    Shared Sub main()\n    End Sub\n    <fact> Sub T()\n    End Sub\n    <xunit.factattribute> Sub U()\n    End Sub\n    Sub F(xs As Integer(), t As Task)\n        If xs.count() > 0 Then t.wait()\n        t.getawaiter().getresult()\n    End Sub\nEnd Class\n"
             Check.isTrue (unitNamed "main" file).Pinned "main is Main"
-            Check.equal (unitNamed "T" file).Kind "test" "<fact> is <Fact>"
-            Check.equal (unitNamed "U" file).Kind "test" "<xunit.factattribute> is <Fact>"
+            Check.equal (unitNamed "T" file).Kind.Label "test" "<fact> is <Fact>"
+            Check.equal (unitNamed "U" file).Kind.Label "test" "<xunit.factattribute> is <Fact>"
             Check.equal (ruleNames file |> List.sort) [ "blocking-wait"; "blocking-wait"; "count-for-any" ] ""
         }
         test "same shape as other names compresses alike" {

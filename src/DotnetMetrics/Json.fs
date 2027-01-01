@@ -92,11 +92,11 @@ let private metricKeys = [ "cyclomatic"; "cognitive"; "nesting"; "lines"; "param
 
 let private finding i (e: QueueEntry) =
     let metrics =
-        if e.Kind = "file" then Null
+        if e.Kind = QueueKind.File then Null
         else obj (metricKeys |> List.map (fun k -> snake k, optNum (Queue.metric k e)))
     obj [ "rank", int' (i + 1)
           "severity", str (Rules.bandName e.Severity)
-          "kind", str e.Kind
+          "kind", str e.Kind.Label
           "name", str e.Name
           "path", str e.Path
           "line", int' e.Line
@@ -217,7 +217,7 @@ let private fileRow (f: FileMetrics) =
           "redundancy", optNum f.Redundancy ]
 
 let private baselineFields (e: QueueEntry) =
-    [ "kind", str e.Kind; "name", str e.Name; "path", str e.Path; "line", int' e.Line; "score", num e.Score ]
+    [ "kind", str e.Kind.Label; "name", str e.Name; "path", str e.Path; "line", int' e.Line; "score", num e.Score ]
 
 let private baselineEntry = baselineFields >> obj
 
@@ -331,6 +331,28 @@ module private Findings =
         | Ok _ -> Ok []
         | Error e -> Error e
 
+    let private knownKinds =
+        [ QueueKind.File
+          QueueKind.Definition DefinitionKind.Method
+          QueueKind.Definition DefinitionKind.Constructor
+          QueueKind.Definition DefinitionKind.Finalizer
+          QueueKind.Definition DefinitionKind.Operator
+          QueueKind.Definition DefinitionKind.LocalFunction
+          QueueKind.Definition DefinitionKind.Property
+          QueueKind.Definition DefinitionKind.Indexer
+          QueueKind.Definition DefinitionKind.Event
+          QueueKind.Definition DefinitionKind.Member
+          QueueKind.Definition DefinitionKind.Function
+          QueueKind.Definition DefinitionKind.Value
+          QueueKind.Definition DefinitionKind.Test ]
+        |> List.map (fun kind -> kind.Label, kind)
+        |> Map.ofList
+
+    let private baselineKind label =
+        match knownKinds.TryFind label with
+        | Some kind -> kind
+        | None -> QueueKind.UnknownBaselineKind label
+
     let private entry (json: Encoding) : ParseResult<QueueEntry> =
         match json with
         | JObject o ->
@@ -344,7 +366,7 @@ module private Findings =
                 let! score = o .@ "score"
                 let! metrics = metrics o
                 return
-                    { Kind = kind
+                    { Kind = baselineKind kind
                       Name = name
                       Path = path
                       Line = line

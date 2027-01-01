@@ -408,13 +408,13 @@ let private isPrivate (n: SyntaxNode) = (modifiers n).Contains "private"
 
 let private nameAndKind (n: SyntaxNode) =
     match header n with
-    | :? MethodStatementSyntax as m -> m.Identifier.ValueText, "method"
-    | :? SubNewStatementSyntax -> "New", "constructor"
-    | :? OperatorStatementSyntax as o -> "Operator " + o.OperatorToken.ValueText, "operator"
-    | :? PropertyStatementSyntax as p when p.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.DefaultKeyword) -> p.Identifier.ValueText, "indexer"
-    | :? PropertyStatementSyntax as p -> p.Identifier.ValueText, "property"
-    | :? EventStatementSyntax as e -> e.Identifier.ValueText, "event"
-    | _ -> n.Kind().ToString (), "member"
+    | :? MethodStatementSyntax as m -> m.Identifier.ValueText, DefinitionKind.Method
+    | :? SubNewStatementSyntax -> "New", DefinitionKind.Constructor
+    | :? OperatorStatementSyntax as o -> "Operator " + o.OperatorToken.ValueText, DefinitionKind.Operator
+    | :? PropertyStatementSyntax as p when p.Modifiers |> Seq.exists (fun m -> m.IsKind SyntaxKind.DefaultKeyword) -> p.Identifier.ValueText, DefinitionKind.Indexer
+    | :? PropertyStatementSyntax as p -> p.Identifier.ValueText, DefinitionKind.Property
+    | :? EventStatementSyntax as e -> e.Identifier.ValueText, DefinitionKind.Event
+    | _ -> n.Kind().ToString (), DefinitionKind.Member
 
 let private paramCount (n: SyntaxNode) =
     match header n with
@@ -1125,7 +1125,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
-    let kind = if kind = "method" && attrs |> List.exists (isTestAttribute marks "vb") then "test" else kind
+    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks "vb") then DefinitionKind.Test else kind
     let code =
         match n with
         | :? MethodBlockBaseSyntax as m ->
@@ -1170,7 +1170,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
         let declared = declaredToken n |> Option.map (fun t -> t.SyntaxTree.GetLineSpan(t.Span).StartLinePosition)
         let own (t: Token) = declared |> Option.exists (fun p -> p.Line + 1 = t.Line && p.Character + 1 = t.Column)
         references ls (ts |> List.filter (own >> not))
-      TestFacts = if kind = "test" then Some (RoslynTests.facts tests marks n attrs name (paramCount n > 0)) else None }
+      TestFacts = if kind = DefinitionKind.Test then Some (RoslynTests.facts tests marks n attrs name (paramCount n > 0)) else None }
 
 // --- lint -----------------------------------------------------------------
 

@@ -70,7 +70,7 @@ let private nodesOf (fs: FileMetrics array) =
     [ for i, f in Array.indexed fs do
           for j, fn in List.indexed f.Functions -> { File = i; Index = j }, fn ]
 
-let private isProduction (fs: FileMetrics array) (n: Node, fn: FunctionMetrics) = not fs[n.File].Test && fn.Kind <> "test"
+let private isProduction (fs: FileMetrics array) (n: Node, fn: FunctionMetrics) = not fs[n.File].Test && fn.Kind <> DefinitionKind.Test
 
 /// The files with :FanIn, :FanOut and :Reach set on every function that isn't a test.
 let annotate (files: FileMetrics list) =
@@ -115,8 +115,8 @@ type TestLinks =
 /// overrides, interface members and entry points.
 let private calledUnnamed (fn: FunctionMetrics) =
     fn.Pinned
-    || List.contains fn.Kind [ "operator"; "finalizer"; "indexer" ]
-    || fn.Kind = "constructor" && fn.SimpleName <> Syntax.referenceName fn.Container
+    || List.contains fn.Kind [ DefinitionKind.Operator; DefinitionKind.Finalizer; DefinitionKind.Indexer ]
+    || fn.Kind = DefinitionKind.Constructor && fn.SimpleName <> Syntax.referenceName fn.Container
 
 /// The links from tests, those a test attribute marks, to production code.
 /// Setup and teardown, constructors and Dispose included, run without a call

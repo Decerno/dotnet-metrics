@@ -10,7 +10,7 @@ module DotnetMetrics.Cleanup
 
 open FSharpPlus
 
-let private candidateKinds = set [ "method"; "function" ]
+let private candidateKinds = set [ DefinitionKind.Method; DefinitionKind.Function ]
 
 /// How often f names itself: once where it is declared, plus each time its
 /// own body calls it, as code in its language compares names.
