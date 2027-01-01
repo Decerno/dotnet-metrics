@@ -52,7 +52,7 @@ type private Unifier (g: Graph, maxArity: int) =
         let k = pairKey a b
         let needs =
             { Vars = Set.singleton k
-              Binders = (if Terms.has TermFlags.Binder slot then Set.singleton k else Set.empty)
+              Binders = (if hasAny TermFlags.Binder slot then Set.singleton k else Set.empty)
               Bad = (if takesVariable slot then Set.empty else Set.singleton k) }
         ValueSome (struct (Var k, needs))
 
@@ -66,7 +66,7 @@ type private Unifier (g: Graph, maxArity: int) =
             match memo.TryGetValue key with
             | true, r -> r
             | _ ->
-                let fallback () = if Terms.has TermFlags.Hole slot then var a b slot else ValueNone
+                let fallback () = if hasAny TermFlags.Hole slot then var a b slot else ValueNone
                 let r =
                     if d = 0 || isLocal g a || isLocal g b || not (sameShape a b) then fallback ()
                     else

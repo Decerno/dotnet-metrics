@@ -1418,7 +1418,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
             | _ when isLambda n -> b.Contain (Exits.Leaves ||| Exits.Throws ||| Exits.Rethrows ||| Exits.MayThrow ||| Exits.Entered)
             | _ -> ()
             // a statement that leaves or rethrows can't go into a method of its own
-            let stays = b.Exiting &&& (Exits.Leaves ||| Exits.Rethrows) <> Exits.None
+            let stays = hasAny (Exits.Leaves ||| Exits.Rethrows) b.Exiting
             if scopes.Contains kind then leftBehind.RemoveRange (left, leftBehind.Count - left)
             let leaks = leftBehind.Count > left
             let containsHelper = helpers <> helpersBefore

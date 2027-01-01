@@ -115,7 +115,7 @@ let matched (g: Graph) (index: Index) (s: Shaped) =
             bound |> Array.indexed |> Array.forall (fun (i, c) -> binder[i] || not (usesAny g declared c))
     candidates g index s.Pattern
     |> Array.filter (fun c ->
-        flagged ClassFlags.Root g.Flags[c]
+        hasAny ClassFlags.Root g.Flags[c]
         && (let bound = Array.create vars unbound
             matches g binder bound s.Pattern c && passable bound))
 

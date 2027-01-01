@@ -321,16 +321,16 @@ let variations (g: ParameterizedBody) =
                 let shown = names |> List.truncate sitesShown |> String.concat ", "
                 let more = if names.Length > sitesShown then $" and {names.Length - sitesShown} more" else ""
                 Some $"{prefix}{i} = {shown}{more}")
-    [ if g.Varies.HasFlag Varying.Calls then yield! slots "@" _.Calls
-      if g.Varies.HasFlag Varying.Types then yield! slots "^" _.Types
-      if g.Varies.HasFlag Varying.Fields then yield! slots "#" _.Fields ]
+    [ if hasAny Varying.Calls g.Varies then yield! slots "@" _.Calls
+      if hasAny Varying.Types g.Varies then yield! slots "^" _.Types
+      if hasAny Varying.Fields g.Varies then yield! slots "#" _.Fields ]
     |> String.concat " / "
 
 /// The kinds of slot a group varies in, as JSON names them.
 let varyingKeys (v: Varying) =
-    [ if v.HasFlag Varying.Calls then "calls"
-      if v.HasFlag Varying.Types then "types"
-      if v.HasFlag Varying.Fields then "fields" ]
+    [ if hasAny Varying.Calls v then "calls"
+      if hasAny Varying.Types v then "types"
+      if hasAny Varying.Fields v then "fields" ]
 
 let renderParameterizedBodies (r: AnalysisResult) top =
     let sites = sitesText (isTestPlace r)

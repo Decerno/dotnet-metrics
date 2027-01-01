@@ -1416,7 +1416,7 @@ type private Known =
     /// Does name stand for something that is no function, nor holds one?
     member k.HoldsNoFunction name =
         let m = k.Meaning name
-        m &&& (Meaning.Data ||| Meaning.Case) <> Meaning.Unknown && m &&& (Meaning.Unsure ||| Meaning.Function) = Meaning.Unknown
+        hasAny (Meaning.Data ||| Meaning.Case) m && not (hasAny (Meaning.Unsure ||| Meaning.Function) m)
 
     /// Is name a case's alone?
     member k.IsCase name = k.Meaning name = Meaning.Case
@@ -2271,7 +2271,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
     /// that too, though they read as names it binds.
     let givenTo (name: string) (args: SynPat list) =
         if args.Length > 1 then List.take (args.Length - 1) args
-        elif (known.Meaning name).HasFlag Meaning.ActivePattern || not (isCase name) then args
+        elif hasAny Meaning.ActivePattern (known.Meaning name) || not (isCase name) then args
         else []
     /// Tells that the node assigns target, or changes what it holds. Whatever gives a target no path starts may hand on any of its operands.
     let change (target: SynExpr) (purpose: Purpose) : Conduct =
@@ -2606,7 +2606,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
             let name = (List.last ids).idText
             let forces = name = "Lazy" && hasLazy.Value
             if forces then b.Conduct Unseen
-            let isActive = args.Length > 1 || (known.Meaning name).HasFlag Meaning.ActivePattern
+            let isActive = args.Length > 1 || hasAny Meaning.ActivePattern (known.Meaning name)
             let arguments = givenTo name args
             // A forced lazy needs reads below its Unseen node. An enclosing
             // force already covers nested forces, but not active-pattern writes.
