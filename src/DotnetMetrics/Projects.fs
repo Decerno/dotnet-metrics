@@ -212,13 +212,10 @@ let checkable evaluated = evaluated |> matchReferences |> prune
 /// Raised when a project can't be compiled, or read by one referencing it.
 exception CannotLoad of LoadStage * reason: string
 
-/// What checks found at a place: whether the fact holds there, the types that
-/// declare the field named, one for each project that has its own, and what
-/// syntax guessed.
-type Settled = { Holds: bool; DeclaredIn: Set<string>; Guess: bool }
+/// Keep the syntax prediction alongside the compiler's answer for reporting.
+type Settled = { Answer: Resolution; Guess: bool }
 
-/// One file's facts, as one project's check settled them.
-type FileFacts = { Path: string; Fact: Fact; Places: Map<int * int, Settled> }
+type FileFacts = { Path: string; Places: Map<int * int, Settled> }
 
 /// What type checks settled in their projects' files, by full path.
 type Checked =
@@ -256,8 +253,17 @@ module Checked =
     /// agree on: a name can mean another thing in each.
     let agreed (found: Checked) : Map<string, FileFacts> =
         let agreeing (all: Settled list) =
-            if all |> List.forall (fun s -> s.Holds = all.Head.Holds) then Some { all.Head with DeclaredIn = all |> List.map _.DeclaredIn |> Set.unionMany }
-            else None
+            let first = all.Head
+            let agrees s = s.Answer.Fact = first.Answer.Fact && s.Answer.Holds = first.Answer.Holds
+            if not (List.forall agrees all) then None
+            else
+                match first.Answer with
+                | Resolution.DataRead (owner, _) ->
+                    let owners = all |> List.choose _.Answer.DeclaringTypes |> Set.unionMany
+                    Some { first with Answer = Resolution.DataRead (owner, owners.Remove owner) }
+                | Resolution.NotData
+                | Resolution.Named _
+                | Resolution.ByRef _ -> Some first
         let together (files: FileFacts list) =
             files
             |> List.collect (_.Places >> Map.toList)
@@ -272,14 +278,13 @@ module Checked =
         |> Map.ofList
 
     let resolved (f: FileFacts) : Resolved =
-        { Facts = Map [ f.Fact, f.Places |> Map.map (fun _ s -> s.Holds) ]
-          DeclaredIn = f.Places |> Map.filter (fun _ s -> not s.DeclaredIn.IsEmpty) |> Map.map (fun _ s -> s.DeclaredIn) }
+        f.Places |> Map.map (fun _ s -> s.Answer)
 
     /// The places settled otherwise than syntax guessed.
     let overturned (f: FileFacts) =
         [ for KeyValue ((line, column), s) in f.Places do
-              if s.Holds <> s.Guess then { Path = f.Path; Line = line; Column = column; Fact = f.Fact; Settled = s.Holds } ]
+              if s.Answer.Holds <> s.Guess then { Path = f.Path; Line = line; Column = column; Fact = s.Answer.Fact; Settled = s.Answer.Holds } ]
 
 /// The guesses settle has an answer to, with it.
-let settledPlaces (settle: int * int -> bool option) (guesses: ((int * int) * bool) list) =
-    guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun holds -> at, { Holds = holds; DeclaredIn = Set.empty; Guess = guess })) |> Map.ofList
+let settledPlaces answer (settle: int * int -> bool option) (guesses: ((int * int) * bool) list) =
+    guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun holds -> at, { Answer = answer holds; Guess = guess })) |> Map.ofList

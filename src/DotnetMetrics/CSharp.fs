@@ -1448,7 +1448,7 @@ let private termOf (locals: Set<string>) (siblings: Set<string> option) (isLocal
     Canonical.apply rewrites b.Term
 
 
-let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) (resolved: Resolved) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
+let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bool) (resolved: Resolved) (declaredIn: Map<int * int, Set<string>>) named siblings statics (marks: Set<string>) (n: SyntaxNode) : ParsedUnit =
     let helpers = n.DescendantNodes (fun d -> d = n || not (isHelper d)) |> Seq.filter isHelper |> List.ofSeq
     let helperSpans = helpers |> List.map _.FullSpan
     let ts = tokensOf helperSpans n
@@ -1476,11 +1476,11 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
       Container = containerOf n
       FieldOwner = owner
       FieldsDeclaredIn =
-        if resolved.DeclaredIn.IsEmpty then Map.empty
+        if declaredIn.IsEmpty then Map.empty
         else
             n.DescendantNodes ()
             |> Seq.choose (function
-                | :? IdentifierNameSyntax as id -> resolved.DeclaredIn.TryFind (place id) |> Option.map (fun owners -> id.Identifier.ValueText, owners)
+                | :? IdentifierNameSyntax as id -> declaredIn.TryFind (place id) |> Option.map (fun owners -> id.Identifier.ValueText, owners)
                 | _ -> None)
             |> Seq.groupBy fst
             |> Seq.map (fun (name, all) -> name, all |> Seq.map snd |> Set.unionMany)
@@ -1691,6 +1691,12 @@ let private commentKinds =
 /// The file at path; marks are the attributes that make a method a test, and
 /// resolved what a type check settled.
 let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: string) : ParsedFile =
+    // Index owners once per file. With none, skip the owner walk for every unit.
+    let declaredIn =
+        resolved
+        |> Map.toSeq
+        |> Seq.choose (fun (at, answer) -> answer.DeclaringTypes |> Option.map (fun owners -> at, owners))
+        |> Map.ofSeq
     let tree = CSharpSyntaxTree.ParseText (source, parseOptions, path)
     let root = tree.GetRoot ()
     let allTokens = root.DescendantTokens () |> Seq.filter (fun t -> not (t.IsKind SyntaxKind.EndOfFileToken)) |> List.ofSeq
@@ -1729,7 +1735,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
+      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved declaredIn (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes

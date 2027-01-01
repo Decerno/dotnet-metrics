@@ -416,23 +416,46 @@ type Fact =
     /// C#: the name reads a field or property of the type around it, inherited ones too.
     | OwnData
 
-/// A file's facts as its project's type check settled them, by the (line,
-/// column) of the name or argument each is about. A place it couldn't settle
-/// is left to the syntax guess.
-type Resolved =
-    { Facts: Map<Fact, Map<int * int, bool>>
-      /// The types that declare the field or property a name reads, each with
-      /// its file or assembly: projects that share the file can have their own.
-      DeclaredIn: Map<int * int, Set<string>> }
+/// A data read always has a declaring type. Shared files can have more
+/// than one when their projects supply different parts of a partial type.
+[<RequireQualifiedAccess>]
+type Resolution =
+    | Named of bool
+    | ByRef of bool
+    | DataRead of declaringType: string * otherTypes: Set<string>
+    | NotData
+
+    member answer.Fact =
+        match answer with
+        | Resolution.Named _ -> NamedArgument
+        | Resolution.ByRef _ -> ByRefArgument
+        | Resolution.DataRead _
+        | Resolution.NotData -> OwnData
+
+    member answer.Holds =
+        match answer with
+        | Resolution.Named holds
+        | Resolution.ByRef holds -> holds
+        | Resolution.DataRead _ -> true
+        | Resolution.NotData -> false
+
+    member answer.DeclaringTypes =
+        match answer with
+        | Resolution.DataRead (owner, others) -> Some (others.Add owner)
+        | Resolution.Named _
+        | Resolution.ByRef _
+        | Resolution.NotData -> None
+
+/// Absence at a position leaves the decision to syntax.
+type Resolved = Map<int * int, Resolution>
 
 module Resolved =
-    let none: Resolved = { Facts = Map.empty; DeclaredIn = Map.empty }
+    let none: Resolved = Map.empty
 
-    /// What the check settled at a place, else the guess.
-    let about (fact: Fact) (at: int * int) (guess: unit -> bool) (resolved: Resolved) =
-        match resolved.Facts.TryFind fact |> Option.bind (Map.tryFind at) with
-        | Some settled -> settled
-        | None -> guess ()
+    let about fact at guess (resolved: Resolved) =
+        match resolved.TryFind at with
+        | Some answer when answer.Fact = fact -> answer.Holds
+        | Some _ | None -> guess ()
 
 /// One file as a language adapter reads it.
 type ParsedFile =
