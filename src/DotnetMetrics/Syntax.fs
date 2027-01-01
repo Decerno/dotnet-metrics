@@ -43,12 +43,7 @@ let private literals (tokens: Token seq) =
 /// every string one placeholder.
 let normalize (locals: Set<string>) (tokens: Token seq) =
     let ids = System.Collections.Generic.Dictionary<string, int> ()
-    let local name =
-        match ids.TryGetValue name with
-        | true, i -> $"${i}"
-        | _ ->
-            ids[name] <- ids.Count
-            $"${ids.Count - 1}"
+    let local name = $"${number ids name}"
     literals tokens
     |> List.map (fun t ->
         match t.Kind with

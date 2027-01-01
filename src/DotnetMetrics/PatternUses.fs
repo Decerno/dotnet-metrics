@@ -162,13 +162,7 @@ let choose (g: Graph) (value: int -> Shaped -> float) (pool: Scored array) minUs
     let spent = Dictionary<int, int> ()
     // per class, the units of its root occurrences no chosen pattern has taken yet
     let remaining = Dictionary<int, List<int>> ()
-    let unitsLeft c =
-        match remaining.TryGetValue c with
-        | true, l -> l
-        | _ ->
-            let l = List<int> (match g.Units[c] with null -> Seq.empty | us -> us :> int seq)
-            remaining[c] <- l
-            l
+    let unitsLeft c = getOrAdd remaining c (fun () -> List<int> (match g.Units[c] with null -> Seq.empty | us -> us :> int seq))
     // the uses left at each match, largest first: a use takes up code a
     // smaller match of the same pattern, inside it, would need
     let mutable mine = Dictionary<int, int> ()

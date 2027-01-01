@@ -198,13 +198,9 @@ let private isLocalAt (model: Lazy<SemanticModel>) =
     let members = Dictionary<SyntaxNode, string -> SyntaxNode -> bool> HashIdentity.Reference
     fun (n: SyntaxNode) ->
         let around = n.AncestorsAndSelf () |> Seq.find (fun a -> a :? MemberDeclarationSyntax)
-        match members.TryGetValue around with
-        | true, isLocal -> isLocal
-        | _ ->
+        getOrAdd members around (fun () ->
             let maybeLocal name _ = name = "value" || around.Parent :? ExtensionBlockDeclarationSyntax
-            let isLocal = isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around
-            members[around] <- isLocal
-            isLocal
+            isLocalIn localsOf (fun name position -> hidden model.Value isPrimary name position) maybeLocal around)
 
 /// A type and those it derives from, nearest first.
 let private basesOf (t: INamedTypeSymbol) = t |> Seq.unfold (fun b -> if isNull b then None else Some (b, b.BaseType))
@@ -279,10 +275,7 @@ let private contextualTypes = set [ "var"; "dynamic"; "nint"; "nuint"; "unmanage
 /// members, enum members and nested types, by type name. A delegate holds none.
 let private staticsOf (nodes: SyntaxNode seq) =
     let statics = Dictionary<string, HashSet<string>> ()
-    let add (name: SyntaxToken) (names: string seq) =
-        let key = name.ValueText
-        if not (statics.ContainsKey key) then statics[key] <- HashSet<string> ()
-        statics[key].UnionWith names
+    let add (name: SyntaxToken) (names: string seq) = (getOrAdd statics name.ValueText HashSet).UnionWith names
     let isStatic (m: MemberDeclarationSyntax) =
         m.Modifiers |> Seq.exists (fun t -> t.IsKind SyntaxKind.StaticKeyword || t.IsKind SyntaxKind.ConstKeyword)
     for n in nodes do
@@ -1023,14 +1016,7 @@ let private namedIn (model: Lazy<SemanticModel>) =
         let around = n.Ancestors () |> Seq.tryPick tryUnbox<TypeDeclarationSyntax> |> Option.toObj
         // past the type's brace its members are in scope, and no member's locals
         let position = if isNull around || around.OpenBraceToken.IsKind SyntaxKind.None then n.SpanStart else around.OpenBraceToken.Span.End
-        let key = struct (position, name, arity)
-        let struct (answer, found) =
-            match answers.TryGetValue key with
-            | true, answer -> answer
-            | _ ->
-                let answer = ask around position name arity
-                answers[key] <- answer
-                answer
+        let struct (answer, found) = getOrAdd answers (struct (position, name, arity)) (fun () -> ask around position name arity)
         let from =
             match n with
             | :? IdentifierNameSyntax as i when i.Identifier.IsKind SyntaxKind.GlobalKeyword -> Some (model.Value.Compilation.GlobalNamespace :> INamespaceOrTypeSymbol)

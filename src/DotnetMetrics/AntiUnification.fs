@@ -124,12 +124,7 @@ let private numbered (p: Pat) =
     let rec walk =
         function
         | Whole c -> PWhole c
-        | Var k ->
-            match seen.TryGetValue k with
-            | true, i -> PVar i
-            | _ ->
-                seen[k] <- seen.Count
-                PVar (seen.Count - 1)
+        | Var k -> PVar (number seen k)
         | Node (l, _, kids) -> PNode (l, Array.map walk kids)
     let pattern = walk p
     pattern, seen
@@ -153,12 +148,12 @@ let private shaped (g: Graph) minSize (struct (p: Pat, needs: Needs)) =
     let size = sizeOf g p
     if size < minSize || not (needs.Bad - needs.Binders).IsEmpty || escapes g needs then None
     else
-        let pattern, number = numbered p
+        let pattern, numberOfVar = numbered p
         Some
             { Pattern = pattern
               Size = size
               Arity = arityOf needs
-              Binders = needs.Binders |> Seq.map (fun k -> number[k]) |> Array.ofSeq }
+              Binders = needs.Binders |> Seq.map (fun k -> numberOfVar[k]) |> Array.ofSeq }
 
 // --- candidates -----------------------------------------------------------
 
@@ -174,11 +169,7 @@ let rec private sketch (g: Graph) (labelHash: int -> int64) (out: Text.StringBui
 
 let candidatePairs (g: Graph) labelHash (rigid: int64 array) (ids: int array) minUses =
     let buckets = Dictionary<int64, List<int>> ()
-    for c in ids do
-        let k = rigid[c]
-        match buckets.TryGetValue k with
-        | true, l -> l.Add c
-        | _ -> buckets[k] <- List<int> [ c ]
+    for c in ids do (getOrAdd buckets rigid[c] List).Add c
     let pairs = List<struct (int * int)> ()
     for c in ids do
         if g.Roots[c] >= minUses then pairs.Add (struct (c, c))

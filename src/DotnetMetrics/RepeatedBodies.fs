@@ -22,14 +22,6 @@ type Body =
       /// How the code first spells the names its tokens spell otherwise.
       Spellings: Map<string, string> }
 
-let private number (ids: Dictionary<'name, int>) name =
-    match ids.TryGetValue name with
-    | true, i -> i
-    | _ ->
-        let i = ids.Count
-        ids[name] <- i
-        i
-
 /// Keep the original key, including qualifiers, for exact copies and run
 /// seeds. No token contains a NUL.
 let private exactKey (body: Body) =
@@ -335,10 +327,7 @@ let parameterizedGroups minTokens (bodies: Body seq) =
         if b.Tokens.Length >= minimum && Array.exists slotted b.Tokens then
             let ts = parameterTokens b
             if ts.Length >= minimum then
-                let key = struct (b.Language, hashOf parameterPrefixes ids ts, ts.Length)
-                match byHash.TryGetValue key with
-                | true, same -> same.Add b
-                | _ -> byHash[key] <- ResizeArray [ b ]
+                (getOrAdd byHash (struct (b.Language, hashOf parameterPrefixes ids ts, ts.Length)) ResizeArray).Add b
     let named (b: Body) (names: ResizeArray<string> array) (role: BodyRole) =
         names[int role] |> Seq.map (fun name -> b.Spellings |> Map.tryFind name |> Option.defaultValue name) |> List.ofSeq
     let site b =

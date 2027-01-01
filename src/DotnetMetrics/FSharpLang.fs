@@ -2178,10 +2178,7 @@ type private Effector (b: Terms.Builder, known: Known, fields: FieldScope, binde
     let kept =
         let kept = marked ()
         let valuesOf = Collections.Generic.Dictionary<string, ResizeArray<SynExpr>> ()
-        for struct (name, value) in sources do
-            match valuesOf.TryGetValue name with
-            | true, values -> values.Add value
-            | _ -> valuesOf[name] <- ResizeArray [ value ]
+        for struct (name, value) in sources do (getOrAdd valuesOf name ResizeArray).Add value
         let pending = Collections.Generic.Stack<string> called
         let read = marked ()
         while pending.Count > 0 do

@@ -84,11 +84,8 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
             let ownWeight = Terms.weight own t.Folded[i]
             let key = struct (t.Labels[i], ks, ss)
             let id =
-                match ids.TryGetValue key with
-                | true, id -> id
-                | _ ->
+                getOrAdd ids key (fun () ->
                     let id = label.Count
-                    ids[key] <- id
                     label.Add t.Labels[i]
                     kids.Add ks
                     slots.Add ss
@@ -103,7 +100,7 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
                     roots.Add 0
                     first.Add (struct (u, i))
                     units.Add null
-                    id
+                    id)
             occurrences[id] <- occurrences[id] + 1
             weight[id] <- min weight[id] ownWeight
             if hasAny TermFlags.Root own then

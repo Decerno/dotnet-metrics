@@ -27,23 +27,18 @@ type private Loader () =
         with :? IOException | :? System.BadImageFormatException -> null
 
     member private this.Context (dir: string) : AssemblyLoadContext =
-        match contexts.TryGetValue dir with
-        | true, context -> context
-        | _ ->
-            let context =
-                { new AssemblyLoadContext (dir) with
-                    member context.Load name =
-                        match hosted name with
-                        | null ->
-                            let beside = Path.Combine (dir, name.Name + ".dll")
-                            if File.Exists beside then context.LoadFromAssemblyPath beside
-                            else
-                                match this.Elsewhere name with
-                                | Some path -> this.Load path
-                                | None -> null
-                        | shared -> shared }
-            contexts[dir] <- context
-            context
+        getOrAdd contexts dir (fun () ->
+            { new AssemblyLoadContext (dir) with
+                member context.Load name =
+                    match hosted name with
+                    | null ->
+                        let beside = Path.Combine (dir, name.Name + ".dll")
+                        if File.Exists beside then context.LoadFromAssemblyPath beside
+                        else
+                            match this.Elsewhere name with
+                            | Some path -> this.Load path
+                            | None -> null
+                    | shared -> shared })
 
     /// The given analyzer of that name with the lowest version that will do.
     member private _.Elsewhere (name: AssemblyName) =
@@ -61,9 +56,7 @@ type private Loader () =
 
     interface IAnalyzerAssemblyLoader with
         member _.AddDependencyLocation path =
-            let name = Path.GetFileNameWithoutExtension path
-            if not (given.ContainsKey name) then given[name] <- HashSet<string> ()
-            given[name].Add path |> ignore
+            (getOrAdd given (Path.GetFileNameWithoutExtension path) HashSet).Add path |> ignore
 
         member this.LoadFromPath path = this.Load path
 
