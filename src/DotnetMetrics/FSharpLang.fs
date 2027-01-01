@@ -2896,10 +2896,18 @@ let private (|Qualified|_|) =
     | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some (List.last ids)
     | _ -> None
 
+let private nameUseAt (uses: NameUses) (i: Ident) = Dictionary.tryGetValue (startPosition i.idRange) uses
+
+let private (|NameOf|_|) uses =
+    function
+    | SynExpr.App (isInfix = false; funcExpr = (SynExpr.Ident i | Qualified i); argExpr = named)
+        when i.idText = "nameof" && nameUseAt uses i = None -> Some (stripTyped named)
+    | _ -> None
+
 /// Is body one call that passes on what it is given, applied or piped into?
 /// Applying a type of the file constructs it, which is no call.
 let private forwards (ctx: Context) (body: SynExpr) =
-    let useAt (i: Ident) = Dictionary.tryGetValue (startPosition i.idRange) ctx.NameUses
+    let useAt = nameUseAt ctx.NameUses
     let rec isPath e =
         match e with
         | SynExpr.Ident _
@@ -2929,7 +2937,7 @@ let private forwards (ctx: Context) (body: SynExpr) =
         | Infix ("op_Equality", SynExpr.Ident name, value) -> isLabel name && isPlain value
         | Infix ("op_Equality", SynExpr.LongIdent (isOptional = true), value) -> isPlain value
         | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident op; argExpr = SynExpr.Const _) when op.idText = "op_UnaryNegation" -> true
-        | SynExpr.App (isInfix = false; funcExpr = (SynExpr.Ident i | Qualified i); argExpr = named) when i.idText = "nameof" && useAt i = None -> isPath (stripTyped named)
+        | NameOf ctx.NameUses named -> isPath named
         | _ -> isPath e
     let rec isCallee e =
         match e with
@@ -3748,7 +3756,9 @@ let private caseLabels clauses =
             | _ -> yield None
     }
 
-let private lints path code units (nodes: obj seq) =
+let private lints path code nameUses units (nodes: obj seq) =
+    // Nodes arrive parent first. A Set target can be a parenthesized path.
+    let nonReads = Collections.Generic.HashSet<SynExpr> (HashIdentity.Reference)
     let memberAt = Lint.flagMember units
     let field ids =
         match List.rev ids with
@@ -3860,9 +3870,14 @@ let private lints path code units (nodes: obj seq) =
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
                       yield at LintRule.LengthForEmpty x.Range
                   | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
+                  | SynExpr.Set (targetExpr = target) -> nonReads.Add (stripTyped target) |> ignore
+                  | NameOf nameUses named -> nonReads.Add named |> ignore
                   | Path (_ :: _ :: _ as ids) ->
-                      let receiver () = Some (List.take (ids.Length - 1) ids |> List.map _.idText)
-                      match Lint.storedClassification (List.last ids).idText receiver with
+                      let memberName = List.last ids
+                      let receiver () =
+                          if nonReads.Contains x || (nameUseAt nameUses memberName).IsSome then None
+                          else Some (List.take (ids.Length - 1) ids |> List.map _.idText)
+                      match Lint.storedClassification memberName.idText receiver with
                       | Some fact -> evidence.Add ((sourceSpan x.Range).Start, fact)
                       | None -> ()
                   | Infix (op, arg, Path ids) when op = pipeRight -> classifier ids arg
@@ -3937,7 +3952,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         let fromUnits = collected.Units |> List.map _.Span.Lines
         let fromTop = collected.Top |> List.map (fun e -> (sourceSpan e.Range).Lines)
         fromUnits @ fromTop
-    let findings, evidence = lints path ctx.Code collected.Units (everything (fun _ -> true) tree)
+    let findings, evidence = lints path ctx.Code ctx.NameUses collected.Units (everything (fun _ -> true) tree)
     { Namespaces = collected.Namespaces |> List.filter ((<>) "") |> List.distinct
       Imports = collected.Imports |> List.distinct
       Declares = collected.Declares |> List.distinct

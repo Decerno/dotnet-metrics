@@ -1401,6 +1401,7 @@ let private observations units (nodes: SyntaxNode list) =
                   let receiver () =
                       match m.Parent with
                       | :? AssignmentStatementSyntax as a when obj.ReferenceEquals (a.Left, m) -> None
+                      | _ when m.Ancestors () |> Seq.exists (fun n -> n :? NameOfExpressionSyntax) -> None
                       | _ -> namePath m.Expression |> Option.map (List.map lower)
                   match Lint.storedClassification m.Name.Identifier.ValueText receiver with
                   | Some fact -> yield (sourceSpan m).Start, fact

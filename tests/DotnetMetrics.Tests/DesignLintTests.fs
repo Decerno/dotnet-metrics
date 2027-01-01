@@ -49,6 +49,16 @@ let tests =
                   "A.fs", "module A\nlet f i = resolveKind i.Name, resolveKind i.Name\nlet g i = i.Kind, parseStatus i.Name, resolveKind i.Kind, getKind i.Name" ] do
                 Check.isEmpty (Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution") path
         }
+        for label, path, code in
+            [ "F# calls", "A.fs", "module A\nlet f (i: Item) = i.Kind(), resolveKind i.Name\nlet g (i: Item) = (() |> i.Kind), resolveKind i.Name"
+              "F# writes", "A.fs", "module A\nlet f (i: Item) = i.Kind <- resolveKind i.Name"
+              "F# parenthesized writes", "A.fs", "module A\nlet f (i: Item) = (i.Kind) <- resolveKind i.Name"
+              "F# nameof", "A.fs", "module A\nlet f (i: Item) = nameof(i.Kind), resolveKind i.Name"
+              "VB NameOf", "A.vb", "Class A\nFunction F(i As Item) As String\nReturn NameOf(i.Kind) & ResolveKind(i.Name)\nEnd Function\nEnd Class"
+              "C# nameof", "A.cs", "class A { string F(Item i) => nameof(i.Kind) + ResolveKind(i.Name); }" ] do
+            test ("redundant-resolution skips " + label) {
+                Check.isEmpty (Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution") label
+            }
         test "redundant-resolution defaults off and honors ignores and levels" {
             let code = "module A\nlet f i =\n    let x = i.Kind\n    // dotnet-metrics:ignore redundant-resolution\n    let y = resolveKind i.Name\n    x, y, (i.Name |> classifyKind)"
             let report opts = Core.analyzeFiles [ "A.fs", code ] opts

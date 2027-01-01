@@ -1740,7 +1740,8 @@ let private observations units (nodes: SyntaxNode list) =
               | :? InvocationExpressionSyntax as call when obj.ReferenceEquals (call.Expression, m) -> ()
               | _ ->
                   let receiver () =
-                      if useOf m false = Read then namePath m.Expression else None
+                      if useOf m false = Read && not (m.Ancestors () |> Seq.exists isNameofCall) then namePath m.Expression
+                      else None
                   match Lint.storedClassification m.Name.Identifier.ValueText receiver with
                   | Some fact -> yield (sourceSpan m).Start, fact
                   | None -> ()
