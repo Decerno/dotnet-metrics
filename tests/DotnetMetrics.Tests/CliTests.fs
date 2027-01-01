@@ -44,6 +44,18 @@ let tests =
                     let read = Lint.parseLevels (Map [ rule.Id.Key, level.Key ])
                     Check.equal read (Ok (Map [ rule.Id, level ])) rule.Id.Key
         }
+        test "every invalid linter entry is reported, in the order of the rules' names" {
+            let read = Lint.parseLevels (Map [ "zzz", "warning"; "empty-catch", "loud"; "gc-collect", "error"; "aaa", "off" ])
+            Check.equal read (Error [ "unknown linter aaa"; "linter empty-catch level should be one of off, info, warning, error"; "unknown linter zzz" ]) ""
+        }
+        test "a bad baseline is reported before a missing directory, and neither a missing directory nor test results folder is bad usage" {
+            let gone = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
+            let err args = (run args).Err.Value
+            Check.stringContains (err [ gone; "--baseline"; gone ]) "--baseline needs a report" ""
+            Check.equal (err [ gone ]) ("not a directory: " + gone) ""
+            use tree = new TempTree (project)
+            Check.equal (err [ tree.Root; "--no-git"; "--trx"; gone ]) ("no such test results directory: " + gone) ""
+        }
         test "--include-generated takes in generated files, and --exclude still applies" {
             let code name = $"class {name} {{ int Ready(int id) {{ return repository.Save(id, DateTime.Now); }} }}"
             let files =

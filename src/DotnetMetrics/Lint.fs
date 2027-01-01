@@ -41,15 +41,14 @@ let finding path position ruleId =
     { Path = path; Position = position; Rule = ruleId; Message = r.Message; Level = r.Level }
 
 /// Decode external names once, reporting every invalid entry.
-let parseLevels (linters: Map<string, string>) =
-    let parsed =
-        [ for KeyValue (rule, level) in linters do
-              match ruleKeys.TryFind rule, levelKeys.TryFind level with
-              | None, _ -> Error $"unknown linter {rule}"
-              | Some _, None -> Error $"linter {rule} level should be one of {levelList}"
-              | Some id, Some severity -> Ok (id, severity) ]
-    let pairs, problems = List.partitionMap (function Ok x -> Choice1Of2 x | Error e -> Choice2Of2 e) parsed
-    if problems.IsEmpty then Ok (Map.ofList pairs) else Error problems
+let parseLevels (linters: Map<string, string>) : Result<Map<LintRule, LintLevel>, string list> =
+    Map.toList linters
+    |> gather (fun (rule, level) ->
+        match ruleKeys.TryFind rule, levelKeys.TryFind level with
+        | None, _ -> Error [ $"unknown linter {rule}" ]
+        | Some _, None -> Error [ $"linter {rule} level should be one of {levelList}" ]
+        | Some id, Some severity -> Ok (id, severity))
+    |>> Map.ofList
 
 /// Findings at the levels linters gives them, those turned off left out.
 let withLevels (linters: Map<LintRule, LintLevel>) (findings: LintFinding seq) =
