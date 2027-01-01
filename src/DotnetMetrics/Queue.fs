@@ -2,19 +2,28 @@
 /// first, each with the rules it broke and what to do about it.
 module DotnetMetrics.Queue
 
-let private actions =
-    Map [ "hotspot", "It is complex and keeps changing, so refactor it first, with tests in place."
-          "cognitive", "Flatten the control flow: extract inner branches or use guard clauses so it reads top to bottom."
-          "cyclomatic", "Split the branches into named methods, a lookup table or pattern matching."
-          "nesting", "Extract the innermost blocks into named methods, or return early."
-          "lines", "Break it into smaller methods with one job each."
-          "params", "Group related parameters into a record or parameter object."
-          "maintainability", "Shrink it: extract helpers and reduce the vocabulary it juggles."
-          "file-lines", "Split the file along its responsibilities."
-          "efferent", "Too many dependencies: split it, or put a narrower interface in front of them." ]
+let private action =
+    function
+    | QueueRule.Hotspot -> "It is complex and keeps changing, so refactor it first, with tests in place."
+    | QueueRule.Function FunctionRule.Cognitive -> "Flatten the control flow: extract inner branches or use guard clauses so it reads top to bottom."
+    | QueueRule.Function FunctionRule.Cyclomatic -> "Split the branches into named methods, a lookup table or pattern matching."
+    | QueueRule.Function FunctionRule.Nesting -> "Extract the innermost blocks into named methods, or return early."
+    | QueueRule.Function FunctionRule.Lines -> "Break it into smaller methods with one job each."
+    | QueueRule.Function FunctionRule.Params -> "Group related parameters into a record or parameter object."
+    | QueueRule.Function FunctionRule.Maintainability -> "Shrink it: extract helpers and reduce the vocabulary it juggles."
+    | QueueRule.FileLines -> "Split the file along its responsibilities."
+    | QueueRule.Efferent -> "Too many dependencies: split it, or put a narrower interface in front of them."
 
 let private actionOrder =
-    [ "hotspot"; "cognitive"; "cyclomatic"; "nesting"; "lines"; "params"; "maintainability"; "file-lines"; "efferent" ]
+    [ QueueRule.Hotspot
+      QueueRule.Function FunctionRule.Cognitive
+      QueueRule.Function FunctionRule.Cyclomatic
+      QueueRule.Function FunctionRule.Nesting
+      QueueRule.Function FunctionRule.Lines
+      QueueRule.Function FunctionRule.Params
+      QueueRule.Function FunctionRule.Maintainability
+      QueueRule.FileLines
+      QueueRule.Efferent ]
 
 let private bandWeight =
     function
@@ -29,38 +38,41 @@ let private violation rule value band limits =
     else None
 
 /// A value's violation of a rule, banded by band between its warning and critical limits.
-let private bandedViolation band (t: Limits) rule value =
-    let limits = Map.find rule t
+let private bandedViolation band (t: Limits) (rule: QueueRule) value =
+    let limits = Map.find rule.Key t
     value |> Option.bind (fun v -> violation rule v (band limits["warning"] limits["critical"] v) limits)
 
-let private limitViolation t rule value = bandedViolation Rules.band t rule value
-let private miViolation t mi = bandedViolation Rules.lowBand t "maintainability" mi
-let private hotspotViolation t risk = bandedViolation Rules.fromBand t "hotspot" risk
+let private check t rule value =
+    let band =
+        match rule with
+        | QueueRule.Hotspot -> Rules.fromBand
+        | QueueRule.Function FunctionRule.Maintainability -> Rules.lowBand
+        | QueueRule.Function (FunctionRule.Cyclomatic | FunctionRule.Cognitive | FunctionRule.Nesting | FunctionRule.Lines | FunctionRule.Params)
+        | QueueRule.FileLines
+        | QueueRule.Efferent -> Rules.band
+    bandedViolation band t rule value
 
 let functionMetrics (f: FunctionMetrics) =
-    [ "cyclomatic", Some (float f.Cyclomatic)
-      "cognitive", Some (float f.Cognitive)
-      "nesting", Some (float f.Nesting)
-      "params", Some (float f.Params)
-      "lines", Some (float f.Locs.Sloc)
-      "maintainability", f.Maintainability |> Option.map _.WithoutComments
-      "fan-in", f.FanIn |> Option.map float
-      "fan-out", f.FanOut |> Option.map float
-      "reach", f.Reach |> Option.map float ]
+    [ QueueMetric.Checked FunctionRule.Cyclomatic, Some (float f.Cyclomatic)
+      QueueMetric.Checked FunctionRule.Cognitive, Some (float f.Cognitive)
+      QueueMetric.Checked FunctionRule.Nesting, Some (float f.Nesting)
+      QueueMetric.Checked FunctionRule.Params, Some (float f.Params)
+      QueueMetric.Checked FunctionRule.Lines, Some (float f.Locs.Sloc)
+      QueueMetric.Checked FunctionRule.Maintainability, f.Maintainability |> Option.map _.WithoutComments
+      QueueMetric.FanIn, f.FanIn |> Option.map float
+      QueueMetric.FanOut, f.FanOut |> Option.map float
+      QueueMetric.Reach, f.Reach |> Option.map float ]
     |> List.choose (fun (k, v) -> v |> Option.map (fun v -> k, v))
 
-let private functionRules = [ "cyclomatic"; "cognitive"; "nesting"; "lines"; "params" ]
-
-let private functionViolations t (metrics: (string * float) list) =
-    let m = Map.ofList metrics
-    (functionRules |> List.map (fun r -> limitViolation t r (Map.tryFind r m)))
-    @ [ miViolation t (Map.tryFind "maintainability" m) ]
-    |> List.choose id
+let private functionViolations t metrics =
+    let values = Map.ofList metrics
+    FunctionRule.All
+    |> List.choose (fun rule -> check t (QueueRule.Function rule) (Map.tryFind (QueueMetric.Checked rule) values))
 
 let private fileViolations t (file: FileMetrics) risk =
-    [ hotspotViolation t risk
-      limitViolation t "file-lines" (Some (float file.Loc.Sloc))
-      limitViolation t "efferent" (Some (float file.EfferentCoupling)) ]
+    [ check t QueueRule.Hotspot risk
+      check t QueueRule.FileLines (Some (float file.Loc.Sloc))
+      check t QueueRule.Efferent (Some (float file.EfferentCoupling)) ]
     |> List.choose id
 
 let private weight violations = violations |> List.sumBy (fun v -> bandWeight v.Band)
@@ -70,14 +82,14 @@ let private judged (entry: QueueEntry) violations =
     { entry with
         Violations = violations
         Severity = if violations |> List.exists (fun v -> v.Band = Critical) then Critical else Warning
-        Actions = actionOrder |> List.filter broken.Contains |> List.map (fun r -> actions[r]) |> List.truncate 2 }
+        Actions = actionOrder |> List.filter broken.Contains |> List.map action |> List.truncate 2 }
 
 let private entry baseEntry violations risk =
     { judged baseEntry violations with Score = float (weight violations) * (1.0 + Option.defaultValue 0.0 risk) }
 
 /// An entry without its violations of rules, its score scaled to the weight of
 /// those left; None when none are.
-let withoutRules (e: QueueEntry) (rules: Set<string>) =
+let withoutRules (e: QueueEntry) (rules: Set<QueueRule>) =
     match e.Violations |> List.filter (fun v -> not (rules.Contains v.Rule)) with
     | [] -> None
     | left -> Some { judged e left with Score = e.Score * float (weight left) / float (weight e.Violations) }
@@ -116,7 +128,7 @@ let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =
     files
     |> List.choose (fun f ->
         match riskOf f with
-        | Some r when r >= Thresholds.get t "hotspot" "warning" ->
+        | Some r when r >= Thresholds.get t QueueRule.Hotspot.Key "warning" ->
             Some { Path = f.Path; Changes = defaultArg f.Changes 0; Complexity = f.Cyclomatic; Risk = r }
         | _ -> None)
     |> List.sortBy (fun h -> -h.Risk, h.Path)
@@ -128,4 +140,4 @@ let build (t: Limits) (files: FileMetrics list) riskOf =
     |> List.collect (fun f ->
         let r = riskOf f
         functionEntries t f r @ fileEntry t f r)
-    |> List.sortBy (fun e -> -e.Score, -(metric "cognitive" e |> Option.defaultValue 0.0), e.Path, e.Line)
+    |> List.sortBy (fun e -> -e.Score, -(metric (QueueMetric.Checked FunctionRule.Cognitive) e |> Option.defaultValue 0.0), e.Path, e.Line)

@@ -88,12 +88,13 @@ let private summary (r: AnalysisResult) =
           "similar_tests", int' s.SimilarTests
           "lints", int' s.Lints ]
 
-let private metricKeys = [ "cyclomatic"; "cognitive"; "nesting"; "lines"; "params"; "maintainability"; "fan-in"; "fan-out"; "reach" ]
+let private metricKeys =
+    List.map QueueMetric.Checked FunctionRule.All @ [ QueueMetric.FanIn; QueueMetric.FanOut; QueueMetric.Reach ]
 
 let private finding i (e: QueueEntry) =
     let metrics =
         if e.Kind = QueueKind.File then Null
-        else obj (metricKeys |> List.map (fun k -> snake k, optNum (Queue.metric k e)))
+        else obj (metricKeys |> List.map (fun k -> snake k.Key, optNum (Queue.metric k e)))
     obj [ "rank", int' (i + 1)
           "severity", str (Rules.bandName e.Severity)
           "kind", str e.Kind.Label
@@ -105,7 +106,7 @@ let private finding i (e: QueueEntry) =
           "score", num e.Score
           "metrics", metrics
           "violations",
-          arr (e.Violations |> Seq.map (fun v -> obj [ "rule", str v.Rule; "value", num v.Value; "limit", num v.Limit; "band", str (Rules.bandName v.Band) ]))
+          arr (e.Violations |> Seq.map (fun v -> obj [ "rule", str v.Rule.Key; "value", num v.Value; "limit", num v.Limit; "band", str (Rules.bandName v.Band) ]))
           "actions", arr (e.Actions |> Seq.map str) ]
 
 let private namedPlace (path: string) (name: string) (line: int) = obj [ "path", str path; "name", str name; "line", int' line ]
@@ -224,7 +225,7 @@ let private baselineEntry = baselineFields >> obj
 let private baselineMove (c: Change) =
     obj (baselineFields c.Entry
          @ [ "before_score", num c.BeforeScore
-             "changed", obj (c.Changed |> List.map (fun (k, (a, b)) -> snake k, obj [ "before", num a; "after", num b ])) ])
+             "changed", obj (c.Changed |> List.map (fun (k, (a, b)) -> snake k.Key, obj [ "before", num a; "after", num b ])) ])
 
 let private report (r: AnalysisResult) =
     obj [ "tool", str "dotnet-metrics"
@@ -320,13 +321,21 @@ module private Findings =
     open Fleece.SystemTextJson
     open FSharpPlus
 
+    let private byKey = metricKeys |> List.map (fun metric -> metric.Key, metric) |> Map.ofList
+
+    let private baselineMetric (key: string) =
+        let name = key.Replace ('_', '-')
+        match byKey.TryFind name with
+        | Some metric -> metric
+        | None -> QueueMetric.UnknownBaselineMetric name
+
     /// The numbers among a finding's metrics, keyed as the queue keys them.
-    let private metrics (o: PropertyList<Encoding>) : ParseResult<(string * float) list> =
+    let private metrics (o: PropertyList<Encoding>) : ParseResult<(QueueMetric * float) list> =
         match o .@? "metrics" with
         | Ok (Some (JObject m)) ->
             m.Properties
             |> Array.toList
-            |> traverse (fun (k: string, v: Encoding) -> (ofJson v: ParseResult<float option>) |>> Option.map (fun x -> k.Replace ('_', '-'), x))
+            |> traverse (fun (k: string, v: Encoding) -> (ofJson v: ParseResult<float option>) |>> Option.map (fun x -> baselineMetric k, x))
             |>> List.choose id
         | Ok _ -> Ok []
         | Error e -> Error e

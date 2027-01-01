@@ -189,7 +189,7 @@ let tests =
         ]
         testList "baseline" [
             let entry name score =
-                { Kind = QueueKind.Definition DefinitionKind.Method; Name = name; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = [ "cyclomatic", score ]; Changes = None
+                { Kind = QueueKind.Definition DefinitionKind.Method; Name = name; Path = "a.cs"; Line = 1; EndLine = 2; Metrics = [ QueueMetric.Checked FunctionRule.Cyclomatic, score ]; Changes = None
                   Violations = []; Severity = Warning; Actions = []; Score = score }
             test "fixed, improved, worse, new, unchanged" {
                 let before = [ entry "gone" 1.0; entry "better" 5.0; entry "worse" 2.0; entry "same" 3.0 ]
@@ -200,7 +200,7 @@ let tests =
                 Check.equal (s.Worse |> List.map _.Entry.Name) [ "worse" ] ""
                 Check.equal (s.New |> List.map _.Name) [ "fresh" ] ""
                 Check.equal s.Unchanged 1 ""
-                Check.equal s.Improved.Head.Changed [ "cyclomatic", (5.0, 4.0) ] ""
+                Check.equal s.Improved.Head.Changed [ QueueMetric.Checked FunctionRule.Cyclomatic, (5.0, 4.0) ] ""
             }
             let at line score = { entry "M" score with Line = line }
             test "overloads pair by line, not by rank" {
@@ -213,8 +213,17 @@ let tests =
                 Check.equal s.Unchanged 1 ""
                 Check.isEmpty s.Improved ""
             }
+            test "baseline metrics distinguish thresholds, call counts and unfamiliar keys" {
+                let json =
+                    """{"findings":[{"kind":"method","name":"M","path":"a.cs","line":1,"end_line":2,
+                         "severity":"warning","score":1,"metrics":{"cyclomatic":4,"fan_in":2,"future_metric":7,"reach":null}}]}"""
+                let metrics = Json.readQueue json |> Result.map (List.collect _.Metrics)
+                Check.equal metrics (Ok [ QueueMetric.Checked FunctionRule.Cyclomatic, 4.0
+                                          QueueMetric.FanIn, 2.0
+                                          QueueMetric.UnknownBaselineMetric "future-metric", 7.0 ]) ""
+            }
             test "metrics compare as the JSON baseline rounds them" {
-                let withMi mi score = { entry "m" score with Metrics = [ "maintainability", mi ] }
+                let withMi mi score = { entry "m" score with Metrics = [ QueueMetric.Checked FunctionRule.Maintainability, mi ] }
                 let s = Baseline.compareQueues [ withMi 37.123 5.0 ] [ withMi 37.12345 4.0 ] None
                 Check.isEmpty s.Improved.Head.Changed ""
             }

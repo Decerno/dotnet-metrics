@@ -8,7 +8,9 @@ open Fleece.SystemTextJson
 
 let private helpUri = "https://github.com/jlt-commons/jolt-metrics#metrics"
 
-let private queueRules = [ "cyclomatic"; "cognitive"; "nesting"; "lines"; "params"; "maintainability"; "hotspot"; "file-lines"; "efferent" ]
+let private queueRules =
+    List.map (fun (rule: FunctionRule) -> rule.Key) FunctionRule.All
+    @ [ QueueRule.Hotspot.Key; QueueRule.FileLines.Key; QueueRule.Efferent.Key ]
 let private cleanupRules = [ "unused-private"; "unreferenced-public" ]
 
 let private level =
@@ -50,7 +52,7 @@ let report (r: AnalysisResult) =
         @ [ for e in r.Queue do
                 for v in e.Violations do
                     let lvl = if v.Band = Critical then "error" else "warning"
-                    yield result v.Rule lvl $"{e.Name}: {v.Rule} is {Report.fmt v.Value}, limit {Report.fmt v.Limit}" (location e.Path e.Line None (Some e.EndLine)) ]
+                    yield result v.Rule.Key lvl $"{e.Name}: {v.Rule.Key} is {Report.fmt v.Value}, limit {Report.fmt v.Limit}" (location e.Path e.Line None (Some e.EndLine)) ]
         @ (r.Cleanup.UnusedPrivate |> List.map (fun c -> result "unused-private" "note" ("Unused private method: " + c.Name) (location c.Path c.Line None None)))
         @ (r.Cleanup.UnusedPublic |> List.map (fun c -> result "unreferenced-public" "note" ("Unreferenced public method: " + c.Name) (location c.Path c.Line None None)))
     let driver: Encoding = jobj [ "name" .= "dotnet-metrics"; "informationUri" .= helpUri; "rules" .= rules ]
