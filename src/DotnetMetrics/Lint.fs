@@ -93,6 +93,10 @@ let initializedPairs position typeName fields =
               for j = i + 1 to sorted.Length - 1 do
                   yield position, LintEvidence.OptionalPair (OptionalSite.Initialization typeName, sorted[i], sorted[j]) ]
 
+/// Keep instance keywords distinct from escaped identifiers such as @this
+/// and [Me]. A keyword also cannot be a capitalized limit name.
+let instanceRoot keyword = "<" + keyword + ">"
+
 /// Match a classifier's suffix with the member read on the same dotted path.
 /// Keep only classification names to avoid indexing every member access.
 let private classificationsByName =

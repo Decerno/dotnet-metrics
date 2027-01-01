@@ -33,6 +33,44 @@ let private resolutionOptions =
 [<Tests>]
 let tests =
     testList "design lints" [
+        for root, same, other, escaped in
+            [ "this", "this", "base", "@this"
+              "base", "base", "this", "@base"
+              "Me", "me", "MyClass", "[Me]"
+              "MyClass", "MYCLASS", "MyBase", "[MyClass]"
+              "MyBase", "mybase", "Me", "[MyBase]" ] do
+            let sample receiver =
+                match root with
+                | "this" | "base" ->
+                    "A.cs", $"class A : B {{
+    int F() => {root}.rank ?? 0;
+    int G() => {receiver}.rank ?? 0;
+    bool H() => {root}.Kind == ResolveKind({receiver}.Name);
+}}"
+                | _ ->
+                    "A.vb", $"Class A
+    Inherits B
+    Function F() As Integer
+        Return If({root}.Rank, 0)
+    End Function
+    Function G() As Integer
+        Return If({receiver}.rank, 0)
+    End Function
+    Function H() As Boolean
+        Return {root}.Kind = ResolveKind({receiver}.Name)
+    End Function
+End Class"
+            let sites rule options receiver = Core.analyzeFiles [ sample receiver ] options |> findings rule
+            test ("sentinel-value matches only the same instance root " + root) {
+                Check.isEmpty (sites "sentinel-value" sentinelOptions other) other
+                Check.isEmpty (sites "sentinel-value" sentinelOptions escaped) escaped
+                Check.equal (sites "sentinel-value" sentinelOptions same |> List.length) 2 same
+            }
+            test ("redundant-resolution matches only the same instance root " + root) {
+                Check.isEmpty (sites "redundant-resolution" resolutionOptions other) other
+                Check.isEmpty (sites "redundant-resolution" resolutionOptions escaped) escaped
+                Check.equal (sites "redundant-resolution" resolutionOptions same |> List.length) 1 same
+            }
         test "redundant-resolution reports a classifier beside the stored classification" {
             let sites path code = Core.analyzeFiles [ path, code ] resolutionOptions |> findings "redundant-resolution"
             Check.equal (sites "A.cs" "class A { bool F(Item item) => item.Kind ==\nRules.ResolveKind((item.Name)); }")

@@ -1653,6 +1653,7 @@ let private namePath expression =
     let rec path names e =
         LargeStack.guard ()
         match unparenthesized e with
+        | :? InstanceExpressionSyntax as root -> Some (Lint.instanceRoot (root.ToString ()) :: names)
         | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText :: names)
         | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
             path (m.Name.Identifier.ValueText :: names) m.Expression
