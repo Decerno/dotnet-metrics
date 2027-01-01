@@ -3005,7 +3005,7 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
     let code = ts |> List.filter (inRange body.Range)
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
     { Name = name
-      Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then "test" else kind)
+      Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then DefinitionKind.Test else kind)
       Container = container
       FieldOwner = ctx.Fields.Owner
       FieldsDeclaredIn = Map.empty
@@ -3052,7 +3052,7 @@ let rec private unitsOf (ctx: Context) container kind isPrivate pinned (b: SynBi
     let (SynBinding (headPat = head; expr = body)) = b
     let name = headName head |> Option.defaultValue "<binding>"
     let display = if container = "" then name else container + "." + name
-    unitOf ctx container kind isPrivate pinned b :: (helpersIn body |> List.collect (unitsOf ctx display "local-function" true false))
+    unitOf ctx container kind isPrivate pinned b :: (helpersIn body |> List.collect (unitsOf ctx display DefinitionKind.LocalFunction true false))
 
 // --- tests written as values ---------------------------------------------
 
@@ -3173,7 +3173,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
     let text = rangeText ctx.Lines
     let self =
         { Name = name
-          Kind = "test"
+          Kind = DefinitionKind.Test
           Container = container
           FieldOwner = ctx.Fields.Owner
           FieldsDeclaredIn = Map.empty
@@ -3213,7 +3213,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
                   ChecksResult = c.Property
                   AssemblyPrefixed = c.Labels.Length = 1
                   Source = text r } }
-    self :: (helpers |> List.collect (unitsOf ctx (container + "." + name) "local-function" true false))
+    self :: (helpers |> List.collect (unitsOf ctx (container + "." + name) DefinitionKind.LocalFunction true false))
 
 /// Does a binding hold tests as a value: one without arguments [<Tests>] marks,
 /// in a file that opens Expecto or Fuchu?
@@ -3341,7 +3341,7 @@ let private declaring isRec (bs: SynBinding list) (ctx: Context) =
 let private codeValue (ctx: Context) container (b: SynBinding) =
     match b with
     | SynBinding (kind = SynBindingKind.Normal; headPat = head; expr = e) when holdsCode e ->
-        let unit = unitOf ctx container (if makesTests ctx b then "test" else "value") (isPrivateBinding b) false b
+        let unit = unitOf ctx container (if makesTests ctx b then DefinitionKind.Test else DefinitionKind.Value) (isPrivateBinding b) false b
         match headName head, List.ofSeq (patternNames true head) with
         | None, (_ :: _ as names) -> Some { unit with Name = String.concat ", " names }
         | _ -> Some unit
@@ -3376,7 +3376,7 @@ let private topLevel ctx container (owned: (string option * SynExpr) list) =
         | Some n -> container + "." + n
         | None -> container
     { empty with
-        Units = owned |> List.collect (fun (name, e) -> helpersIn e |> List.collect (unitsOf ctx (inside name) "local-function" true false))
+        Units = owned |> List.collect (fun (name, e) -> helpersIn e |> List.collect (unitsOf ctx (inside name) DefinitionKind.LocalFunction true false))
         Top = owned |> List.map snd }
 
 let private letBindings ctx container classLet (bs: SynBinding list) =
@@ -3385,7 +3385,7 @@ let private letBindings ctx container classLet (bs: SynBinding list) =
     let read = values |> List.map (fun b -> b, if classLet then None else testsValue ctx b)
     let values = read |> List.filter (snd >> Option.isNone) |> List.map fst
     { empty with
-        Units = functions |> List.collect (fun b -> unitsOf ctx container "function" (classLet || isPrivateBinding b) false b)
+        Units = functions |> List.collect (fun b -> unitsOf ctx container DefinitionKind.Function (classLet || isPrivateBinding b) false b)
         Values = values |> List.choose (codeValue ctx container) }
     ++ topLevel ctx container (values |> List.map (fun (SynBinding (headPat = head; expr = e)) -> headName head, e))
     ++ (read
@@ -3395,17 +3395,17 @@ let private letBindings ctx container classLet (bs: SynBinding list) =
             { empty with
                 Units =
                     (cases |> List.collect (caseUnits ctx v (inside name)))
-                    @ (helpers |> List.collect (unitsOf ctx (inside name) "local-function" true false))
+                    @ (helpers |> List.collect (unitsOf ctx (inside name) DefinitionKind.LocalFunction true false))
                 Values = if cases.IsEmpty then Option.toList (codeValue ctx container b) else [] }
             ++ topLevel ctx container (rest |> List.map (fun e -> Some name, e)))
         |> List.fold (++) empty)
 
 let private memberKind (SynBinding (headPat = head; valData = SynValData (memberFlags = flags)) as b) =
     match flags with
-    | Some f when f.MemberKind = SynMemberKind.Constructor -> "constructor"
-    | _ when isProperty b && headName head = Some "Item" -> "indexer"
-    | _ when isProperty b -> "property"
-    | _ -> "method"
+    | Some f when f.MemberKind = SynMemberKind.Constructor -> DefinitionKind.Constructor
+    | _ when isProperty b && headName head = Some "Item" -> DefinitionKind.Indexer
+    | _ when isProperty b -> DefinitionKind.Property
+    | _ -> DefinitionKind.Method
 
 let private memberUnits ctx container pinned (b: SynBinding) =
     unitsOf ctx container (memberKind b) (isPrivateBinding b) pinned b

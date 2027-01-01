@@ -238,7 +238,7 @@ let private withDefinitions change (f: FileMetrics) =
 
 let private markTest opts (f: FileMetrics) =
     if isTestPath opts (Paths.relative opts.Root f.Path) then
-        { withDefinitions (fun fn -> { fn with Kind = "test" }) f with Test = true }
+        { withDefinitions (fun fn -> { fn with Kind = DefinitionKind.Test }) f with Test = true }
     else f
 
 /// [from, to] for each file mentioning a type or module another declares, where
@@ -300,7 +300,7 @@ let private copyCandidates inTests (files: FileMetrics list) =
           let definitions = f.Functions @ f.Values
           let shared = definitions |> List.countBy key |> List.filter (fun (_, n) -> n > 1) |> List.map fst |> set
           for fn in definitions do
-              if inTests || fn.Kind <> "test" then
+              if inTests || fn.Kind <> DefinitionKind.Test then
                   let place = Place.ofFunction f.Path fn
                   yield f, fn, (if shared.Contains (key fn) then { place with Name = $"{fn.Name} [column {fn.Column}]" } else place) ]
 
@@ -361,7 +361,7 @@ let private runSeeds (clones: Clone list) (duplicates: Duplicate list) (repeated
 
 let private withoutTerms = withDefinitions (fun fn -> { fn with Term = None })
 
-let private withoutTestTerms = withDefinitions (fun fn -> if fn.Kind = "test" then { fn with Term = None } else fn)
+let private withoutTestTerms = withDefinitions (fun fn -> if fn.Kind = DefinitionKind.Test then { fn with Term = None } else fn)
 
 /// The files, the files that couldn't be read, and how many files each
 /// generated-code rule left out, none with includeGenerated. With terms, each file's source hash goes in
@@ -401,7 +401,7 @@ let private untestedNote = "No test reaches it: cover it before refactoring."
 let private withTestNotes (unreached: Place list) (queue: QueueEntry list) =
     let places = unreached |> List.map (fun p -> p.Path, p.Line, p.Name) |> Set.ofList
     queue
-    |> List.map (fun e -> if e.Kind <> "file" && places.Contains (e.Path, e.Line, e.Name) then { e with Actions = e.Actions @ [ untestedNote ] } else e)
+    |> List.map (fun e -> if e.Kind <> QueueKind.File && places.Contains (e.Path, e.Line, e.Name) then { e with Actions = e.Actions @ [ untestedNote ] } else e)
 
 let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let marks = opts.ExtraTestAttributes |> List.map Syntax.attributeName |> Set.ofList |> Set.union Syntax.testAttributes

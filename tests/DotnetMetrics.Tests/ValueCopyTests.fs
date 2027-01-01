@@ -198,21 +198,21 @@ let tests =
         }
         test "a local named like a test form makes no tests" {
             let source = "module M\nopen Expecto\nlet a = names |> List.map (fun test -> Orders.load test)\nlet b = names |> List.map (fun test -> Orders.load test)\n"
-            Check.equal ((fsharp source).Values |> List.map _.Kind) [ "value"; "value" ] ""
+            Check.equal ((fsharp source).Values |> List.map _.Kind.Label) [ "value"; "value" ] ""
         }
         test "a local named like a test form makes no tests when called" {
             let source = "module M\nopen Expecto\nlet a = names |> List.map (fun test -> test 1)\nlet b = names |> List.map (fun test -> test 1)\n"
-            Check.equal ((fsharp source).Values |> List.map _.Kind) [ "value"; "value" ] "a parameter"
+            Check.equal ((fsharp source).Values |> List.map _.Kind.Label) [ "value"; "value" ] "a parameter"
             Check.equal (repeated (analyze source)) [ [ "M.a"; "M.b" ] ] "and its copies are found"
             let form = "module M\nopen Expecto\nlet a = names |> List.map (fun name -> test name { () })\n"
-            Check.equal ((fsharp form).Values |> List.map _.Kind) [ "test" ] "the form"
+            Check.equal ((fsharp form).Values |> List.map _.Kind.Label) [ "test" ] "the form"
         }
         test "tests made by a local wrapper named like the form are read" {
             let source = "module M\nopen Expecto\n[<Tests>]\nlet a = testList \"a\" [\n    let testCase name f = testCase name (fun () -> setup (); f ())\n    testCase \"one\" (fun () -> Expect.isTrue true \"\")\n  ]\n"
             Check.equal (analyzeWith true source).Tests.Cases.Length 1 ""
         }
         test "what the file declares under a form's name makes no tests" {
-            let kinds source = (fsharp source).Values |> List.map (fun v -> v.SimpleName, v.Kind)
+            let kinds source = (fsharp source).Values |> List.map (fun v -> v.SimpleName, v.Kind.Label)
             let uses = "names |> List.map (fun n -> test n)"
             for what, source, kind in
                 [ "a function of the module", $"module M\nopen Expecto\nlet test n = n + 1\nlet a = {uses}\n", "value"
@@ -251,14 +251,14 @@ let tests =
         test "a value whose helper makes tests is test code" {
             let suite name = $"let {name} =\n    let make name = testCase name (fun () -> Expect.equal (name + \"x\") \"ax\" \"same\")\n    names |> List.map make |> List.rev |> List.truncate 2 |> List.append others\n"
             let source = "module M\nopen Expecto\n" + suite "a" + suite "b"
-            Check.equal ((fsharp source).Values |> List.map _.Kind) [ "test"; "test" ] ""
+            Check.equal ((fsharp source).Values |> List.map _.Kind.Label) [ "test"; "test" ] ""
             let values r = repeated r |> List.filter (List.contains "M.a")
             Check.isEmpty (values (analyze source)) "left out by default"
             Check.equal (values (analyzeWith true source)) [ [ "M.a"; "M.b" ] ] "compared with IncludeTests"
             let nested = "module M\nopen Expecto\nlet a =\n    let outer names =\n        let make name = testCase name (fun () -> ())\n        names |> List.map make\n    outer names\n"
-            Check.equal ((fsharp nested).Values |> List.map _.Kind) [ "test" ] "a helper in a helper"
+            Check.equal ((fsharp nested).Values |> List.map _.Kind.Label) [ "test" ] "a helper in a helper"
             let plain = "module M\nopen Expecto\nlet a =\n    let make test = test 1\n    names |> List.map make\n"
-            Check.equal ((fsharp plain).Values |> List.map _.Kind) [ "value" ] "a helper that calls its parameter"
+            Check.equal ((fsharp plain).Values |> List.map _.Kind.Label) [ "value" ] "a helper that calls its parameter"
         }
         test "values in test files follow IncludeTests" {
             let files = [ "tests/A.fs", $"module A\nlet version ={versionBody}"; "tests/B.fs", $"module B\nlet version ={versionBody}" ]

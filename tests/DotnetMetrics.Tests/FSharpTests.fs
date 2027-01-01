@@ -57,7 +57,7 @@ let tests =
         }
         test "local functions are helpers of their own" {
             let local = fsharp sample |> unitNamed "discount"
-            Check.equal local.Kind "local-function" ""
+            Check.equal local.Kind.Label "local-function" ""
             Check.equal local.Container "Shop.Pricing.price" ""
         }
         test "a helper's let and modifiers leave the outer body with it" {
@@ -68,7 +68,7 @@ let tests =
         }
         test "members and lambdas" {
             let total = fsharp sample |> unitNamed "Total"
-            Check.equal total.Kind "method" ""
+            Check.equal total.Kind.Label "method" ""
             Check.equal total.Cyclomatic 2 ""
             Check.equal total.Cognitive 2 "an if inside a lambda is nested"
             Check.equal total.Container "Shop.Pricing.Cart" ""
@@ -148,7 +148,7 @@ let tests =
         test "local functions inside values are helpers of their own" {
             let file = fsharp "module M\nlet value =\n    let helper a = if a > 0 then 1 elif a < 0 then 2 else 3\n    helper 3\n"
             let helper = unitNamed "helper" file
-            Check.equal helper.Kind "local-function" ""
+            Check.equal helper.Kind.Label "local-function" ""
             Check.equal helper.Container "M.value" ""
             Check.equal helper.Cyclomatic 3 ""
             Check.equal file.Cyclomatic 3 "the helper's if and elif"
@@ -163,7 +163,7 @@ let tests =
             let file = fsharp "module M\ntype C() =\n    let mutable v = 0\n    member _.X\n        with get () = if v > 0 then v else 0\n        and set (n: int) = if n > 0 then v <- n\n"
             let xs = file.Functions |> List.filter (fun f -> f.SimpleName = "X")
             Check.equal xs.Length 1 ""
-            Check.equal xs.Head.Kind "property" ""
+            Check.equal xs.Head.Kind.Label "property" ""
             Check.equal xs.Head.Cyclomatic 3 "both accessors' ifs"
             Check.equal xs.Head.Line 4 ""
         }

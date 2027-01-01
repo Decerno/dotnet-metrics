@@ -317,10 +317,41 @@ type BodyRole =
 [<Struct>]
 type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool; Role: BodyRole }
 
+/// What a language adapter found, before and after measurement.
+[<RequireQualifiedAccess>]
+type DefinitionKind =
+    | Method
+    | Constructor
+    | Finalizer
+    | Operator
+    | LocalFunction
+    | Property
+    | Indexer
+    | Event
+    | Member
+    | Function
+    | Value
+    | Test
+
+    member kind.Label =
+        match kind with
+        | DefinitionKind.Method -> "method"
+        | DefinitionKind.Constructor -> "constructor"
+        | DefinitionKind.Finalizer -> "finalizer"
+        | DefinitionKind.Operator -> "operator"
+        | DefinitionKind.LocalFunction -> "local-function"
+        | DefinitionKind.Property -> "property"
+        | DefinitionKind.Indexer -> "indexer"
+        | DefinitionKind.Event -> "event"
+        | DefinitionKind.Member -> "member"
+        | DefinitionKind.Function -> "function"
+        | DefinitionKind.Value -> "value"
+        | DefinitionKind.Test -> "test"
+
 /// One definition as a language adapter reads it.
 type ParsedUnit =
     { Name: string
-      Kind: string
+      Kind: DefinitionKind
       Container: string
       /// The type whose fields its body reads: its namespace, the types around it
       /// and how many type parameters each takes.
@@ -410,7 +441,7 @@ type FunctionMetrics =
     { Name: string
       /// The name as code refers to it, without its container.
       SimpleName: string
-      Kind: string
+      Kind: DefinitionKind
       Container: string
       FieldOwner: string
       /// The types that declare each field its body names, where a type check settled it.
@@ -483,8 +514,21 @@ type Violation =
       Limit: float
       Band: Band }
 
+/// Only an imported baseline can contain a kind this version doesn't emit.
+[<RequireQualifiedAccess>]
+type QueueKind =
+    | File
+    | Definition of DefinitionKind
+    | UnknownBaselineKind of string
+
+    member kind.Label =
+        match kind with
+        | QueueKind.File -> "file"
+        | QueueKind.Definition definition -> definition.Label
+        | QueueKind.UnknownBaselineKind label -> label
+
 type QueueEntry =
-    { Kind: string
+    { Kind: QueueKind
       Name: string
       Path: string
       Line: int

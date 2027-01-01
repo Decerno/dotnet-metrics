@@ -450,16 +450,16 @@ let private isPrivate (n: SyntaxNode) =
 
 let private nameAndKind (n: SyntaxNode) =
     match n with
-    | :? MethodDeclarationSyntax as m -> m.Identifier.Text, "method"
-    | :? ConstructorDeclarationSyntax as c -> c.Identifier.Text, "constructor"
-    | :? DestructorDeclarationSyntax as d -> "~" + d.Identifier.Text, "finalizer"
-    | :? OperatorDeclarationSyntax as o -> "operator " + o.OperatorToken.Text, "operator"
-    | :? ConversionOperatorDeclarationSyntax as c -> "operator " + c.Type.ToString (), "operator"
-    | :? LocalFunctionStatementSyntax as l -> l.Identifier.Text, "local-function"
-    | :? PropertyDeclarationSyntax as p -> p.Identifier.Text, "property"
-    | :? IndexerDeclarationSyntax -> "this[]", "indexer"
-    | :? EventDeclarationSyntax as e -> e.Identifier.Text, "event"
-    | _ -> n.Kind().ToString (), "member"
+    | :? MethodDeclarationSyntax as m -> m.Identifier.Text, DefinitionKind.Method
+    | :? ConstructorDeclarationSyntax as c -> c.Identifier.Text, DefinitionKind.Constructor
+    | :? DestructorDeclarationSyntax as d -> "~" + d.Identifier.Text, DefinitionKind.Finalizer
+    | :? OperatorDeclarationSyntax as o -> "operator " + o.OperatorToken.Text, DefinitionKind.Operator
+    | :? ConversionOperatorDeclarationSyntax as c -> "operator " + c.Type.ToString (), DefinitionKind.Operator
+    | :? LocalFunctionStatementSyntax as l -> l.Identifier.Text, DefinitionKind.LocalFunction
+    | :? PropertyDeclarationSyntax as p -> p.Identifier.Text, DefinitionKind.Property
+    | :? IndexerDeclarationSyntax -> "this[]", DefinitionKind.Indexer
+    | :? EventDeclarationSyntax as e -> e.Identifier.Text, DefinitionKind.Event
+    | _ -> n.Kind().ToString (), DefinitionKind.Member
 
 let private paramCount (n: SyntaxNode) =
     match n with
@@ -1454,7 +1454,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let ts = tokensOf helperSpans n
     let name, kind = nameAndKind n
     let attrs = attributes n
-    let kind = if kind = "method" && attrs |> List.exists (isTestAttribute marks "cs") then "test" else kind
+    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks "cs") then DefinitionKind.Test else kind
     let code =
         match n with
         | :? BaseMethodDeclarationSyntax as m -> [ m.ParameterList :> SyntaxNode; m.Body; m.ExpressionBody ]
@@ -1508,7 +1508,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
         let declared = declaredToken n |> Option.map token
         let own (t: Token) = declared |> Option.exists (fun d -> d.Line = t.Line && d.Column = t.Column)
         references ls (ts |> List.filter (own >> not))
-      TestFacts = if kind = "test" then Some (RoslynTests.facts tests marks n attrs (declaredToken n |> Option.map _.ValueText |> Option.defaultValue name) (paramCount n > 0)) else None }
+      TestFacts = if kind = DefinitionKind.Test then Some (RoslynTests.facts tests marks n attrs (declaredToken n |> Option.map _.ValueText |> Option.defaultValue name) (paramCount n > 0)) else None }
 
 // --- lint -----------------------------------------------------------------
 

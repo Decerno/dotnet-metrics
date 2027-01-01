@@ -59,7 +59,7 @@ let fileFigure (v: Violation) =
     | "file-lines" -> $"**{fmt v.Value} source lines**"
     | _ -> $"**{fmt v.Value} dependencies**"
 
-let private location (e: QueueEntry) = if e.Kind = "file" then "" else $" ({e.Path}:{e.Line}-{e.EndLine})"
+let private location (e: QueueEntry) = if e.Kind = QueueKind.File then "" else $" ({e.Path}:{e.Line}-{e.EndLine})"
 
 let private changesNote (e: QueueEntry) =
     match e.Changes with
@@ -67,7 +67,7 @@ let private changesNote (e: QueueEntry) =
     | _ -> ""
 
 let private queueLine i (e: QueueEntry) =
-    let figures = if e.Kind = "file" then e.Violations |> List.map fileFigure |> String.concat ", " else functionFigures e
+    let figures = if e.Kind = QueueKind.File then e.Violations |> List.map fileFigure |> String.concat ", " else functionFigures e
     let actions = String.concat " " e.Actions
     $"{i + 1}. **{Rules.bandName e.Severity}** {code e.Name}{location e}: {figures}{changesNote e}. {actions}\n"
 
@@ -194,7 +194,7 @@ let isTestPlace (r: AnalysisResult) =
     let tests =
         set [ for f in r.Files do
                   for fn in f.Functions @ f.Values do
-                      if fn.Kind = "test" then yield f.Path, fn.Line, fn.Column ]
+                      if fn.Kind = DefinitionKind.Test then yield f.Path, fn.Line, fn.Column ]
     fun (p: Place) -> tests.Contains (p.Path, p.Line, p.Column)
 
 let private markedPlace isTest (p: Place) = place p + (if isTest p then testMark else "")
