@@ -60,7 +60,7 @@ let private invocations (r: Reader) (n: SyntaxNode) =
 
 /// Read a test declaration. `attributes` contains only the names that mark
 /// n as a test. Use `marks` to recognize those attributes when reading settings.
-let facts (r: Reader) (marks: Set<string>) (n: SyntaxNode) (attributes: string list) name kind : TestFacts =
+let private facts (r: Reader) (marks: Set<string>) (n: SyntaxNode) (attributes: string list) name kind : TestFacts =
     let outward = n.Ancestors () |> Seq.rev |> List.ofSeq
     let own = r.Attributes n
     let outer = outward |> List.collect r.Attributes
@@ -74,3 +74,15 @@ let facts (r: Reader) (marks: Set<string>) (n: SyntaxNode) (attributes: string l
       Empty = r.Empty n
       Naming = DeclaredId
       Source = n.ToString () }
+
+/// Only methods bearing a test attribute are runnable. Read the runner name
+/// only for these declarations, since it can differ from the displayed name.
+let classify (reader: Reader) marks node attributes kind parameters runnerName =
+    let tests =
+        if kind = DefinitionKind.Method then List.filter (isTestAttribute marks reader.Language) attributes
+        else []
+    match tests with
+    | [] -> kind, None
+    | _ ->
+        let test = facts reader marks node tests (runnerName ()) (TestKind.FromParameters parameters)
+        DefinitionKind.Test, Some test

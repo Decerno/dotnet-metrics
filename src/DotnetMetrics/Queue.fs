@@ -59,8 +59,8 @@ let private functionViolations t metrics =
     FunctionRule.All
     |> List.choose (fun rule -> check t (QueueRule.Function rule) (Map.tryFind (QueueMetric.Checked rule) values))
 
-let private fileViolations t (file: FileMetrics) risk =
-    [ check t QueueRule.Hotspot risk
+let private fileViolations t (file: FileMetrics) hotspot =
+    [ hotspot
       check t QueueRule.FileLines (Some (float file.Loc.Sloc))
       check t QueueRule.Efferent (Some (float file.Context.Coupling.Efferent)) ]
     |> List.choose id
@@ -107,26 +107,28 @@ let private functionEntries t (file: FileMetrics) risk =
                   // what depends on it breaks with it, so the more that does, the sooner
                   yield { e with Score = e.Score * Calls.reachFactor (f.CallCounts |> Option.map _.Reach |> Option.defaultValue 0) } ]
 
-let private fileEntry t (file: FileMetrics) risk =
-    match fileViolations t file risk with
+let private fileEntry t (file: FileMetrics) risk hotspot =
+    match fileViolations t file hotspot with
     | violations when not violations.IsEmpty && not file.Context.Test ->
         [ entry (blank QueueKind.File file.Path file.Path { FromLine = 1; ToLine = file.Loc.Loc } file.Context.Changes) violations risk ]
     | _ -> []
 
-let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =
-    files
-    |> List.choose (fun f ->
-        match riskOf f with
-        | Some r when (check t QueueRule.Hotspot (Some r)).IsSome ->
-            Some { Path = f.Path; Changes = defaultArg f.Context.Changes 0; Complexity = f.Cyclomatic; Risk = r }
-        | _ -> None)
-    |> List.sortBy (fun h -> -h.Risk, h.Path)
-
 let metric name (e: QueueEntry) = e.Metrics |> List.tryFind (fst >> (=) name) |> Option.map snd
 
-let build (t: Limits) (files: FileMetrics list) riskOf =
-    files
-    |> List.collect (fun f ->
-        let r = riskOf f
-        functionEntries t f r @ fileEntry t f r)
-    |> List.sortBy (fun e -> -e.Score, -(metric (QueueMetric.Checked FunctionRule.Cognitive) e |> Option.defaultValue 0.0), e.Path, e.Line)
+/// A risk below the warning still affects queue scores. Select hotspots
+/// before ignore markers can suppress a queue violation.
+let build (t: Limits) (files: FileMetrics list) (riskOf: FileMetrics -> HotspotEntry option) =
+    let entries, hotspots =
+        files
+        |> List.map (fun file ->
+            let candidate = riskOf file
+            let risk = candidate |> Option.map _.Risk
+            let hotspot = check t QueueRule.Hotspot risk
+            let entries = functionEntries t file risk @ fileEntry t file risk hotspot
+            entries, if hotspot.IsSome then candidate else None)
+        |> List.unzip
+    let ranked =
+        entries
+        |> List.concat
+        |> List.sortBy (fun e -> -e.Score, -(metric (QueueMetric.Checked FunctionRule.Cognitive) e |> Option.defaultValue 0.0), e.Path, e.Line)
+    ranked, hotspots |> List.choose id |> List.sortBy (fun h -> -h.Risk, h.Path)

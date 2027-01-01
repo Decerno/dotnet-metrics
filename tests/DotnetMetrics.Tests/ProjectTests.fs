@@ -110,6 +110,21 @@ let tests =
             let r = Core.analyzeFiles [ "A.cs", source.Replace ("ignore params", "ignore lines") ] Core.defaultOptions
             Check.contains (r.Lints |> List.map _.Rule.Key) "redundant-ignore" "a marker that covers nothing"
         }
+        test "hotspot scoring evaluates each file once and retains risk below the warning" {
+            let measured = Core.analyzeSource "A.cs" "class A { void M() {} }"
+            let _, files = Core.linkFiles Core.defaultOptions [ measured ]
+            let limits = Thresholds.withDefaults (limit "file-lines" "warning" 0.0)
+            let score risk =
+                let mutable calls = 0
+                let assess (f: FileMetrics) =
+                    calls <- calls + 1
+                    Some { Path = f.Path; Changes = 5; Complexity = f.Cyclomatic; Risk = risk }
+                let entries, hotspots = Queue.build limits files assess
+                Check.equal calls 1 ""
+                entries.Head.Score, hotspots |> List.map _.Risk
+            Check.equal (score 0.25) (1.25, []) "the file-lines warning is weighted by risk"
+            Check.equal (score 0.5) (3.0, [ 0.5 ]) "both warnings apply at the hotspot boundary"
+        }
         test "thresholds come from the options" {
             let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "params" "warning" 0.0 }
             Check.isNonEmpty r.Queue ""
