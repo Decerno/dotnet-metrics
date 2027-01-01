@@ -113,7 +113,7 @@ let tests =
         test "thresholds come from the options" {
             let r = Core.analyzeFiles files { Core.defaultOptions with Thresholds = limit "params" "warning" 0.0 }
             Check.isNonEmpty r.Queue ""
-            Check.equal (Thresholds.get r.Thresholds "params" "warning") 0.0 ""
+            Check.equal (r.Thresholds.Rules[QueueRule.Function FunctionRule.Params].Warning) 0.0 ""
         }
         test "an unreadable file is listed, not fatal" {
             let r = Core.analyzeFiles [ "Bad.fs", "module M\nlet x = ("; "Good.cs", "class G { }" ] Core.defaultOptions

@@ -141,12 +141,11 @@ let summarize (files: FileMetrics list) unreadable duplicates abstractions share
 /// files aren't hotspots and don't set the scale.
 let private riskFn (limits: Limits) (files: FileMetrics list) =
     let code = files |> List.filter (fun f -> not f.Context.Test)
-    let limit = Thresholds.get limits "hotspot"
-    let maxChanges = code |> List.choose _.Context.Changes |> List.fold max (int (limit "changes-floor"))
-    let maxComplexity = code |> List.map _.Cyclomatic |> List.fold max (int (limit "complexity-floor"))
+    let maxChanges = code |> List.choose _.Context.Changes |> List.fold max (int limits.ChangesFloor)
+    let maxComplexity = code |> List.map _.Cyclomatic |> List.fold max (int limits.ComplexityFloor)
     fun (f: FileMetrics) ->
         match f.Context.Changes with
-        | Some c when not f.Context.Test && float c >= limit "min-changes" -> Some (Hotspot.risk maxChanges maxComplexity c f.Cyclomatic)
+        | Some c when not f.Context.Test && float c >= limits.MinChanges -> Some (Hotspot.risk maxChanges maxComplexity c f.Cyclomatic)
         | _ -> None
 
 /// Directories named test or tests, ending in Test or Tests (My.Lib.Tests,
@@ -177,7 +176,7 @@ type Options =
       IncludeGenerated: bool
       /// Look for abstraction opportunities.
       Abstractions: bool
-      Thresholds: Limits
+      Thresholds: ThresholdOverrides
       Linters: Map<string, string>
       Changes: Map<string, int> option
       Days: int
@@ -314,18 +313,17 @@ let private copyCandidates inTests (files: FileMetrics list) =
                   let place = Place.ofFunction f.Path fn
                   yield f, fn, (if shared.Contains (key fn) then { place with Name = $"{fn.Name} [column {fn.Column}]" } else place) ]
 
-let private clones limits candidates =
-    let limit = Thresholds.get limits "clones"
+let private clones (limits: Limits) candidates =
     Clones.analyzeAll
-        { Window = int (limit "window-tokens")
-          MinDensity = limit "min-density"
-          MinSharedWindows = fun language -> int (limit (Clones.sharedWindowsKey language))
-          MinEntropy = limit "min-entropy" }
+        { Window = int limits.WindowTokens
+          MinDensity = limits.MinDensity
+          MinSharedWindows = fun language -> int (Clones.sharedWindows limits language)
+          MinEntropy = limits.MinEntropy }
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Clones.Place = place; Clones.Language = f.Language; Clones.Tokens = fn.BodyTokens } ]
 
-let private repeatedBodies limits candidates =
-    let minimum = int (Thresholds.get limits "repeated-bodies" "min-tokens")
+let private repeatedBodies (limits: Limits) candidates =
+    let minimum = int limits.RepeatedTokens
     let bodies: (FunctionMetrics * RepeatedBodies.Body) list =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               fn,
@@ -343,16 +341,15 @@ let private repeatedBodies limits candidates =
         bodies
         |> List.filter (fun (fn, _) -> not fn.Forwards)
         |> List.map snd
-        |> RepeatedBodies.parameterizedGroups (int (Thresholds.get limits "parameterized-bodies" "min-tokens"))
+        |> RepeatedBodies.parameterizedGroups (int limits.ParameterizedTokens)
     RepeatedBodies.outside parameterized repeated, seeds, parameterized
 
-let private nearDuplicates limits candidates =
-    let limit = Thresholds.get limits "duplicates"
-    Compression.verifyPairs (limit "min-token-overlap") (limit "min-ordered-overlap")
+let private nearDuplicates (limits: Limits) candidates =
+    Compression.verifyPairs limits.MinTokenOverlap limits.MinOrderedOverlap
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Compression.Place = place; Compression.Language = f.Language; Compression.Tokens = fn.Tokens } ]
-        (limit "max-distance")
-        (fun language -> int (limit (if language = SourceLanguage.FSharp then "min-tokens-fsharp" else "min-tokens")))
+        limits.MaxDistance
+        (fun language -> int (if language = SourceLanguage.FSharp then limits.FSharpDuplicateTokens else limits.DuplicateTokens))
 
 /// Window matches name particular lines. Whole-definition matches also
 /// reach short or low-entropy code. Pair a repeated body with one reference
@@ -449,7 +446,7 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let files = Inventory.withTestLints patterns cases files
     let limits = Thresholds.withDefaults opts.Thresholds
     let riskOf = riskFn limits files
-    let z = Thresholds.get limits "unusual" "z"
+    let z = limits.UnusualZ
     let cleanup =
         { UnusedPrivate = Cleanup.unusedPrivate files
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
@@ -461,9 +458,8 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
     let found =
         if not opts.Abstractions then None
         else
-            let limit key = int (Thresholds.get limits "abstractions" key)
             let search: Abstractions.Search =
-                { MinSize = limit "min-size"; MaxArity = limit "max-arity"; MinUses = limit "min-uses"; MaxResults = limit "max-results" }
+                { MinSize = int limits.MinSize; MaxArity = int limits.MaxArity; MinUses = int limits.MinUses; MaxResults = int limits.MaxResults }
             let read = dict loaders
             let units =
                 [| for _, fn, place in candidates do
@@ -480,11 +476,10 @@ let analyzeLoaded loaders (opts: Options) : AnalysisResult =
             Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged patternSyntax))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
-    let similar = Thresholds.get limits "similar-tests"
     let tests =
         { Cases = cases
           Runs = runs.Length
-          Similar = timed "similar-tests" (fun () -> TestSimilarity.pairs (similar "min-similarity") (int (similar "max-neighbours")) cases)
+          Similar = timed "similar-tests" (fun () -> TestSimilarity.pairs limits.MinSimilarity (int limits.MaxNeighbours) cases)
           Unreached = links.Unreached }
     { Files = files
       Errors = errors

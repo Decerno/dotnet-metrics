@@ -24,7 +24,7 @@ type Config =
       TestPaths: string list option
       ApiNamespaces: string list
       ApiPaths: string list
-      Thresholds: Limits
+      Thresholds: ThresholdOverrides
       Linters: Map<string, string>
       AssertionPatterns: string list option
       ExtraTestAttributes: string list
@@ -97,7 +97,7 @@ let private limitsOf rule (v: JsonElement) : Result<string * Map<string, float>,
         let pairs: Result<(string * float) list, string list> = objectEntries v |> traverse limit
         pairs |>> fun ps -> rule, Map.ofList ps
 
-let private thresholds root : Result<Limits, string list> =
+let private thresholds root : Result<ThresholdOverrides, string list> =
     match property root "thresholds" with
     | None -> Ok Map.empty
     | Some v when v.ValueKind = JsonValueKind.Object ->

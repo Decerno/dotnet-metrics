@@ -234,7 +234,7 @@ let private report (r: AnalysisResult) =
           "left_out",
           obj [ for kind, counts in [ "generated", r.LeftOut.Generated; "excluded", r.LeftOut.Excluded ] ->
                     kind, obj [ for KeyValue (rule, n) in counts -> rule, int' n ] ]
-          "thresholds", obj [ for KeyValue (k, limits) in r.Thresholds -> snake k, obj [ for KeyValue (sub, v) in limits -> snake sub, num v ] ]
+          "thresholds", obj [ for KeyValue (k, limits) in Thresholds.entries r.Thresholds -> snake k, obj [ for KeyValue (sub, v) in limits -> snake sub, num v ] ]
           "errors", arr (r.Errors |> Seq.map (fun e -> obj [ "path", str e.Path; "error", str e.Error ]))
           "files", arr (r.Files |> List.sortBy _.Path |> Seq.map fileRow)
           "dependencies", arr (r.Edges |> List.sort |> Seq.map (fun (a, b) -> obj [ "from", str a; "to", str b ]))

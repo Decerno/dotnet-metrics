@@ -31,16 +31,16 @@ let private bandWeight =
     | Critical -> 3
     | Fine -> 0
 
-let private violation rule value band limits =
+let private violation rule value band (limits: RuleLimits) =
     if Rules.flagged band then
-        let key = if band = Critical then "critical" else "warning"
-        Some { Rule = rule; Value = value; Limit = Map.find key limits; Band = band }
+        let limit = if band = Critical then limits.Critical else limits.Warning
+        Some { Rule = rule; Value = value; Limit = limit; Band = band }
     else None
 
 /// A value's violation of a rule, banded by band between its warning and critical limits.
 let private bandedViolation band (t: Limits) (rule: QueueRule) value =
-    let limits = Map.find rule.Key t
-    value |> Option.bind (fun v -> violation rule v (band limits["warning"] limits["critical"] v) limits)
+    let limits = t.Rules[rule]
+    value |> Option.bind (fun v -> violation rule v (band limits.Warning limits.Critical v) limits)
 
 let private check t rule value =
     let band =
@@ -128,7 +128,7 @@ let hotspots (t: Limits) (files: FileMetrics list) riskOf : HotspotEntry list =
     files
     |> List.choose (fun f ->
         match riskOf f with
-        | Some r when r >= Thresholds.get t QueueRule.Hotspot.Key "warning" ->
+        | Some r when r >= t.Rules[QueueRule.Hotspot].Warning ->
             Some { Path = f.Path; Changes = defaultArg f.Context.Changes 0; Complexity = f.Cyclomatic; Risk = r }
         | _ -> None)
     |> List.sortBy (fun h -> -h.Risk, h.Path)

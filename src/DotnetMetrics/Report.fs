@@ -114,7 +114,7 @@ let renderSinceBaseline (since: SinceBaseline option) top =
 // --- hotspots and information -------------------------------------------
 
 let hotspotsIntro (limits: Limits) days =
-    let minChanges = fmt (Thresholds.get limits "hotspot" "min-changes")
+    let minChanges = fmt limits.MinChanges
     $"Complex files that changed at least {minChanges} times in the last {days} days."
 
 let renderHotspots (r: AnalysisResult) =
@@ -132,7 +132,7 @@ let signed x = (if x > 0.0 then "+" else "") + fmt x
 
 let unusualIntro (limits: Limits) =
     "Commits whose change to the code's information content, the entropy of its words in bits, was more than "
-    + fmt (Thresholds.get limits "unusual" "z")
+    + fmt limits.UnusualZ
     + " standard deviations from the commits before them. Usually a feature landing, a removal or imported code: worth a closer review."
 
 let renderUnusual (r: AnalysisResult) =
@@ -153,7 +153,7 @@ let testMark = " (test)"
 
 let unusualFilesIntro (limits: Limits) inTests =
     "Files whose words are unusually surprising for this project: the bits each word takes, on average, given the words of the other files, more than "
-    + fmt (Thresholds.get limits "unusual" "z")
+    + fmt limits.UnusualZ
     + " standard deviations above the files' mean. Often vendored, generated or example code, or a concern that belongs elsewhere. "
     + (if inTests then "Test files are scored against test files, marked (test); " else "Tests aside, and ")
     + $"files under {Entropy.minWords} words aside."
@@ -176,12 +176,11 @@ let private copiesScope inTests under =
     else $"Tests aside, and definitions under {under}."
 
 let duplicatesIntro (limits: Limits) inTests =
-    let d = Thresholds.get limits "duplicates"
-    let maxD, minT, minF = d "max-distance", d "min-tokens", d "min-tokens-fsharp"
+    let maxD, minT, minF = limits.MaxDistance, limits.DuplicateTokens, limits.FSharpDuplicateTokens
     let maxDText = maxD.ToString CultureInfo.InvariantCulture
     "Pairs of definitions that are near-copies: once locals are renamed and strings blanked, compressing the two together takes little more than compressing either alone. "
     + $"The distance is their normalized compression distance, 0 for the same code; pairs at or under {maxDText} are listed, closest first. "
-    + (match d "min-token-overlap", d "min-ordered-overlap" with
+    + (match limits.MinTokenOverlap, limits.MinOrderedOverlap with
        | 0.0, _ -> ""
        | overlap, 0.0 -> $"Pairs sharing {fmt (overlap * 100.0)}%% of the longer one's tokens, in any order, are compared too. "
        | overlap, ordered ->
@@ -206,7 +205,7 @@ let orderedScore (d: Duplicate) =
     d.OrderedOverlap |> Option.map (fun x -> fmt (100.0 * x) + "%") |> Option.defaultValue ""
 
 /// Whether near-duplicates show the Ordered column.
-let ordered (limits: Limits) = Thresholds.get limits "duplicates" "min-ordered-overlap" > 0.0
+let ordered (limits: Limits) = limits.MinOrderedOverlap > 0.0
 
 let renderDuplicates (r: AnalysisResult) top =
     let ordered = ordered r.Thresholds
@@ -221,8 +220,7 @@ let renderDuplicates (r: AnalysisResult) top =
     + "\n"
 
 let abstractionsIntro (limits: Limits) inTests =
-    let a = Thresholds.get limits "abstractions"
-    let minSize, maxArity, minUses = a "min-size", a "max-arity", a "min-uses"
+    let minSize, maxArity, minUses = limits.MinSize, limits.MaxArity, limits.MinUses
     "Code shapes that recur often enough for one method to replace them. "
     + "Each pattern is the most specific code its uses share, with ?a, ?b and so on where they differ; "
     + "a local the pattern declares stays a local of the new method, not a parameter. "
@@ -231,8 +229,7 @@ let abstractionsIntro (limits: Limits) inTests =
     + $"patterns of at least {fmt minSize} nodes with at most {fmt maxArity} parameters, used at least {fmt minUses} times."
 
 let sharedRunsIntro (limits: Limits) =
-    let a = Thresholds.get limits "abstractions"
-    let minSize, maxArity = a "min-size", a "max-arity"
+    let minSize, maxArity = limits.MinSize, limits.MaxArity
     "Consecutive statements from clones, near-duplicates and repeated bodies that could form a shared method. Patterns and savings use the same scoring as abstraction opportunities. "
     + "A run takes in a declaration only when no code after it uses the local. "
     + $"Runs of at least two statements and {fmt minSize} nodes with at most {fmt maxArity} parameters."
@@ -265,7 +262,7 @@ let renderSharedRuns (r: AnalysisResult) top =
     "## Shared statement runs\n\n" + sharedRunsIntro r.Thresholds + "\n\n" + patternTable r top r.SharedRuns
 
 let repeatedIntro (limits: Limits) inTests =
-    let minTokens = Thresholds.get limits "repeated-bodies" "min-tokens"
+    let minTokens = limits.RepeatedTokens
     "Exact groups match after renaming locals and blanking strings; two methods returning different strings can match. "
     + "Qualifiers-differ groups also match a field with and without this or Me. "
     + "Field-renamed groups also number fields declared on the containing type. "
@@ -306,7 +303,7 @@ let renderRepeatedBodies (r: AnalysisResult) top =
     + "\n"
 
 let parameterizedIntro (limits: Limits) inTests =
-    let minTokens = Thresholds.get limits "parameterized-bodies" "min-tokens"
+    let minTokens = limits.ParameterizedTokens
     "Whole bodies alike once calls (@) and type names (^) are numbered too, as fields (#) are, each name keeping its slot wherever it recurs. "
     + "Alike structure can hide different operations: read the calls before sharing code. Longest bodies first, then most copies. "
     + copiesScope inTests $"{fmt minTokens} body tokens"
@@ -349,12 +346,11 @@ let renderParameterizedBodies (r: AnalysisResult) top =
 let private windows n = plural n "window"
 
 let clonesIntro (limits: Limits) inTests =
-    let c = Thresholds.get limits "clones"
-    let density = fmt (c "min-density" * 100.0)
-    let vb, fs = fmt (c "min-shared-windows-vb"), fmt (c "min-shared-windows-fsharp")
-    let shared = windows (int (c "min-shared-windows")) + $" ({vb} in VB, {fs} in F#)"
-    let size = int (c "window-tokens")
-    let bits = fmt (c "min-entropy")
+    let density = fmt (limits.MinDensity * 100.0)
+    let vb, fs = fmt limits.MinSharedWindowsVB, fmt limits.MinSharedWindowsFSharp
+    let shared = windows (int limits.MinSharedWindows) + $" ({vb} in VB, {fs} in F#)"
+    let size = int limits.WindowTokens
+    let bits = fmt limits.MinEntropy
     $"Copied code, in families. Each run of {size} body tokens, locals numbered within it and strings blanked, is a window; "
     + $"a definition is a clone when at least {density}%% of its windows are found in another definition of the same language, "
     + $"not counting windows of structure alone (brackets, else, return $0 ;), with partners sharing at least {shared}; "
@@ -420,7 +416,7 @@ let testsOverview (tests: TestInventory) =
     $"{count} ({frameworks}), {parameterized} parameterized, {skipped} skipped, {bare} without an assertion.{history} The JSON output lists each test with its runner name, traits, assertions, skip, timeout, source hash, run history and the production functions it refers to."
 
 let similarTestsIntro (limits: Limits) =
-    let minS = (Thresholds.get limits "similar-tests" "min-similarity").ToString CultureInfo.InvariantCulture
+    let minS = limits.MinSimilarity.ToString CultureInfo.InvariantCulture
     "Pairs of tests that read alike: the cosine of their TF-IDF word vectors over their names, assertions and text, 1 for the same words. "
     + $"Pairs at or over {minS} are listed, closest first. Read both: the same checks on the same case make one of them redundant, and the same checks on different inputs belong in one parameterized test."
 
@@ -577,17 +573,16 @@ let renderArchitecture (files: FileMetrics list) (edges: (string * string) list)
       else edges |> List.sort |> List.map (fun (a, b) -> $"- {code a} -> {code b}\n") |> lines
 
 let thresholdRows (limits: Limits) =
-    let get = Thresholds.get limits
-    let over label k = label, "> " + fmt (get k "warning"), "> " + fmt (get k "critical")
-    [ over "Cyclomatic complexity" "cyclomatic"
-      over "Cognitive complexity" "cognitive"
-      over "Nesting depth" "nesting"
-      over "Function source lines" "lines"
-      over "Function parameters" "params"
-      "Maintainability index (comment-free)", "<= " + fmt (get "maintainability" "warning"), "< " + fmt (get "maintainability" "critical")
-      over "File source lines" "file-lines"
-      over "File dependencies" "efferent"
-      "Hotspot risk (at least " + fmt (get "hotspot" "min-changes") + " changes)", ">= " + fmt (get "hotspot" "warning"), ">= " + fmt (get "hotspot" "critical") ]
+    let over label k = label, "> " + fmt (limits.Rules[k].Warning), "> " + fmt (limits.Rules[k].Critical)
+    [ over "Cyclomatic complexity" (QueueRule.Function FunctionRule.Cyclomatic)
+      over "Cognitive complexity" (QueueRule.Function FunctionRule.Cognitive)
+      over "Nesting depth" (QueueRule.Function FunctionRule.Nesting)
+      over "Function source lines" (QueueRule.Function FunctionRule.Lines)
+      over "Function parameters" (QueueRule.Function FunctionRule.Params)
+      "Maintainability index (comment-free)", "<= " + fmt (limits.Rules[QueueRule.Function FunctionRule.Maintainability].Warning), "< " + fmt (limits.Rules[QueueRule.Function FunctionRule.Maintainability].Critical)
+      over "File source lines" QueueRule.FileLines
+      over "File dependencies" QueueRule.Efferent
+      "Hotspot risk (at least " + fmt limits.MinChanges + " changes)", ">= " + fmt (limits.Rules[QueueRule.Hotspot].Warning), ">= " + fmt (limits.Rules[QueueRule.Hotspot].Critical) ]
 
 let renderThresholds (r: AnalysisResult) =
     "## Thresholds\n\n| Rule | Warning | Critical |\n|---|---|---|\n"

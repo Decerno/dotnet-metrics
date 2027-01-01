@@ -26,13 +26,13 @@ let minSharedWindowsVB = 5
 let minSharedWindowsFSharp = 3
 
 /// A language's shared-window threshold and its default.
-let private sharedWindows language =
-    match language with
-    | SourceLanguage.VisualBasic -> "min-shared-windows-vb", minSharedWindowsVB
-    | SourceLanguage.FSharp -> "min-shared-windows-fsharp", minSharedWindowsFSharp
-    | SourceLanguage.CSharp -> "min-shared-windows", minSharedWindows
+let private windowsByLanguage =
+    function
+    | SourceLanguage.VisualBasic -> minSharedWindowsVB, (fun (t: Limits) -> t.MinSharedWindowsVB)
+    | SourceLanguage.FSharp -> minSharedWindowsFSharp, (fun (t: Limits) -> t.MinSharedWindowsFSharp)
+    | SourceLanguage.CSharp -> minSharedWindows, (fun (t: Limits) -> t.MinSharedWindows)
 
-let sharedWindowsKey = sharedWindows >> fst
+let sharedWindows limits language = snd (windowsByLanguage language) limits
 
 /// Bits per token below which shared code is table-like (case labels, runs
 /// of closers) rather than copied logic.
@@ -48,7 +48,7 @@ type Settings =
 let defaults =
     { Window = window
       MinDensity = minDensity
-      MinSharedWindows = sharedWindows >> snd
+      MinSharedWindows = windowsByLanguage >> fst
       MinEntropy = minEntropy }
 
 type Unit =

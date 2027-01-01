@@ -888,7 +888,38 @@ type Summary =
       SimilarTests: int
       Lints: int }
 
-type Limits = Map<string, Map<string, float>>
+/// Configuration can override any subset of the named thresholds.
+type ThresholdOverrides = Map<string, Map<string, float>>
+
+type RuleLimits = { Warning: float; Critical: float }
+
+/// Fully populated analysis settings. Counts retain their numeric precision
+/// for report output and are converted to integers by the consuming algorithm.
+type Limits =
+    { Rules: Map<QueueRule, RuleLimits>
+      MinChanges: float
+      ChangesFloor: float
+      ComplexityFloor: float
+      UnusualZ: float
+      MaxDistance: float
+      MinTokenOverlap: float
+      MinOrderedOverlap: float
+      DuplicateTokens: float
+      FSharpDuplicateTokens: float
+      WindowTokens: float
+      MinDensity: float
+      MinSharedWindows: float
+      MinSharedWindowsVB: float
+      MinSharedWindowsFSharp: float
+      MinEntropy: float
+      MinSize: float
+      MaxArity: float
+      MinUses: float
+      MaxResults: float
+      RepeatedTokens: float
+      ParameterizedTokens: float
+      MinSimilarity: float
+      MaxNeighbours: float }
 
 /// How many files each rule left out: the generated-code rules, and the
 /// --exclude and config globs.
