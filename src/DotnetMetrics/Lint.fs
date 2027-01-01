@@ -15,6 +15,7 @@ let rules =
       { Id = LintRule.BlockingWait; Level = LintLevel.Info; Message = "Blocking on a task: await it instead" }
       { Id = LintRule.InterchangeableParameters; Level = LintLevel.Info; Message = "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types" }
       { Id = LintRule.OverlappingLiteralSets; Level = LintLevel.Info; Message = "Another function uses an almost identical set of literals. Check whether the difference is intentional" }
+      { Id = LintRule.RepeatedDiscriminator; Level = LintLevel.Info; Message = "Another function branches on the same cases. Check whether these decisions should change together" }
       { Id = LintRule.InconsistentBoundary; Level = LintLevel.Warning; Message = "Another function treats equality at this boundary differently. Check whether the limit is inclusive" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
@@ -79,6 +80,14 @@ let boundary language operand strictness lower upper =
             Some (LintEvidence.Boundary (low, high, strictness))
         else None
     | _ -> None
+
+/// Adapters omit catch-alls. An unknown label disqualifies the whole
+/// decision so that unrelated matches cannot agree on a partial set.
+let discriminator position labels =
+    let cases = Set.ofSeq labels
+    if cases.Count >= 3 && not (cases.Contains None) then
+        Some (position, LintEvidence.Discriminator (Set.map Option.get cases))
+    else None
 
 /// A single identifier compared with alternatives, or with exclusions.
 type Membership = Include | Exclude
@@ -178,6 +187,7 @@ let private linked rule select entries =
                   yield finding path position rule ]
 
 let crossFunction files =
+    let discriminators = ResizeArray<_> ()
     let predicates = ResizeArray<_> ()
     let sets = ResizeArray<_> ()
     let boundaries = ResizeArray<_> ()
@@ -186,13 +196,15 @@ let crossFunction files =
             for (language, fact), owner, position in owned file do
                 let entry key variant = (language, key), (variant, owner, position)
                 match fact with
+                | LintEvidence.Discriminator cases -> discriminators.Add (entry cases ())
                 | LintEvidence.Predicate tokens -> predicates.Add (entry tokens ())
                 | LintEvidence.LiteralSet values ->
                     for core, removed in signatures values do
                         sets.Add (entry core removed)
                 | LintEvidence.Boundary (lower, upper, strictness) ->
                     boundaries.Add (entry (lower, upper) strictness)
-    [ yield! linked LintRule.DuplicatePredicate repeated predicates
+    [ yield! linked LintRule.RepeatedDiscriminator repeated discriminators
+      yield! linked LintRule.DuplicatePredicate repeated predicates
       yield! linked LintRule.OverlappingLiteralSets conflicts sets
       yield! linked LintRule.InconsistentBoundary conflicts boundaries ]
     |> List.distinct

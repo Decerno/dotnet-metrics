@@ -96,6 +96,7 @@ type LintRule =
     | GcCollect
     | BlockingWait
     | InterchangeableParameters
+    | RepeatedDiscriminator
     | InconsistentBoundary
     | DuplicatePredicate
     | OverlappingLiteralSets
@@ -125,6 +126,7 @@ type LintRule =
         | LintRule.BlockingWait -> "blocking-wait"
         | LintRule.InterchangeableParameters -> "interchangeable-parameters"
         | LintRule.OverlappingLiteralSets -> "overlapping-literal-sets"
+        | LintRule.RepeatedDiscriminator -> "repeated-discriminator"
         | LintRule.InconsistentBoundary -> "inconsistent-boundary"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
@@ -642,10 +644,16 @@ type BoundaryOperand =
 
 type Strictness = Strict | Inclusive
 
+[<RequireQualifiedAccess>]
+type CaseLabel =
+    | Name of string list
+    | Text of string
+
 /// Syntax facts awaiting comparison across functions, discarded after linking.
 [<RequireQualifiedAccess>]
 type LintEvidence =
     | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
+    | Discriminator of Set<CaseLabel>
     | Predicate of tokens: string
     | LiteralSet of Set<LiteralValue>
 

@@ -3715,6 +3715,24 @@ let private classify expr =
     | Infix ("op_Inequality", l, r) -> Lint.comparison Lint.Exclude name literal l r
     | _ -> Lint.Other
 
+let private caseLabels clauses =
+    seq {
+        let pending = Collections.Generic.Stack<SynPat> ()
+        for SynMatchClause (pat = p) in clauses do pending.Push p
+        while pending.Count > 0 do
+            match pending.Pop () with
+            | SynPat.Paren (pat = p)
+            | SynPat.As (lhsPat = p) -> pending.Push p
+            | SynPat.Or (lhsPat = l; rhsPat = r) ->
+                pending.Push l
+                pending.Push r
+            | SynPat.Wild _ -> ()
+            | SynPat.Const (constant = SynConst.String (text = text)) -> yield Some (CaseLabel.Text text)
+            | SynPat.LongIdent (longDotId = SynLongIdent (id = names)) when not names.IsEmpty ->
+                yield Some (CaseLabel.Name (names |> List.map _.idText))
+            | _ -> yield None
+    }
+
 let private lints path code (nodes: obj seq) =
     let observe = Lint.classifications classify (fun e -> (sourceSpan e.Range).Start)
     let evidence = ResizeArray<_> ()
@@ -3766,6 +3784,10 @@ let private lints path code (nodes: obj seq) =
               | :? SynMatchClause as SynMatchClause (whenExpr = Some guard) -> yield! complex guard
               | :? SynExpr as x ->
                   match x with
+                  | SynExpr.Match (clauses = clauses)
+                  | SynExpr.MatchBang (clauses = clauses)
+                  | SynExpr.MatchLambda (matchClauses = clauses) ->
+                      Lint.discriminator (sourceSpan x.Range).Start (caseLabels clauses) |> Option.iter evidence.Add
                   | SynExpr.ArrayOrListComputed _ | SynExpr.ArrayOrList _ ->
                       match items x with
                       | Some (xs, []) -> Lint.collection (sourceSpan x.Range).Start (Seq.map literal xs) |> Option.iter evidence.Add

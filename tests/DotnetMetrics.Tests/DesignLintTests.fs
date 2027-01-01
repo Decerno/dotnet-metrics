@@ -17,6 +17,26 @@ let private interchangeable path source =
 [<Tests>]
 let tests =
     testList "design lints" [
+        test "repeated-discriminator links named cases across functions regardless of order or binding" {
+            let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "repeated-discriminator" |> List.sort
+            Check.equal (sites [ "A.cs", "class A { int F(Status x) {\nswitch (x) { case Status.New: case Status.Open: return 1; case Status.Closed: return 0; default: return -1; } } }"
+                                 "B.cs", "class B { int G(Status y) =>\ny switch { Status.Closed => 2, Status.Open or Status.New => 3, _ => 0 }; }" ])
+                [ 2, 1; 2, 1 ] "C#"
+            Check.equal (sites [ "A.vb", "Class A\nSub F(x As State)\nSelect Case x\nCase State.Open, State.Pending\nCase State.Closed\nEnd Select\nEnd Sub\nSub G(y As State)\nSelect Case y\nCase state.closed\nCase state.open\nCase state.pending\nEnd Select\nEnd Sub\nEnd Class" ])
+                [ 3, 1; 9, 1 ] "VB"
+            Check.equal (sites [ "A.fs", "module A\ntype State = Pending | Active of int | Closed\nlet f x = match x with Active n -> n | Pending | Closed -> 0\nlet g = function Closed -> 1 | Pending -> 2 | Active _ -> 3" ])
+                [ 3, 11; 4, 9 ] "F#"
+        }
+        test "repeated-discriminator excludes small, numeric, differently qualified and single-owner sets" {
+            let code = "module A\nlet f x = match x with Some _ -> true | None -> false\nlet g = function None -> 0 | Some x -> x\nlet a = function 1 -> 2 | 2 -> 3 | 3 -> 4 | _ -> 0\nlet b = function 1 -> 3 | 2 -> 2 | 3 -> 0 | _ -> 1\nlet h x = (match x with A.X -> 1 | A.Y -> 2 | A.Z -> 3), (match x with A.Z -> 4 | A.Y -> 0 | A.X -> 1)\nlet i = function B.X -> 1 | B.Y -> 2 | B.Z -> 3"
+            Check.isEmpty (Core.analyzeFiles [ "A.fs", code ] Core.defaultOptions |> findings "repeated-discriminator") "unrelated"
+        }
+        test "repeated-discriminator links string tags and honors ignores and levels" {
+            let files = [ "A.fs", "module A\n// dotnet-metrics:ignore repeated-discriminator\nlet f = function \"red\" -> 0 | \"green\" -> 1 | \"blue\" -> 2 | _ -> 3\nlet g = function \"blue\" -> 1 | \"red\" -> 2 | \"green\" -> 3 | _ -> 0" ]
+            let levels = Lint.parseLevels (Map.ofList [ "repeated-discriminator", "warning" ]) |> Result.defaultValue Map.empty
+            let report = Core.analyzeFiles files { Core.defaultOptions with Linters = levels }
+            Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "repeated-discriminator", 4, LintLevel.Warning ] "visible match"
+        }
         test "inconsistent-boundary links strict and inclusive comparisons in either operand order" {
             let sites files = Core.analyzeFiles files Core.defaultOptions |> findings "inconsistent-boundary" |> List.sort
             Check.equal (sites [ "A.cs", "class A { bool F(int age) =>\nage >= (18); }"

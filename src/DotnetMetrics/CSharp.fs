@@ -1637,17 +1637,25 @@ let private literal (e: ExpressionSyntax) =
     | :? LiteralExpressionSyntax as l -> literalValue l.Token
     | _ -> None
 
-let private boundaryOperand expression =
+let private namePath expression =
     let rec path names e =
         LargeStack.guard ()
         match unparenthesized e with
-        | :? IdentifierNameSyntax as id -> Some (BoundaryOperand.Path (id.Identifier.ValueText :: names))
+        | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText :: names)
         | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
             path (m.Name.Identifier.ValueText :: names) m.Expression
         | _ -> None
+    path [] expression
+
+let private boundaryOperand expression =
     match literal expression with
     | Some (LiteralValue.Integer n) -> Some (BoundaryOperand.Number n)
-    | _ -> path [] expression
+    | _ -> namePath expression |> Option.map BoundaryOperand.Path
+
+let private caseLabel expression =
+    match literal expression with
+    | Some (LiteralValue.Text text) -> Some (CaseLabel.Text text)
+    | _ -> namePath expression |> Option.map CaseLabel.Name
 
 let private boundary (b: BinaryExpressionSyntax) =
     let compare = Lint.boundary SourceLanguage.CSharp boundaryOperand
@@ -1675,11 +1683,41 @@ let private classify (e: ExpressionSyntax) =
         | _ -> Lint.Other
     | _ -> Lint.Other
 
+let private patternLabels (pattern: PatternSyntax) =
+    let pending = System.Collections.Generic.Stack<PatternSyntax> ()
+    pending.Push pattern
+    seq {
+        while pending.Count > 0 do
+            match pending.Pop () with
+            | :? ParenthesizedPatternSyntax as p -> pending.Push p.Pattern
+            | :? BinaryPatternSyntax as p when p.IsKind SyntaxKind.OrPattern ->
+                pending.Push p.Left
+                pending.Push p.Right
+            | :? ConstantPatternSyntax as c -> yield caseLabel c.Expression
+            | :? DiscardPatternSyntax -> ()
+            | _ -> yield None
+    }
+
 let private observations (nodes: SyntaxNode list) =
     let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
     [ for n in nodes do
           yield! evidence n |> Option.toList
           match n with
+          | :? SwitchExpressionSyntax as s ->
+              let labels = s.Arms |> Seq.collect (fun arm -> patternLabels arm.Pattern)
+              yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
+          | :? SwitchStatementSyntax as s ->
+              let labels =
+                  seq {
+                      for section in s.Sections do
+                          for label in section.Labels do
+                              match label with
+                              | :? CaseSwitchLabelSyntax as c -> yield caseLabel c.Value
+                              | :? CasePatternSwitchLabelSyntax as c -> yield! patternLabels c.Pattern
+                              | :? DefaultSwitchLabelSyntax -> ()
+                              | _ -> yield None
+                  }
+              yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
           | :? InitializerExpressionSyntax as c when c.IsKind SyntaxKind.ArrayInitializerExpression || c.IsKind SyntaxKind.CollectionInitializerExpression ->
               yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Expressions) |> Option.toList
           | :? CollectionExpressionSyntax as c ->

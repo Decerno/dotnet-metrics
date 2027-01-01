@@ -1320,17 +1320,25 @@ let private literal (e: ExpressionSyntax) =
     | :? LiteralExpressionSyntax as l -> literalValue l.Token
     | _ -> None
 
-let private boundaryOperand expression =
+let private namePath expression =
     let rec path names e =
         LargeStack.guard ()
         match unparenthesized e with
-        | :? IdentifierNameSyntax as id -> Some (BoundaryOperand.Path (id.Identifier.ValueText :: names))
+        | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText :: names)
         | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
             path (m.Name.Identifier.ValueText :: names) m.Expression
         | _ -> None
+    path [] expression
+
+let private boundaryOperand expression =
     match literal expression with
     | Some (LiteralValue.Integer n) -> Some (BoundaryOperand.Number n)
-    | _ -> path [] expression
+    | _ -> namePath expression |> Option.map BoundaryOperand.Path
+
+let private caseLabel expression =
+    match literal expression with
+    | Some (LiteralValue.Text text) -> Some (CaseLabel.Text text)
+    | _ -> namePath expression |> Option.map (List.map _.ToUpperInvariant() >> CaseLabel.Name)
 
 let private boundary (b: BinaryExpressionSyntax) =
     let compare = Lint.boundary SourceLanguage.VisualBasic boundaryOperand
@@ -1363,6 +1371,17 @@ let private observations (nodes: SyntaxNode list) =
     [ for n in nodes do
           yield! evidence n |> Option.toList
           match n with
+          | :? SelectBlockSyntax as s ->
+              let labels =
+                  seq {
+                      for block in s.CaseBlocks do
+                          for clause in block.CaseStatement.Cases do
+                              match clause with
+                              | :? SimpleCaseClauseSyntax as c -> yield caseLabel c.Value
+                              | :? ElseCaseClauseSyntax -> ()
+                              | _ -> yield None
+                  }
+              yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
           | :? CollectionInitializerSyntax as c ->
               yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Initializers) |> Option.toList
           | :? BinaryExpressionSyntax as b ->
