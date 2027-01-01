@@ -58,20 +58,19 @@ let private invocations (r: Reader) (n: SyntaxNode) =
                     Chain = collapse (top.ToString ())
                     Span = Roslyn.sourceSpan top } ]
 
-/// What a test declaration n, named name, holds; attributes are the names on
-/// it, marks those that make a test.
-let facts (r: Reader) (marks: Set<string>) (n: SyntaxNode) (attributes: string list) name parameterized : TestFacts =
+/// Read a test declaration. `attributes` contains only the names that mark
+/// n as a test. Use `marks` to recognize those attributes when reading settings.
+let facts (r: Reader) (marks: Set<string>) (n: SyntaxNode) (attributes: string list) name kind : TestFacts =
     let outward = n.Ancestors () |> Seq.rev |> List.ofSeq
     let own = r.Attributes n
     let outer = outward |> List.collect r.Attributes
     { Id = runnerName (outward |> List.choose r.Namespace) (outward |> List.choose r.Type) name
-      Attributes = attributes |> List.filter (isTestAttribute marks r.Language)
+      Attributes = attributes
       Traits = own @ outer |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits r.Language
-      Parameterized = parameterized
+      Kind = kind
       Invocations = invocations r n
-      Skip = skipOf r.Language marks own outer
+      Status = testStatus r.Language marks own outer
       TimeoutMs = timeoutOf r.Language marks own
       Empty = r.Empty n
-      ChecksResult = false
-      AssemblyPrefixed = false
+      Naming = DeclaredId
       Source = n.ToString () }

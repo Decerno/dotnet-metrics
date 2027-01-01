@@ -311,11 +311,32 @@ End Namespace
             Check.equal (r.Errors |> List.map _.Path) [ "bad.trx" ] "an unreadable file is reported, not fatal"
             Check.stringContains (Report.render r 25) "Of 2 test runs read, 2 of the tests ran and 1 failed at least once." ""
         }
+        test "test history counts failed runs and keeps the latest UTC day" {
+            Check.isNone (TestHistory.OfRuns []) "no runs"
+            let latest = System.DateOnly (2026, 4, 2)
+            let runs =
+                [ { DurationMs = 4.0; FailedOn = Some latest }
+                  { DurationMs = 1.0; FailedOn = None }
+                  { DurationMs = 3.0; FailedOn = Some (latest.AddDays -1) }
+                  { DurationMs = 2.0; FailedOn = None } ]
+            let h = TestHistory.OfRuns runs |> Option.get
+            Check.equal (h.Runs, h.Failures, h.LastFailure, h.MedianDurationMs) (4, 2, Some "2026-04-02", 2.5) ""
+        }
+        test "C# and VB keep parameterization independent of pending status" {
+            let r =
+                analyze
+                    [ "tests/T.cs", "class C { [Theory(Skip = \"later\")] void M(int n) { } }"
+                      "tests/T.vb", "Class V\n<Theory(Skip:=\"later\")>\nSub M(n As Integer)\nEnd Sub\nEnd Class" ]
+            let kinds = r.Tests.Cases |> List.map (fun c -> c.Language, c.Kind, c.Status)
+            let pending = TestStatus.Pending { Reason = Some "later" }
+            Check.equal kinds [ SourceLanguage.CSharp, TestKind.Parameterized, pending; SourceLanguage.VisualBasic, TestKind.Parameterized, pending ] ""
+        }
         test "a VB test's history is found without the root namespace" {
-            let histories = Map [ "Root.Shop.T.A", { Runs = 3; Failures = 0; LastFailure = None; MedianDurationMs = 1.0 } ]
-            Check.equal (Trx.lookup true histories "Shop.T.A" |> Option.map _.Runs) (Some 3) ""
-            Check.isNone (Trx.lookup true histories "T.B") ""
-            Check.isNone (Trx.lookup false histories "Shop.T.A") "only for VB"
+            let runs = List.replicate 3 { DurationMs = 1.0; FailedOn = None }
+            let histories = Map [ "Root.Shop.T.A", TestHistory.OfRuns runs |> Option.get ]
+            Check.equal (Trx.lookup SourceLanguage.VisualBasic histories "Shop.T.A" |> Option.map _.Runs) (Some 3) ""
+            Check.isNone (Trx.lookup SourceLanguage.VisualBasic histories "T.B") ""
+            Check.isNone (Trx.lookup SourceLanguage.CSharp histories "Shop.T.A") "only for VB"
         }
         test "a name several functions share reaches every one of them" {
             let other = "src/Invoice.cs", "namespace Shop;\npublic class Invoice { public void Cancel() { } }\n"

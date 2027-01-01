@@ -76,6 +76,16 @@ let private blocked =
 let sleeps language (c: Invocation) =
     calls language c [ "Thread"; "Async" ] [ "Sleep" ] || calls language c [ "Task" ] [ "Delay" ] && blocked.IsMatch c.Chain
 
+/// Prefer the declared id when both spellings occur in a test run.
+let runnerNames assemblyOf path (t: TestFacts) =
+    [ yield t.Id
+      match t.Naming with
+      | DeclaredId -> ()
+      | MayPrefixAssembly ->
+          match assemblyOf path with
+          | Some name -> yield name + "." + t.Id
+          | None -> () ]
+
 /// The tests in files, ordered by id; refers gives each one's production
 /// links by path, line and column, history its runs by its language and
 /// runner name, and assemblyOf the assembly a file builds into, for a runner
@@ -94,19 +104,17 @@ let cases (patterns: string list) (refers: Map<string * SourcePosition, Place li
                         Language = f.Language
                         Framework = framework f.Language f.Imports t.Attributes
                         Traits = t.Traits
-                        Parameterized = t.Parameterized
+                        Kind = t.Kind
                         Assertions =
                           t.Invocations
                           |> List.filter (vacuous f.Language >> not)
                           |> assertions (isAssertion f.Language)
-                        Skip = t.Skip
+                        Status = t.Status
                         TimeoutMs = t.TimeoutMs
                         SourceHash = Syntax.sourceHash t.Source
                         Source = t.Source
                         Refers = Map.tryFind (f.Path, fn.Span.Start) refers |> Option.defaultValue []
-                        History =
-                          history f.Language t.Id
-                          <|> (if t.AssemblyPrefixed then assemblyOf f.Path >>= fun a -> history f.Language (a + "." + t.Id) else None) } ]
+                        History = runnerNames assemblyOf f.Path t |> List.tryPick (history f.Language) } ]
     |> List.sortBy (fun c -> c.Id, c.Place.Path, c.Place.Line)
 
 /// A test's lint findings: empty, or else without an assertion; skipped
@@ -114,8 +122,11 @@ let cases (patterns: string list) (refers: Map<string * SourcePosition, Place li
 let private testLints isAssertion language path (fn: FunctionMetrics) (t: TestFacts) asserts =
     let at = Lint.finding path
     [ if t.Empty then at fn.Span.Start LintRule.EmptyTest
-      elif not asserts && not t.ChecksResult then at fn.Span.Start LintRule.TestWithoutAssertion
-      if t.Skip = Some { Reason = None } then at fn.Span.Start LintRule.SkippedWithoutReason
+      elif not asserts then
+          match t.Kind with
+          | TestKind.Property -> ()
+          | TestKind.Example | TestKind.Parameterized -> at fn.Span.Start LintRule.TestWithoutAssertion
+      if t.Status = TestStatus.Pending { Reason = None } then at fn.Span.Start LintRule.SkippedWithoutReason
       for c in t.Invocations do
           if isAssertion c && vacuous language c then at c.Span.Start LintRule.VacuousAssertion
           if sleeps language c then at c.Span.Start LintRule.SleepInTest ]

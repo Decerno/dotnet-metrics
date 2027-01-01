@@ -1046,11 +1046,7 @@ let private tokensIn (code: Token array) (r: range) keep =
 
 // --- units ----------------------------------------------------------------
 
-[<RequireQualifiedAccess>]
-type private TestKind = Example | Property
-
-[<RequireQualifiedAccess>]
-type private TestStatus = Active | Pending
+let private pending = TestStatus.Pending { Reason = None }
 
 /// What an Expecto or Fuchu function makes of a test written as a value.
 type private Form =
@@ -1085,10 +1081,10 @@ let private expecto =
             [ for name, label, kind in cases do
                   yield name, Case (label, kind, TestStatus.Active)
                   yield "f" + name, Case (label, kind, TestStatus.Active)
-                  yield "p" + name, Case (label, kind, TestStatus.Pending)
+                  yield "p" + name, Case (label, kind, pending)
               yield "testList", Group TestStatus.Active
               yield "ftestList", Group TestStatus.Active
-              yield "ptestList", Group TestStatus.Pending
+              yield "ptestList", Group pending
               yield "testSequenced", Sequenced ]
       Others =
         set
@@ -3030,14 +3026,16 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
         | _ -> Set.empty
     let code = ts |> List.filter (inRange body.Range)
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
+    let testAttributes = attrs |> List.filter (isTestAttribute ctx.Marks SourceLanguage.FSharp)
+    let parameters = paramCount b
     { Name = name
-      Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks SourceLanguage.FSharp) then DefinitionKind.Test else kind)
+      Kind = (if testAttributes.IsEmpty then kind else DefinitionKind.Test)
       Container = container
       FieldOwner = ctx.Fields.Owner
       FieldsDeclaredIn = Map.empty
       Span = sourceSpan r
       Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
-      Params = paramCount b
+      Params = parameters
       Private = (visibility = Visibility.Private)
       Pinned = not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
       Fixture = isFixture SourceLanguage.FSharp kind name attrs
@@ -3053,20 +3051,19 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
       Term = termOf ctx locals (parametersOf head) helperRanges body
       References = references locals referring
       TestFacts =
-        if attrs |> List.exists (isTestAttribute ctx.Marks SourceLanguage.FSharp) then
+        if not testAttributes.IsEmpty then
             let text = rangeText ctx.Lines
             let own = attributeUses text attrLists
             Some
                 { Id = testId ctx name
-                  Attributes = attrs |> List.filter (isTestAttribute ctx.Marks SourceLanguage.FSharp)
+                  Attributes = testAttributes
                   Traits = own @ ctx.TypeAttributes |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits SourceLanguage.FSharp
-                  Parameterized = paramCount b > 0
+                  Kind = TestKind.FromParameters parameters
                   Invocations = testInvocations text [] body
-                  Skip = skipOf SourceLanguage.FSharp ctx.Marks own ctx.TypeAttributes
+                  Status = testStatus SourceLanguage.FSharp ctx.Marks own ctx.TypeAttributes
                   TimeoutMs = timeoutOf SourceLanguage.FSharp ctx.Marks own
                   Empty = isUnit body
-                  ChecksResult = false
-                  AssemblyPrefixed = false
+                  Naming = DeclaredId
                   Source = text (attrLists |> List.map _.Range |> List.fold Range.unionRanges r) }
         else None }
 
@@ -3153,7 +3150,7 @@ let private valueCases (v: ValueTests) (root: SynExpr) =
     let helpers = ResizeArray<SynBinding> ()
     let inheritStatus parent child =
         match parent with
-        | TestStatus.Pending -> TestStatus.Pending
+        | TestStatus.Pending _ -> parent
         | TestStatus.Active -> child
     let rec read labels status scope (e: SynExpr) =
         LargeStack.guard ()
@@ -3229,13 +3226,12 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
                 { Id = String.concat v.Joiner c.Labels
                   Attributes = []
                   Traits = []
-                  Parameterized = (c.Kind = TestKind.Property)
+                  Kind = c.Kind
                   Invocations = c.Body |> List.collect (testInvocations text c.Helpers)
-                  Skip = if c.Status = TestStatus.Pending then Some { Reason = None } else None
+                  Status = c.Status
                   TimeoutMs = None
                   Empty = emptyBody c.Body
-                  ChecksResult = (c.Kind = TestKind.Property)
-                  AssemblyPrefixed = c.Labels.Length = 1
+                  Naming = if c.Labels.Length = 1 then MayPrefixAssembly else DeclaredId
                   Source = text r } }
     self :: (helpers |> List.collect (unitsOf ctx (container + "." + name) DefinitionKind.LocalFunction Visibility.Private))
 

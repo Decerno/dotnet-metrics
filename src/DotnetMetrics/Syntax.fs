@@ -273,7 +273,7 @@ let private setting language property (args: AttributeArgument list) =
 
 /// The skip a test's own attributes or, for Ignore, its types' mark: Skip on a
 /// test attribute, Ignore, or Explicit, with the reason they give.
-let skipOf language (marks: Set<string>) (own: AttributeUse list) (outer: AttributeUse list) =
+let testStatus language (marks: Set<string>) (own: AttributeUse list) (outer: AttributeUse list) =
     let reason args = { Reason = positional args |> Option.filter (System.String.IsNullOrWhiteSpace >> not) }
     let ownSkip (name, args) =
         if isTestAttribute marks language name then
@@ -281,9 +281,10 @@ let skipOf language (marks: Set<string>) (own: AttributeUse list) (outer: Attrib
         elif sameName language name "Ignore" || sameName language name "Explicit" then Some (reason args)
         else None
     let typeSkip (name, args) = if sameName language name "Ignore" then Some (reason args) else None
-    match List.tryPick ownSkip own with
-    | None -> List.tryPick typeSkip outer
-    | skip -> skip
+    List.tryPick ownSkip own
+    |> Option.orElseWith (fun () -> List.tryPick typeSkip outer)
+    |> Option.map TestStatus.Pending
+    |> Option.defaultValue TestStatus.Active
 
 /// The time limit in milliseconds a test's attributes give as a literal:
 /// Timeout on a test attribute, Timeout(ms) or MaxTime(ms).
