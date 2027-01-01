@@ -237,6 +237,9 @@ let tests =
         }
         test "a condition with four logical operators is complex" {
             let lints body = (csharp ("using System;\nclass A\n{\n    int F(bool a, bool b, bool c, bool d, bool e, int[] xs)\n    {\n        " + body + "\n        return 0;\n    }\n}\n")).Lints
+            let findings body = lints body |> List.map (fun l -> l.Rule.Key, l.Line, l.Message)
+            let parameters = "interchangeable-parameters", 4, "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types"
+            let condition = "complex-condition", 6, "Condition with 4 logical operators: split it or name its parts"
             let four = "a && b || c && d || e"
             for body in
                 [ $"if ({four}) return 1;"
@@ -245,13 +248,12 @@ let tests =
                   $"var n = {four} ? 1 : 2;"
                   $"var n = xs.Length switch {{ 0 when {four} => 1, _ => 2 }};"
                   $"try {{ }} catch (Exception) when ({four}) {{ return 2; }}" ] do
-                Check.equal (lints body |> List.map (fun l -> l.Rule.Key, l.Line)) [ "complex-condition", 6 ] body
-            Check.equal (lints $"if ({four}) return 1;" |> List.exactlyOne).Message "Condition with 4 logical operators: split it or name its parts" ""
+                Check.equal (findings body) [ parameters; condition ] body
             for body in
                 [ "if (a && b || c && d) return 1;"
                   "if (a && Array.Exists(xs, x => x > 0 && b || c && d)) return 1;"
                   "var ok = a && b || c && d || e;" ] do
-                Check.isEmpty (lints body) body
+                Check.equal (findings body) [ parameters ] body
         }
         test "a run of comments that reads as code is commented-out code" {
             let lints (comments: string list) =

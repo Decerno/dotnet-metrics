@@ -224,22 +224,24 @@ let tests =
         }
         test "a condition with four logical operators is complex" {
             let lints body = (vb ("Class A\n    Function F(a As Boolean, b As Boolean, c As Boolean, d As Boolean, e As Boolean, xs As Integer()) As Integer\n        " + body + "\n        Return 0\n    End Function\nEnd Class\n")).Lints
+            let findings body = lints body |> List.map (fun l -> l.Rule.Key, l.Line, l.Message)
+            let parameters = "interchangeable-parameters", 2, "Consecutive parameters of the same primitive type are easy to swap. Consider named fields or distinct types"
+            let condition line = "complex-condition", line, "Condition with 4 logical operators: split it or name its parts"
             let four = "a AndAlso b OrElse c And d Or e"
-            for body in
-                [ $"If {four} Then Return 1"
-                  $"If {four} Then\n            Return 1\n        End If"
-                  $"If a Then\n        ElseIf {four} Then\n        End If"
-                  $"While {four}\n        End While"
-                  $"Do Until {four}\n        Loop"
-                  $"Do\n        Loop While {four}"
-                  $"Dim n = If({four}, 1, 2)" ] do
-                Check.equal (lints body |> List.map _.Rule.Key) [ "complex-condition" ] body
-            Check.stringContains (lints $"If {four} Then Return 1" |> List.exactlyOne).Message "4 logical operators" ""
+            for body, line in
+                [ $"If {four} Then Return 1", 3
+                  $"If {four} Then\n            Return 1\n        End If", 3
+                  $"If a Then\n        ElseIf {four} Then\n        End If", 4
+                  $"While {four}\n        End While", 3
+                  $"Do Until {four}\n        Loop", 3
+                  $"Do\n        Loop While {four}", 4
+                  $"Dim n = If({four}, 1, 2)", 3 ] do
+                Check.equal (findings body) [ parameters; condition line ] body
             for body in
                 [ "If a AndAlso b OrElse c AndAlso d Then Return 1"
                   "If a AndAlso Array.Exists(xs, Function(x) x > 0 AndAlso b OrElse c AndAlso d) Then Return 1"
                   "Dim ok = a AndAlso b OrElse c AndAlso d OrElse e" ] do
-                Check.isEmpty (lints body) body
+                Check.equal (findings body) [ parameters ] body
         }
         test "a run of comments that reads as code is commented-out code" {
             let lints (comments: string list) =
