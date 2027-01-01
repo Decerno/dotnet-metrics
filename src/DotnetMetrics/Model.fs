@@ -674,7 +674,7 @@ type ResolutionUse = StoredClassification | ClassifierCall
 [<RequireQualifiedAccess>]
 type LintEvidence =
     | Resolution of receiver: string list * classification: string * ResolutionUse
-    | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
+    | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness * showsLimit: bool
     | Discriminator of Set<CaseLabel>
     | OptionalPair of OptionalSite * string * string
     | BooleanPair of FlagReceiver * string * string

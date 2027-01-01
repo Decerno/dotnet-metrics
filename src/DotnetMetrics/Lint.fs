@@ -126,7 +126,7 @@ let sentinel position subject fallback =
     | _ -> None
 
 /// Order the operands from smaller to larger, so age > 18 and 18 < age
-/// have one key. Only include pairs of names with a plausible named limit.
+/// have one key. VB may show a capitalized limit only at another site.
 let boundary language operand strictness lower upper =
     let namedLimit = function
         | (root: string) :: _ -> root.Length > 1 && System.Char.IsUpper root[0]
@@ -137,16 +137,18 @@ let boundary language operand strictness lower upper =
         | (BoundaryOperand.Path _ | BoundaryOperand.Number _) as other -> other
     match operand lower, operand upper with
     | Some a, Some b ->
-        let plausible =
-            match a, b with
-            | BoundaryOperand.Path _, BoundaryOperand.Number n
-            | BoundaryOperand.Number n, BoundaryOperand.Path _ -> n > 1
-            | BoundaryOperand.Path x, BoundaryOperand.Path y -> namedLimit x || namedLimit y
-            | BoundaryOperand.Number _, BoundaryOperand.Number _ -> false
         let low, high = normalize a, normalize b
-        if plausible && low <> high then
-            Some (LintEvidence.Boundary (low, high, strictness))
-        else None
+        let candidate showsLimit =
+            if low = high then None
+            else Some (LintEvidence.Boundary (low, high, strictness, showsLimit))
+        match a, b with
+        | BoundaryOperand.Path _, BoundaryOperand.Number n
+        | BoundaryOperand.Number n, BoundaryOperand.Path _ -> if n > 1 then candidate true else None
+        | BoundaryOperand.Path x, BoundaryOperand.Path y ->
+            let showsLimit = namedLimit x || namedLimit y
+            if showsLimit || language = SourceLanguage.VisualBasic then candidate showsLimit
+            else None
+        | BoundaryOperand.Number _, BoundaryOperand.Number _ -> None
     | _ -> None
 
 /// Adapters omit catch-alls. An unknown label disqualifies the whole
@@ -242,6 +244,11 @@ let private conflicts sites =
     sites |> List.filter (fun (variant, owner, _) ->
         total - owners[owner] > variants[variant] - both[(variant, owner)])
 
+let private boundaryConflicts sites =
+    if sites |> List.exists (fun ((_, showsLimit), _, _) -> showsLimit) then
+        sites |> List.map (fun ((kind, _), owner, pos) -> kind, owner, pos) |> conflicts
+    else []
+
 let private repeated sites =
     match sites with
     | (_, first, _) :: rest when rest |> List.exists (fun (_, owner, _) -> owner <> first) -> sites
@@ -293,8 +300,8 @@ let crossFunction files =
                 | LintEvidence.LiteralSet values ->
                     for core, removed in signatures values do
                         sets.Add (entry core removed)
-                | LintEvidence.Boundary (lower, upper, strictness) ->
-                    boundaries.Add (entry (lower, upper) strictness)
+                | LintEvidence.Boundary (lower, upper, strictness, showsLimit) ->
+                    boundaries.Add (entry (lower, upper) (strictness, showsLimit))
     [ for (((path, _), _, _) as key), position in calls do
           if stored.Contains key then yield finding path position LintRule.RedundantResolution
       yield! linked LintRule.RepeatedDiscriminator repeated discriminators
@@ -304,7 +311,7 @@ let crossFunction files =
       yield! linked LintRule.SentinelValue repeated sentinels
       yield! linked LintRule.DuplicatePredicate repeated predicates
       yield! linked LintRule.OverlappingLiteralSets conflicts sets
-      yield! linked LintRule.InconsistentBoundary conflicts boundaries ]
+      yield! linked LintRule.InconsistentBoundary boundaryConflicts boundaries ]
     |> List.distinct
     |> List.groupBy _.Path
     |> Map.ofList

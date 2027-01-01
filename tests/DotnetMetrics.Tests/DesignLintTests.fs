@@ -141,6 +141,20 @@ let tests =
             Check.equal (Core.analyzeFiles [ "A.cs", code ] Core.defaultOptions |> findings "inconsistent-boundary" |> List.sort)
                 [ 2, 1; 3, 1 ] "named limit"
         }
+        test "inconsistent-boundary accepts a named limit at either VB site" {
+            let sites first second =
+                let code = $"Class A\nFunction F(x As Integer) As Boolean\nReturn {first}\nEnd Function\nFunction G(x As Integer) As Boolean\nReturn {second}\nEnd Function\nEnd Class"
+                Core.analyzeFiles [ "A.vb", code ] Core.defaultOptions |> findings "inconsistent-boundary" |> List.sort
+            Check.equal (sites "x < Limits.Max" "x <= limits.max") [ 3, 8; 6, 8 ] "first site"
+            Check.equal (sites "limits.max > x" "X <= Limits.Max") [ 3, 8; 6, 8 ] "second site"
+        }
+        test "inconsistent-boundary requires evidence of a limit and respects case-sensitive names" {
+            let files =
+                [ "A.vb", "Class A\nFunction F(x As Integer) As Boolean\nReturn x < other.value\nEnd Function\nFunction G(x As Integer) As Boolean\nReturn other.Value >= x\nEnd Function\nEnd Class"
+                  "A.cs", "class A { bool F(int x) => x < Limits.Max; bool G(int x) => x <= Limits.MAX; }"
+                  "A.fs", "module A\nlet f x = x < Limits.Max\nlet g x = x <= Limits.MAX" ]
+            Check.isEmpty (Core.analyzeFiles files Core.defaultOptions |> findings "inconsistent-boundary") "unrelated names"
+        }
         test "inconsistent-boundary excludes different subjects, limits, directions and trivial thresholds" {
             let source = "module A\nlet f age = age >= 18\nlet g age = 18 <= age\nlet h age = age < 18 || age > 19\nlet i other = other > 18\nlet j age = age >= 0 && age <= 1\nlet k age = age > 0 && age < 1\nlet l age = age < 50 || age <= 50"
             Check.isEmpty (Core.analyzeFiles [ "A.fs", source ] Core.defaultOptions |> findings "inconsistent-boundary") "unrelated"
