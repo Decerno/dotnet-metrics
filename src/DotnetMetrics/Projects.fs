@@ -252,7 +252,7 @@ exception CannotLoad of LoadStage * reason: string
 /// Keep the syntax prediction alongside the compiler's answer for reporting.
 type Settled = { Answer: Resolution; Guess: bool }
 
-type FileFacts = { Path: string; Places: Map<int * int, Settled> }
+type FileFacts = { Path: string; Places: Map<SourcePosition, Settled> }
 
 /// What type checks settled in their projects' files, by full path.
 type Checked =
@@ -322,9 +322,9 @@ module Checked =
 
     /// The places settled otherwise than syntax guessed.
     let overturned (f: FileFacts) =
-        [ for KeyValue ((line, column), s) in f.Places do
-              if s.Answer.Holds <> s.Guess then { Path = f.Path; Line = line; Column = column; Fact = s.Answer.Fact; Settled = s.Answer.Holds } ]
+        [ for KeyValue (at, s) in f.Places do
+              if s.Answer.Holds <> s.Guess then { Path = f.Path; Line = at.Line; Column = at.Column; Fact = s.Answer.Fact; Settled = s.Answer.Holds } ]
 
 /// The guesses settle has an answer to, with it.
-let settledPlaces answer (settle: int * int -> bool option) (guesses: ((int * int) * bool) list) =
+let settledPlaces answer (settle: SourcePosition -> bool option) (guesses: (SourcePosition * bool) list) =
     guesses |> List.choose (fun (at, guess) -> settle at |> Option.map (fun holds -> at, { Answer = answer holds; Guess = guess })) |> Map.ofList

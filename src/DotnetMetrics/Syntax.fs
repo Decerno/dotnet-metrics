@@ -13,22 +13,24 @@ type TokenKind =
     | Operator
     | Closing
 
-type Token = { Kind: TokenKind; Text: string; Line: int; Column: int }
+type Token =
+    { Kind: TokenKind; Text: string; Line: int; Column: int }
+    member t.Position = { SourcePosition.Line = t.Line; SourcePosition.Column = t.Column }
 
 /// The texts of the tokens of the given kinds, in order.
 let textsOfKind kinds (tokens: Token list) = tokens |> List.filter (fun t -> List.contains t.Kind kinds) |> List.map _.Text
 
-/// Does a string piece starting at t carry on the one ending at (line, column)?
+/// Does a string piece starting at t carry on the one ending at last?
 /// The F# tokenizer splits a literal into pieces, line by line.
-let private continues (t: Token) (line, column) =
-    (t.Line = line && t.Column = column) || (t.Line > line && t.Column = 1)
+let private continues (t: Token) (last: SourcePosition) =
+    t.Position = last || (t.Line > last.Line && t.Column = 1)
 
 /// The tokens with each string, however many pieces it is read in, its first piece alone.
 let private literals (tokens: Token seq) =
     tokens
     |> Seq.fold
         (fun (acc, piece) t ->
-            let ending = Some (t.Line, t.Column + t.Text.Length)
+            let ending = Some { SourcePosition.Line = t.Line; SourcePosition.Column = t.Column + t.Text.Length }
             match t.Kind, piece with
             | StringLiteral, Some last when continues t last -> acc, ending
             | StringLiteral, _ -> t :: acc, ending
@@ -67,7 +69,7 @@ let structural (operators: Set<string>) (texts: Set<string>) (t: Token) =
 
 /// Where a body names fields and the self qualifiers before them, line and
 /// column.
-type FieldRoles = System.Collections.Generic.Dictionary<struct (int * int), BodyRole>
+type FieldRoles = System.Collections.Generic.Dictionary<SourcePosition, BodyRole>
 
 let private qualifiers = set [ "."; "?." ]
 
@@ -83,12 +85,12 @@ type NameUse =
 
 /// The names of a body that say something other than a value, by where they
 /// start: line and column.
-type NameUses = System.Collections.Generic.Dictionary<struct (int * int), NameUse>
+type NameUses = System.Collections.Generic.Dictionary<SourcePosition, NameUse>
 
-let addUse (uses: NameUses) line column (said: NameUse) =
-    match uses.TryGetValue (struct (line, column)) with
+let addUse (uses: NameUses) at (said: NameUse) =
+    match uses.TryGetValue at with
     | true, known when known >= said -> ()
-    | _ -> uses[struct (line, column)] <- said
+    | _ -> uses[at] <- said
 
 /// A body as clone windows read it: every string one placeholder, locals
 /// marked for each window to number, and locals and what the language calls
@@ -96,7 +98,7 @@ let addUse (uses: NameUses) line column (said: NameUse) =
 /// (a named argument, an initializer's member, a type), is never a local.
 /// uses and fields change nothing but roles: a type or label is neither local
 /// nor field, and a call or constructor keeps its role only where it is neither.
-let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int * int>) (uses: NameUses) (fields: FieldRoles) (tokens: Token seq) : BodyToken array =
+let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<SourcePosition>) (uses: NameUses) (fields: FieldRoles) (tokens: Token seq) : BodyToken array =
     let ts = literals tokens |> Array.ofList
     ts
     |> Array.mapi (fun i t ->
@@ -107,8 +109,8 @@ let bodyTokens (structure: Token -> bool) (locals: Set<string>) (labels: Set<int
                 t.Kind = Identifier
                 && locals.Contains t.Text
                 && not (i > 0 && qualifiers.Contains ts[i - 1].Text)
-                && not (labels.Contains (t.Line, t.Column))
-            let at = struct (t.Line, t.Column)
+                && not (labels.Contains t.Position)
+            let at = t.Position
             let role =
                 match uses.TryGetValue at, fields.TryGetValue at with
                 | (true, NameUse.TypeName), _ -> BodyRole.TypeName
@@ -131,11 +133,12 @@ let private marker = Regex ("^(?://+|/\\*+|\\(\\*+|'+|[Rr][Ee][Mm]\\b)[ \\t]*dot
 /// The ignore markers among comments (line, column, text). A marker covers the
 /// widest of the extents (first line, last line) that start first after it,
 /// with nothing but blank and comment lines between.
-let ignoreMarkers (classes: LineClass array) (extents: LineRange list) (comments: (int * int * string) seq) =
+let ignoreMarkers (classes: LineClass array) (extents: LineRange list) (comments: (SourcePosition * string) seq) =
     let onlyGapsBetween a b =
         seq { a + 1 .. b - 1 } |> Seq.forall (fun l -> l < 1 || l > classes.Length || classes[l - 1] <> Code)
     comments
-    |> Seq.choose (fun (line, column, text) ->
+    |> Seq.choose (fun (position, text) ->
+        let line = position.Line
         let m = marker.Match text
         if not m.Success then None
         else
@@ -150,7 +153,7 @@ let ignoreMarkers (classes: LineClass array) (extents: LineRange list) (comments
                 match following with
                 | [] -> { FromLine = line + 1; ToLine = line + 1 }
                 | _ -> following |> List.minBy (fun r -> r.FromLine, -r.ToLine)
-            Some { Position = { SourcePosition.Line = line; SourcePosition.Column = column }; Lines = lines; Rules = rules })
+            Some { Position = position; Lines = lines; Rules = rules })
     |> List.ofSeq
 
 /// The class of each line from what each holds: code anywhere makes it code.

@@ -348,7 +348,7 @@ let private repeatedBodies (limits: Limits) candidates : RepeatedFindings =
                 RepeatedBodies.Container = fn.FieldOwner
                 RepeatedBodies.DeclaredIn = fn.FieldsDeclaredIn
                 RepeatedBodies.Language = f.Language
-                RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
+                RepeatedBodies.SelfQualifiers = (Language.forLanguage f.Language).SelfQualifiers
                 RepeatedBodies.Tokens = fn.BodyTokens
                 RepeatedBodies.Spellings = fn.Spellings } ]
     let found = RepeatedBodies.find minimum (List.map snd bodies)
@@ -371,15 +371,14 @@ let private nearDuplicates (limits: Limits) candidates =
 /// Window matches name particular lines. Whole-definition matches also
 /// reach short or low-entropy code. Pair a repeated body with one reference
 /// copy per group to avoid a quadratic expansion of common idioms.
-let private runSeeds (clones: Clone list) (duplicates: Duplicate list) (repeated: RepeatedBody list) =
-    let language (p: Place) = Language.ofPath p.Path |> Option.map _.Id
-    let span (p: Place) = [ { FromLine = p.Line; ToLine = p.EndLine } ]
+let private runSeeds languageOf (clones: Clone list) (duplicates: Duplicate list) (repeated: RepeatedBody list) =
+    let span (p: Place) = [ p.Span.Lines ]
     let entire a b : StatementRuns.Seed = { A = a; ALines = span a; B = b; BLines = span b }
     [ for c in clones do
           for p in c.Partners do
               yield ({ A = c.Place; ALines = p.OwnLines; B = p.Place; BLines = p.PartnerLines }: StatementRuns.Seed)
       for d in duplicates do
-          if language d.A = language d.B then yield entire d.A d.B
+          if languageOf d.A.Path = languageOf d.B.Path then yield entire d.A d.B
       for group in repeated do
           for other in group.Definitions.Tail do yield entire group.Definitions.Head other ]
 
@@ -484,8 +483,10 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
                 let source = read[path] ()
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
-            let patternSyntax path = (Language.ofPath path).Value.Patterns
-            let seeds = runSeeds clones duplicates repeated.Seeds
+            let languages = files |> List.map (fun f -> f.Path, f.Language) |> dict
+            let languageOf path = languages[path]
+            let patternSyntax path = (Language.forLanguage (languageOf path)).Patterns
+            let seeds = runSeeds languageOf clones duplicates repeated.Seeds
             Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged patternSyntax))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files

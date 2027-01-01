@@ -17,7 +17,7 @@ open DotnetMetrics.Projects
 /// parentheses of its own is passed a copy; a late-bound or unresolved call is
 /// left to syntax.
 let private byRefIn (model: SemanticModel) =
-    let settled = Dictionary<int * int, bool> ()
+    let settled = Dictionary<SourcePosition, bool> ()
     for n in model.SyntaxTree.GetRoot().DescendantNodes () do
         let list, arguments =
             match n with
@@ -39,7 +39,7 @@ let private byRefIn (model: SemanticModel) =
                     let byRef =
                         passed
                         |> List.exists (fun p -> obj.ReferenceEquals (p.Syntax, a) && not (isNull p.Parameter) && p.Parameter.RefKind <> RefKind.None)
-                    settled[(Roslyn.startLine a, Roslyn.startColumn a)] <- byRef && not (VisualBasic.passedACopy a)
+                    settled[Roslyn.startPosition a] <- byRef && not (VisualBasic.passedACopy a)
             | None -> ()
         | _ -> ()
     fun at ->

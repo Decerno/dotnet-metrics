@@ -20,11 +20,11 @@ let private labels (s: FSharpSymbol) =
     | _ -> None
 
 let private settledIn (check: FSharpCheckFileResults) =
-    let uses = Dictionary<int * int, bool list> ()
+    let uses = Dictionary<SourcePosition, bool list> ()
     for u in check.GetAllUsesOfAllSymbolsInFile () do
         match labels u.Symbol with
         | Some label ->
-            let at = u.Range.StartLine, u.Range.StartColumn + 1
+            let at = FSharpLang.startPosition u.Range
             uses[at] <- label :: (match uses.TryGetValue at with | true, ls -> ls | _ -> [])
         | None -> ()
     fun at ->

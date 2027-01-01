@@ -17,6 +17,10 @@ let private languages =
       // a self identifier is a local, named as each member likes
       { Id = SourceLanguage.FSharp; Extensions = set [ "fs"; "fsx" ]; Patterns = PatternSyntax.FSharp; SelfQualifiers = Set.empty; Parse = FSharpLang.parse } ]
 
+let private byId = languages |> List.map (fun adapter -> adapter.Id, adapter) |> Map.ofList
+
+let forLanguage language = byId[language]
+
 let private extension (path: string) =
     let name = path.Split('/') |> Array.last
     match name.LastIndexOf '.' with
