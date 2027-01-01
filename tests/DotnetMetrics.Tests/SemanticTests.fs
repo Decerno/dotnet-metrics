@@ -75,6 +75,20 @@ let private evaluatedWith project file : Projects.Evaluated =
 [<Tests>]
 let tests =
     testList "semantic" [
+        test "shared owners survive agreement and conflicting reads fall back to syntax" {
+            let at = 2, 4
+            let check answer =
+                Projects.Checked.ofFile { Path = "Shared.cs"; Places = Map [ at, { Answer = answer; Guess = false } ] }
+            let resolve answers =
+                let files = answers |> List.map check |> Projects.Checked.concat |> Projects.Checked.agreed
+                Projects.Checked.resolved files["Shared.cs"]
+            let read owner = Resolution.DataRead (owner, Set.empty)
+            let shared = resolve [ read "A"; read "B"; read "A" ]
+            Check.equal shared[at].DeclaringTypes (Some (set [ "A"; "B" ])) ""
+            let conflict = resolve [ read "A"; Resolution.NotData ]
+            Check.isTrue (Resolved.about OwnData at (fun () -> true) conflict) ""
+            Check.isFalse (Resolved.about OwnData at (fun () -> false) conflict) ""
+        }
         if not (OperatingSystem.IsWindows ()) then
             test "a project reference through a directory symlink uses the discovered project path" {
                 use tree = new TempTree ([ "lib/src/Lib.vbproj", "" ])

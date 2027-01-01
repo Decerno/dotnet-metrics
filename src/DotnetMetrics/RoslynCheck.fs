@@ -62,11 +62,16 @@ let private csharp =
       Facts =
         fun model tree ->
             { Path = tree.FilePath
-              Fact = OwnData
               Places =
                 CSharp.dataGuesses model (tree.GetRoot ())
                 |> List.choose (fun (name, at, guess) ->
-                    CSharp.readsData model name |> Option.map (fun declaredIn -> at, { Holds = declaredIn.IsSome; DeclaredIn = Option.toList declaredIn |> Set.ofList; Guess = guess }))
+                    CSharp.readsData model name
+                    |> Option.map (fun declaredIn ->
+                        let answer =
+                            match declaredIn with
+                            | Some owner -> Resolution.DataRead (owner, Set.empty)
+                            | None -> Resolution.NotData
+                        at, { Answer = answer; Guess = guess }))
                 |> Map.ofList } }
 
 /// MSBuild takes the backslashes of a VB project's /define: for a path's and
@@ -79,7 +84,7 @@ let private visualBasic =
       Parse = fun arguments dir -> VisualBasicCommandLineParser.Default.Parse (List.map quoted arguments, dir, null)
       ParseTree = fun text options path -> VisualBasicSyntaxTree.ParseText (text, options :?> VisualBasicParseOptions, path)
       Create = fun name trees references options -> VisualBasicCompilation.Create (name, trees, references, options :?> VisualBasicCompilationOptions)
-      Facts = fun model tree -> { Path = tree.FilePath; Fact = ByRefArgument; Places = VisualBasic.byRefGuesses (tree.GetRoot ()) |> settledPlaces (byRefIn model) } }
+      Facts = fun model tree -> { Path = tree.FilePath; Places = VisualBasic.byRefGuesses (tree.GetRoot ()) |> settledPlaces Resolution.ByRef (byRefIn model) } }
 
 let private languageOf (p: Evaluated) = if p.File.EndsWith (".vbproj", System.StringComparison.OrdinalIgnoreCase) then visualBasic else csharp
 
