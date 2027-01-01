@@ -81,7 +81,7 @@ let sleeps language (c: Invocation) =
 /// runner name, and assemblyOf the assembly a file builds into, for a runner
 /// that may put it before a test's id.
 /// A vacuous assertion doesn't count as one.
-let cases (patterns: string list) (refers: Map<string * int * int, Place list>) (history: string -> string -> TestHistory option) (assemblyOf: string -> string option) (files: FileMetrics list) : TestCase list =
+let cases (patterns: string list) (refers: Map<string * int * int, Place list>) (history: SourceLanguage -> string -> TestHistory option) (assemblyOf: string -> string option) (files: FileMetrics list) : TestCase list =
     let isAssertion = isAssertion patterns
     [ for f in files do
           for fn in f.Functions do

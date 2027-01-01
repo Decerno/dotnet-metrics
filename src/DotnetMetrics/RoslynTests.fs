@@ -6,7 +6,7 @@ open Microsoft.CodeAnalysis
 open DotnetMetrics.Syntax
 
 type Reader =
-    { Language: string
+    { Language: SourceLanguage
       /// The name of a namespace declaration.
       Namespace: SyntaxNode -> string option
       /// The name of a type declaration as runners write it, generic arity included.

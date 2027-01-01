@@ -294,7 +294,7 @@ let private bodyOf line r : RepeatedBodies.Body =
     let token role text = { Line = line; Text = text; Local = false; Structure = false; Role = role }
     { Place = { Path = "A.cs"; Name = $"{line}"; Line = line; Column = 1; EndLine = line; EndColumn = 2 }
       Container = string r.Type
-      Language = "csharp"
+      Language = SourceLanguage.CSharp
       DeclaredIn = Map.empty
       SelfQualifiers = set [ "this" ]
       Spellings = Map.empty

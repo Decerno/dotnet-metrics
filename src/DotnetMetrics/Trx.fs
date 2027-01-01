@@ -120,5 +120,5 @@ let history (tests: Set<string>) (runs: Result list list) =
     let rows = runs |> List.map (List.filter (fun r -> not (tests.Contains r.Name)))
     let byName, byMethod = histories id runs, histories withoutArguments rows
     fun language name ->
-        let byEnd = language = "vb"
+        let byEnd = language = SourceLanguage.VisualBasic
         lookup byEnd byName name <|> lookup byEnd byMethod name

@@ -393,7 +393,7 @@ let private header (n: SyntaxNode) : DeclarationStatementSyntax =
 
 let private attributes (n: SyntaxNode) =
     match header n with
-    | :? MethodBaseSyntax as m -> m.AttributeLists |> Seq.collect _.Attributes |> Seq.map (fun a -> attributeNameIn "vb" (a.Name.ToString ())) |> List.ofSeq
+    | :? MethodBaseSyntax as m -> m.AttributeLists |> Seq.collect _.Attributes |> Seq.map (fun a -> attributeNameIn SourceLanguage.VisualBasic (a.Name.ToString ())) |> List.ofSeq
     | _ -> []
 
 let private modifiers (n: SyntaxNode) =
@@ -438,7 +438,7 @@ let private pinned (n: SyntaxNode) name =
     || [ "overrides"; "mustoverride"; "partial" ] |> List.exists ms.Contains
     || handlesOrImplements
     || inInterface n
-    || pinnedNames |> Set.exists (sameName "vb" name)
+    || pinnedNames |> Set.exists (sameName SourceLanguage.VisualBasic name)
     || (typeHasBase && not (isPrivate n))
 
 let private lloc (n: SyntaxNode) =
@@ -477,7 +477,7 @@ let rec private isLiteral (e: ExpressionSyntax) =
 
 /// The project's root namespace isn't in the source, so it isn't in a test's name.
 let private tests: RoslynTests.Reader =
-    { Language = "vb"
+    { Language = SourceLanguage.VisualBasic
       Namespace = function :? NamespaceBlockSyntax as ns -> Some (RoslynTests.decoded ns.NamespaceStatement.Name) | _ -> None
       Type =
         function
@@ -497,7 +497,7 @@ let private tests: RoslynTests.Reader =
                     | :? MethodBaseSyntax as m -> m.AttributeLists
                     | _ -> Seq.empty
             [ for a in lists |> Seq.collect _.Attributes ->
-                  attributeNameIn "vb" (a.Name.ToString ()), (match a.ArgumentList with null -> [] | l -> [ for x in l.Arguments -> argumentText x ]) ]
+                  attributeNameIn SourceLanguage.VisualBasic (a.Name.ToString ()), (match a.ArgumentList with null -> [] | l -> [ for x in l.Arguments -> argumentText x ]) ]
       Invoked =
         function
         | :? InvocationExpressionSyntax as i when not (isNull i.Expression) ->
@@ -1125,7 +1125,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
     let ts = tokensOf n
     let name, kind = nameAndKind n
     let attrs = attributes n
-    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks "vb") then DefinitionKind.Test else kind
+    let kind = if kind = DefinitionKind.Method && attrs |> List.exists (isTestAttribute marks SourceLanguage.VisualBasic) then DefinitionKind.Test else kind
     let code =
         match n with
         | :? MethodBlockBaseSyntax as m ->
@@ -1155,7 +1155,7 @@ let private unitOf fieldsOf model statics modules (values: HashSet<string>) (mar
       Params = paramCount n
       Private = isPrivate n
       Pinned = pinned n name
-      Fixture = isFixture "vb" kind name attrs
+      Fixture = isFixture SourceLanguage.VisualBasic kind name attrs
       Operators = tokensOfKind [ Keyword; Operator ]
       Operands = tokensOfKind [ Identifier; Literal; StringLiteral ]
       Decisions = decisions noHelpers n
@@ -1184,7 +1184,7 @@ let private isCountCall (e: ExpressionSyntax) =
     | :? InvocationExpressionSyntax as i ->
         (isNull i.ArgumentList || i.ArgumentList.Arguments.Count = 0)
         && (match i.Expression with
-            | :? MemberAccessExpressionSyntax as m -> sameName "vb" m.Name.Identifier.ValueText "Count"
+            | :? MemberAccessExpressionSyntax as m -> sameName SourceLanguage.VisualBasic m.Name.Identifier.ValueText "Count"
             | _ -> false)
     | _ -> false
 
@@ -1230,7 +1230,7 @@ let rec private passesWhole name (e: ExpressionSyntax) =
         not (isNull a) && any (a.Arguments |> Seq.choose (function :? SimpleArgumentSyntax as s -> Some s.Expression | _ -> None))
     let elements (c: CollectionInitializerSyntax) = not (isNull c) && any c.Initializers
     match e with
-    | :? IdentifierNameSyntax as i -> sameName "vb" i.Identifier.ValueText name
+    | :? IdentifierNameSyntax as i -> sameName SourceLanguage.VisualBasic i.Identifier.ValueText name
     | :? ParenthesizedExpressionSyntax as p -> passesWhole name p.Expression
     | :? CastExpressionSyntax as c -> passesWhole name c.Expression
     | :? PredefinedCastExpressionSyntax as c -> passesWhole name c.Expression
@@ -1336,13 +1336,13 @@ let private lints path (root: SyntaxNode) =
               if isPublic && not documented then yield at "missing-docstring" n
           | :? InvocationExpressionSyntax as i when not (isNull i.Expression) ->
               let callee = i.Expression.ToString ()
-              if sameName "vb" callee "GC.Collect" || sameName "vb" callee "System.GC.Collect" then yield at "gc-collect" n
+              if sameName SourceLanguage.VisualBasic callee "GC.Collect" || sameName SourceLanguage.VisualBasic callee "System.GC.Collect" then yield at "gc-collect" n
               match i.Expression with
               | :? MemberAccessExpressionSyntax as m when isNull i.ArgumentList || i.ArgumentList.Arguments.Count = 0 ->
                   let name = m.Name.Identifier.ValueText
                   let blocking =
-                      sameName "vb" name "Wait"
-                      || sameName "vb" name "GetResult"
+                      sameName SourceLanguage.VisualBasic name "Wait"
+                      || sameName SourceLanguage.VisualBasic name "GetResult"
                          && not (isNull m.Expression)
                          && m.Expression.ToString().EndsWith ("GetAwaiter()", System.StringComparison.OrdinalIgnoreCase)
                   if blocking then yield at "blocking-wait" n

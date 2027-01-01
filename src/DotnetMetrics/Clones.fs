@@ -28,9 +28,9 @@ let minSharedWindowsFSharp = 3
 /// A language's shared-window threshold and its default.
 let private sharedWindows language =
     match language with
-    | "vb" -> "min-shared-windows-vb", minSharedWindowsVB
-    | "fsharp" -> "min-shared-windows-fsharp", minSharedWindowsFSharp
-    | _ -> "min-shared-windows", minSharedWindows
+    | SourceLanguage.VisualBasic -> "min-shared-windows-vb", minSharedWindowsVB
+    | SourceLanguage.FSharp -> "min-shared-windows-fsharp", minSharedWindowsFSharp
+    | SourceLanguage.CSharp -> "min-shared-windows", minSharedWindows
 
 let sharedWindowsKey = sharedWindows >> fst
 
@@ -42,7 +42,7 @@ type Settings =
     { Window: int
       MinDensity: float
       /// By language.
-      MinSharedWindows: string -> int
+      MinSharedWindows: SourceLanguage -> int
       MinEntropy: float }
 
 let defaults =
@@ -53,7 +53,7 @@ let defaults =
 
 type Unit =
     { Place: Place
-      Language: string
+      Language: SourceLanguage
       Tokens: BodyToken array }
 
 let private textCode = Fnv.text Fnv.offset

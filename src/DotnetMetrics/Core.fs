@@ -252,7 +252,7 @@ let dependencyEdges (files: FileMetrics list) =
         |> Map.map (fun _ xs -> List.map snd xs)
     // VB finds a type whatever case it is written in; C# and F# only as declared
     let declaredByLower =
-        declaredBy |> Map.toList |> List.groupBy (fst >> Syntax.nameKey "vb") |> List.map (fun (k, xs) -> k, xs |> List.collect snd) |> Map.ofList
+        declaredBy |> Map.toList |> List.groupBy (fst >> Syntax.nameKey SourceLanguage.VisualBasic) |> List.map (fun (k, xs) -> k, xs |> List.collect snd) |> Map.ofList
     let visible (a: FileMetrics) (b: FileMetrics) =
         let enclosing = a.Namespaces |> List.collect (fun ns -> let parts = ns.Split '.' in [ for i in 1 .. parts.Length -> String.concat "." parts[.. i - 1] ])
         let scope = (enclosing @ a.Imports) |> List.map (Syntax.nameKey a.Language) |> Set.ofList
@@ -342,7 +342,7 @@ let private nearDuplicates limits candidates =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Compression.Place = place; Compression.Language = f.Language; Compression.Tokens = fn.Tokens } ]
         (limit "max-distance")
-        (fun language -> int (limit (if language = "fsharp" then "min-tokens-fsharp" else "min-tokens")))
+        (fun language -> int (limit (if language = SourceLanguage.FSharp then "min-tokens-fsharp" else "min-tokens")))
 
 /// Window matches name particular lines. Whole-definition matches also
 /// reach short or low-entropy code. Pair a repeated body with one reference

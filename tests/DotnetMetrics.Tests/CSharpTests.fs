@@ -80,7 +80,7 @@ let tests =
             Check.equal file.Imports [ "Shop.Billing" ] ""
             Check.equal file.Declares [ "OrderService" ] ""
             Check.equal file.Loc.Cloc 1 ""
-            Check.equal file.Language "csharp" ""
+            Check.equal file.Language.Id "csharp" ""
         }
         test "lint findings" {
             let rules = ruleNames (csharp lintSample) |> List.sort

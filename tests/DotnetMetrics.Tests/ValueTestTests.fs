@@ -88,7 +88,7 @@ let tests =
             let r = analyze [ calc; "tests/OrderTests.fs", expectoSource ]
             Check.equal (ids r) expectoIds "only literal labels in the recognized forms"
             Check.allEqual (r.Tests.Cases |> List.map _.Framework) (Some "expecto") ""
-            Check.allEqual (r.Tests.Cases |> List.map _.Language) "fsharp" ""
+            Check.allEqual (r.Tests.Cases |> List.map _.Language.Id) "fsharp" ""
         }
         test "Fuchu joins labels with a slash" {
             let source = expectoSource.Replace("open Expecto", "open Fuchu")

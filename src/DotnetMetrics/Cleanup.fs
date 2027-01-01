@@ -58,7 +58,7 @@ let unusedPublic (files: FileMetrics list) (outside: Map<string, int>) root (api
     let caseless, exact = files |> List.partition (fun f -> Syntax.caseInsensitive f.Language)
     let exactTotal = sum (outside :: (exact |> List.map _.Mentions))
     let caselessTotal = sum (caseless |> List.map (fun f -> keyed f.Language f.Mentions))
-    let total name = mentionsOf exactTotal name + mentionsOf caselessTotal (Syntax.nameKey "vb" name)
+    let total name = mentionsOf exactTotal name + mentionsOf caselessTotal (Syntax.nameKey SourceLanguage.VisualBasic name)
     let patterns = apiNamespaces |> List.map namespacePattern
     let api (file: FileMetrics) =
         file.Namespaces |> List.exists (fun ns -> patterns |> List.exists (fun p -> p.IsMatch ns))

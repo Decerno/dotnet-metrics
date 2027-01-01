@@ -3005,7 +3005,7 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
     let code = ts |> List.filter (inRange body.Range)
     let referring = ts |> List.filter (fun t -> not (declared.Contains (t.Line, t.Column)))
     { Name = name
-      Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then DefinitionKind.Test else kind)
+      Kind = (if attrs |> List.exists (isTestAttribute ctx.Marks SourceLanguage.FSharp) then DefinitionKind.Test else kind)
       Container = container
       FieldOwner = ctx.Fields.Owner
       FieldsDeclaredIn = Map.empty
@@ -3017,7 +3017,7 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
       Params = paramCount b
       Private = isPrivate
       Pinned = pinned || not attrs.IsEmpty || overrides b || name.StartsWith "op_" || name.StartsWith "|"
-      Fixture = isFixture "fs" kind name attrs
+      Fixture = isFixture SourceLanguage.FSharp kind name attrs
       Operators = ofKind [ Keyword; Operator ]
       Operands = ofKind [ Identifier; Literal; StringLiteral ]
       Decisions = decisions body
@@ -3030,17 +3030,17 @@ let private unitOf (ctx: Context) container kind isPrivate pinned (b: SynBinding
       Term = termOf ctx locals (parametersOf head) helperRanges body
       References = references locals referring
       TestFacts =
-        if attrs |> List.exists (isTestAttribute ctx.Marks "fs") then
+        if attrs |> List.exists (isTestAttribute ctx.Marks SourceLanguage.FSharp) then
             let text = rangeText ctx.Lines
             let own = attributeUses text attrLists
             Some
                 { Id = testId ctx name
-                  Attributes = attrs |> List.filter (isTestAttribute ctx.Marks "fs")
-                  Traits = own @ ctx.TypeAttributes |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits "fs"
+                  Attributes = attrs |> List.filter (isTestAttribute ctx.Marks SourceLanguage.FSharp)
+                  Traits = own @ ctx.TypeAttributes |> List.map (fun (a, args) -> a, args |> List.map _.Text) |> traits SourceLanguage.FSharp
                   Parameterized = paramCount b > 0
                   Invocations = testInvocations text [] body
-                  Skip = skipOf "fs" ctx.Marks own ctx.TypeAttributes
-                  TimeoutMs = timeoutOf "fs" ctx.Marks own
+                  Skip = skipOf SourceLanguage.FSharp ctx.Marks own ctx.TypeAttributes
+                  TimeoutMs = timeoutOf SourceLanguage.FSharp ctx.Marks own
                   Empty = isUnit body
                   ChecksResult = false
                   AssemblyPrefixed = false

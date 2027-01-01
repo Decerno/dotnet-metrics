@@ -63,7 +63,7 @@ let tests =
                 let reordered = names |> List.chunkBySize 2 |> List.rev |> List.concat
                 let definition path tokens : Compression.Unit =
                     { Place = { Path = path; Name = "Update"; Line = 1; Column = 1; EndLine = 10; EndColumn = 2 }
-                      Language = "csharp"
+                      Language = SourceLanguage.CSharp
                       Tokens = tokens @ tokens }
                 let a, b = definition "a.cs" names, definition "b.cs" reordered
                 let run overlap distance units =
@@ -72,7 +72,7 @@ let tests =
                 let found = run 1.0 Compression.maxDistance [ b; a ]
                 Check.equal (found |> List.map (fun d -> d.A.Path, d.B.Path)) [ "a.cs", "b.cs" ] "full token overlap"
                 Check.isEmpty (run 1.0 0.0 [ a; b ]) "distance still matters"
-                Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Language = "vb" } ]) "supplemental search stays in-language"
+                Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Language = SourceLanguage.VisualBasic } ]) "supplemental search stays in-language"
                 Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Place = a.Place } ]) "contained"
                 Check.isEmpty (run 1.0 Compression.maxDistance [ a; { b with Tokens = b.Tokens.Tail } ]) "minimum token count"
             }
@@ -111,7 +111,7 @@ let tests =
             }
             test "near-duplicates pair copies, not containment" {
                 let body = [ for i in 1 .. 80 -> $"tok{i % 13}" ]
-                let unit path line endLine tokens = { Compression.Place = { Path = path; Name = $"f{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }; Compression.Language = "csharp"; Compression.Tokens = tokens }
+                let unit path line endLine tokens = { Compression.Place = { Path = path; Name = $"f{line}"; Line = line; Column = 1; EndLine = endLine; EndColumn = 2 }; Compression.Language = SourceLanguage.CSharp; Compression.Tokens = tokens }
                 let found = Compression.nearDuplicates [ unit "a.cs" 1 9 body; unit "b.cs" 1 9 (body @ [ "x" ]); unit "a.cs" 2 4 body ] 0.35 (fun _ -> 40)
                 Check.isNonEmpty found ""
                 Check.isFalse (found |> List.exists (fun d -> d.A.Path = "a.cs" && d.B.Path = "a.cs")) "one inside the other is no pair"

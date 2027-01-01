@@ -38,7 +38,7 @@ let distance (a: string) ca (b: string) cb =
 
 type Unit =
     { Place: Place
-      Language: string
+      Language: SourceLanguage
       Tokens: string list }
 
 let within (a: Place) (b: Place) =
@@ -68,7 +68,7 @@ let private withTokenPairs overlap (units: Unit array) (candidates: MinHash.Cand
 
 /// minN gives the fewest tokens a definition needs, by language.
 /// Zero overlap leaves the existing MinHash search alone.
-let verifyPairs overlap ordered (units: Unit seq) maxD (minN: string -> int) : Duplicate list =
+let verifyPairs overlap ordered (units: Unit seq) maxD (minN: SourceLanguage -> int) : Duplicate list =
     let eligible = units |> Seq.filter (fun u -> List.length u.Tokens >= minN u.Language) |> Array.ofSeq
     let candidates =
         eligible
