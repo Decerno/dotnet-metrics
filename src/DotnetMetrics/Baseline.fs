@@ -16,12 +16,12 @@ let private keyed (others: QueueEntry list) (entries: QueueEntry list) =
 /// Numbers as a JSON report carries them, so a baseline read back compares equal.
 let private rounded (x: float) = System.Math.Round (x, 3)
 
-let private changedMetrics (before: QueueEntry) (after: QueueEntry) =
+let private changedMetrics (before: QueueEntry) (after: QueueEntry) : MetricChange list =
     let old = Map.ofList before.Metrics
     after.Metrics
     |> List.choose (fun (k, v) ->
         match Map.tryFind k old with
-        | Some o when rounded o <> rounded v -> Some (k, (o, v))
+        | Some o when rounded o <> rounded v -> Some { Metric = k; Before = o; After = v }
         | _ -> None)
 
 let private score (e: QueueEntry) = rounded e.Score

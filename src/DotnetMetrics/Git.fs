@@ -113,8 +113,7 @@ let commitDeltas (commits: RawCommit list) (entropies: Map<string, float>) keep 
                   Date = c.Date
                   Subject = c.Subject
                   Delta = kept |> List.sumBy (fun ch -> entropyOf ch.New - entropyOf ch.Old)
-                  Files = kept |> List.map _.Path
-                  Z = None })
+                  Files = kept |> List.map _.Path })
 
 /// The entropy change of each of the last n first-parent commits, oldest first,
 /// over the files keep accepts. A merge counts as one change against its first parent.

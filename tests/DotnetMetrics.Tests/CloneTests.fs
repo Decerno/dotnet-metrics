@@ -1293,7 +1293,7 @@ let wrapC (x: int) = ignore x
                 let count = 20000
                 for kind, name in [ "one field", (fun _ -> "port"); "a field each", (fun i -> $"port{i}") ] do
                     let clock = System.Diagnostics.Stopwatch.StartNew ()
-                    let groups, _ = RepeatedBodies.find 4 [ for i in 1 .. count -> body $"C{i % 50}" (name i) i ]
+                    let groups = (RepeatedBodies.find 4 [ for i in 1 .. count -> body $"C{i % 50}" (name i) i ]).Groups
                     Check.equal groups.Length 2 kind
                     Check.isTrue (clock.Elapsed.TotalSeconds < 5.0) $"{kind}: {clock.Elapsed}"
             }
@@ -1777,7 +1777,7 @@ type Store(first: IStore) as self =
                           body "B" (3 * i + 2) rest
                           body "C" (3 * i + 3) ([ "this", BodyRole.SelfQualifier; ".", BodyRole.Other ] @ rest) ]
                 let clock = System.Diagnostics.Stopwatch.StartNew ()
-                let groups, _ = RepeatedBodies.find 1 bodies
+                let groups = (RepeatedBodies.find 1 bodies).Groups
                 Check.equal (groups |> List.countBy _.Match) [ QualifiersDiffer, count ] ""
                 Check.isTrue (clock.Elapsed.TotalSeconds < 5.0) $"{clock.Elapsed}"
             }
@@ -1789,7 +1789,7 @@ type Store(first: IStore) as self =
                 let count = 10000
                 let bodies = [ for i in 0 .. count - 1 do body (2 * i + 1) "low" "high"; body (2 * i + 2) "high" "low" ]
                 let clock = System.Diagnostics.Stopwatch.StartNew ()
-                let groups, _ = RepeatedBodies.find 1 bodies
+                let groups = (RepeatedBodies.find 1 bodies).Groups
                 Check.equal (groups |> List.map (fun g -> g.Match, g.Definitions.Length)) [ Exact, count; Exact, count ] ""
                 Check.isTrue (clock.Elapsed.TotalSeconds < 5.0) $"{clock.Elapsed}"
             }

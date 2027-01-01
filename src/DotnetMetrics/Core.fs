@@ -323,7 +323,14 @@ let private clones (limits: Limits) candidates =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
               { Clones.Place = place; Clones.Language = f.Language; Clones.Tokens = fn.BodyTokens } ]
 
-let private repeatedBodies (limits: Limits) candidates =
+/// The repeated bodies to report, those outside every parameterized group,
+/// and the seeds for the statement run search.
+type private RepeatedFindings =
+    { Reported: RepeatedBody list
+      Seeds: RepeatedBody list
+      Parameterized: ParameterizedBody list }
+
+let private repeatedBodies (limits: Limits) candidates : RepeatedFindings =
     let minimum = int limits.RepeatedTokens
     let bodies: (FunctionMetrics * RepeatedBodies.Body) list =
         [ for (f: FileMetrics), (fn: FunctionMetrics), place in candidates ->
@@ -335,7 +342,7 @@ let private repeatedBodies (limits: Limits) candidates =
                 RepeatedBodies.SelfQualifiers = (Language.ofPath place.Path).Value.SelfQualifiers
                 RepeatedBodies.Tokens = fn.BodyTokens
                 RepeatedBodies.Spellings = fn.Spellings } ]
-    let repeated, seeds = RepeatedBodies.find minimum (List.map snd bodies)
+    let found = RepeatedBodies.find minimum (List.map snd bodies)
     // a forwarder's arguments make it long, and a method taking the call as
     // well would need them all again
     let parameterized =
@@ -343,7 +350,7 @@ let private repeatedBodies (limits: Limits) candidates =
         |> List.filter (fun (fn, _) -> not fn.Forwards)
         |> List.map snd
         |> RepeatedBodies.parameterizedGroups (int limits.ParameterizedTokens)
-    RepeatedBodies.outside parameterized repeated, seeds, parameterized
+    { Reported = RepeatedBodies.outside parameterized found.Groups; Seeds = found.Seeds; Parameterized = parameterized }
 
 let private nearDuplicates (limits: Limits) candidates =
     Compression.verifyPairs limits.MinTokenOverlap limits.MinOrderedOverlap
@@ -449,7 +456,7 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
           UnusedPublic = Cleanup.unusedPublic files opts.Outside opts.Root opts.ApiNamespaces opts.ApiPaths }
     let queue, cleanup, lints = timed "queue" (fun () -> Ignore.reviewed (Queue.build limits files riskOf) cleanup files opts.Linters)
     let candidates = copyCandidates opts.IncludeTests files
-    let repeated, repeatedSeeds, parameterized = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
+    let repeated = timed "repeated-bodies" (fun () -> repeatedBodies limits candidates)
     let duplicates = timed "duplicates" (fun () -> nearDuplicates limits candidates)
     let clones, matches, families = timed "clones" (fun () -> clones limits candidates)
     let found =
@@ -469,7 +476,7 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
                 if Fnv.text Fnv.offset source <> hashes.Value[path] then failwith $"{path} changed after it was read"
                 source
             let patternSyntax path = (Language.ofPath path).Value.Patterns
-            let seeds = runSeeds clones duplicates repeatedSeeds
+            let seeds = runSeeds clones duplicates repeated.Seeds
             Some (timed "abstractions" (fun () -> Abstractions.opportunities search seeds units unchanged patternSyntax))
     // the terms are only for the search: the rest of the run needn't hold them
     let files = if opts.Abstractions then List.map withoutTerms files else files
@@ -482,8 +489,8 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
         { Duplicates = duplicates
           Clones = clones
           CloneFamilies = families
-          RepeatedBodies = repeated
-          ParameterizedBodies = parameterized
+          RepeatedBodies = repeated.Reported
+          ParameterizedBodies = repeated.Parameterized
           Abstractions = found }
     { Files = files
       Errors = errors
@@ -492,7 +499,7 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
       LeftOut = { Generated = generated; Excluded = Map.empty }
       Queue = withTestNotes links.Unreached queue
       Hotspots = Queue.hotspots limits files riskOf
-      UnusualChanges = opts.History |> Option.map (fun h -> h.Length, Entropy.unusualChanges h z)
+      UnusualChanges = opts.History |> Option.map (fun h -> { Examined = h.Length; Unusual = Entropy.unusualChanges h z })
       UnusualFiles =
         let unusual test = Entropy.unusualFiles test (files |> List.filter (fun f -> f.Context.Test = test) |> List.map (fun f -> f.Path, f.Context.Surprisal, f.Words)) z
         unusual false @ (if opts.IncludeTests then unusual true else []) |> List.sortBy (fun f -> -f.Z)
@@ -502,8 +509,8 @@ let private analyzeResolved (resolved: Map<string, Resolved>) loaders (opts: Opt
       Clones = clones
       CloneMatches = matches
       CloneFamilies = families
-      RepeatedBodies = repeated
-      ParameterizedBodies = parameterized
+      RepeatedBodies = repeated.Reported
+      ParameterizedBodies = repeated.Parameterized
       IncludeTests = opts.IncludeTests
       Tests = tests
       Cleanup = cleanup

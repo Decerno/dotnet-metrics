@@ -4,7 +4,7 @@ open Fuchu
 open DotnetMetrics
 open DotnetMetrics.Tests.Support
 
-let private commit delta = { Sha = "s"; Date = "d"; Subject = ""; Delta = delta; Files = []; Z = None }
+let private commit delta = { Sha = "s"; Date = "d"; Subject = ""; Delta = delta; Files = [] }
 
 [<Tests>]
 let tests =
@@ -21,7 +21,7 @@ let tests =
             test "a spike stands out" {
                 let commits = [ for i in 1 .. 20 -> commit (if i % 2 = 0 then 0.1 else -0.1) ] @ [ commit 50.0 ]
                 let unusual = Entropy.unusualChanges commits 3.0
-                Check.equal (unusual |> List.map _.Delta) [ 50.0 ] ""
+                Check.equal (unusual |> List.map _.Commit.Delta) [ 50.0 ] ""
             }
             test "surprisal needs words" {
                 Check.equal (Entropy.surprisals [ Map [ "a", 3 ]; Map [ "b", 3 ] ]) [ None; None ] ""
@@ -200,7 +200,7 @@ let tests =
                 Check.equal (s.Worse |> List.map _.Entry.Name) [ "worse" ] ""
                 Check.equal (s.New |> List.map _.Name) [ "fresh" ] ""
                 Check.equal s.Unchanged 1 ""
-                Check.equal s.Improved.Head.Changed [ QueueMetric.Checked FunctionRule.Cyclomatic, (5.0, 4.0) ] ""
+                Check.equal s.Improved.Head.Changed [ { Metric = QueueMetric.Checked FunctionRule.Cyclomatic; Before = 5.0; After = 4.0 } ] ""
             }
             let at line score = { entry "M" score with Lines = { FromLine = line; ToLine = 2 } }
             test "overloads pair by line, not by rank" {
