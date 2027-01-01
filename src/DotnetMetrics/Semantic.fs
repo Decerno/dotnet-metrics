@@ -7,47 +7,45 @@ open System.IO
 open System.Threading.Tasks
 open DotnetMetrics.Projects
 
-/// The item an evaluated project leaves its compiler's command line in, by the
-/// extension of its project file.
-let private commandLineItems = Map [ ".csproj", "CscCommandLineArgs"; ".vbproj", "VbcCommandLineArgs"; ".fsproj", "FscCommandLineArgs" ]
-
-let private commandLineItem (file: string) = commandLineItems.TryFind (Path.GetExtension(file).ToLowerInvariant ())
-
 /// projects, evaluated, and those they reference for a framework other than
 /// the first, evaluated for it, with the failures to.
 let private withFrameworks (projects: Evaluated list) =
-    let key (p: Evaluated) = p.File, p.Framework
     let rec go (known: Evaluated list) tried failures =
         let known = matchReferences known
-        let files = known |> List.map _.File |> Set.ofList
+        let languages = known |> List.map (fun p -> p.File, p.Language) |> Map.ofList
         let needed =
             [ for p in known do
                   for r in p.References do
                       match r.Project with
-                      | Some file when r.Framework <> "" && files.Contains file && not (Set.contains (file, r.Framework) tried) -> file, r.Framework
-                      | _ -> () ]
+                      | Some { File = file; Framework = Some _ as framework } when not (Set.contains (struct (file, framework)) tried) ->
+                          match languages.TryFind file with
+                          | Some language -> language, file, framework
+                          | None -> ()
+                      | Some _
+                      | None -> () ]
             |> List.distinct
         if needed.IsEmpty then known, failures
         else
-            let results = needed |> List.map (fun (file, framework) -> evaluate (commandLineItem file).Value file framework)
-            let more = results |> List.choose (function Ok p -> Some { p with OnlyReferenced = true } | Error _ -> None)
-            go (known @ more) (tried + Set.ofList needed) (failures @ (results |> List.choose (function Error f -> Some f | Ok _ -> None)))
-    go projects (projects |> List.map key |> Set.ofList) []
+            let results = needed |> List.map (fun (language, file, framework) -> evaluate ForReference language file framework)
+            let more = results |> List.choose (function Ok p -> Some p | Error _ -> None)
+            let tried = tried + Set.ofList (needed |> List.map (fun (_, file, framework) -> struct (file, framework)))
+            go (known @ more) tried (failures @ (results |> List.choose (function Error f -> Some f | Ok _ -> None)))
+    go projects (projects |> List.map _.Key |> Set.ofList) []
 
 /// What the checks settled among the project files in files, those under the
 /// analyzed directory that are neither ignored nor excluded, and how many
 /// project files they read.
 let load (files: string list) : Checked * int =
-    let projects = files |> List.choose (fun f -> commandLineItem f |> Option.map (fun item -> Path.GetFullPath f, item)) |> List.sort
+    let projects = files |> List.choose (fun f -> languageOf f |> Option.map (fun language -> Path.GetFullPath f, language)) |> List.sortBy fst
     // restoring one project restores those it references, so two at once could write the same obj/
-    let restored = Timing.timed "semantic-restore" (fun () -> projects |> List.map (fun (p, item) -> p, item, restore p) |> Array.ofList)
+    let restored = Timing.timed "semantic-restore" (fun () -> projects |> List.map (fun (p, language) -> p, language, restore p) |> Array.ofList)
     let evaluated, failed =
         Timing.timed "semantic-evaluate" (fun () ->
             let results = Array.zeroCreate restored.Length
             let cores = ParallelOptions (MaxDegreeOfParallelism = System.Environment.ProcessorCount)
             Parallel.For (0, restored.Length, cores, fun i ->
-                let p, item, framework = restored[i]
-                results[i] <- framework |> Result.bind (evaluate item p))
+                let p, language, framework = restored[i]
+                results[i] <- framework |> Result.bind (evaluate ItsFiles language p))
             |> ignore
             let failed = results |> Seq.choose (function Error f -> Some f | Ok _ -> None) |> List.ofSeq
             let ok, more = results |> Seq.choose (function Ok e -> Some e | Error _ -> None) |> List.ofSeq |> withFrameworks

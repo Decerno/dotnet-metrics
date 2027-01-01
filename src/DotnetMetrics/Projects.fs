@@ -9,22 +9,36 @@ open System.Diagnostics
 open System.IO
 open System.Text.Json
 
-/// A compiler reference, and the project file it is built from when it comes
-/// from a ProjectReference, with the target framework it is built for, "" when
-/// MSBuild doesn't say.
-type Reference = { Path: string; Project: string option; Framework: string }
+/// The project file a ProjectReference is to, and the target framework it is
+/// built for; None when MSBuild doesn't say.
+type ReferencedProject = { File: string; Framework: string option }
+
+/// A compiler reference, and the project it is built from when it comes from
+/// a ProjectReference.
+type Reference = { Path: string; Project: ReferencedProject option }
+
+/// Why a project is evaluated for a framework.
+type Purpose =
+    /// Its own files are checked.
+    | ItsFiles
+    /// Another project references it for a framework other than its first: it
+    /// is compiled for that one, and its files aren't read.
+    | ForReference
 
 type Evaluated =
     { File: string
-      Framework: string
+      Language: SourceLanguage
+      /// None when the project names none.
+      Framework: string option
       /// It has several target frameworks.
       HasSeveral: bool
-      /// Evaluated for a framework other than its first, which another project
-      /// references: it is compiled for that one, and its files aren't read.
-      OnlyReferenced: bool
+      Purpose: Purpose
       /// The compiler's options, source files among them, relative paths as given.
       Arguments: string list
       References: Reference list }
+
+    /// What tells it from every other: a project is evaluated once for each framework needed.
+    member p.Key = struct (p.File, p.Framework)
 
 let private timeout = TimeSpan.FromMinutes 10.0
 
@@ -57,13 +71,14 @@ let private msbuild (project: string) (args: string list) : Result<JsonDocument,
             try Ok (JsonDocument.Parse out.Result) with e -> Error ("unreadable output: " + e.Message)
     with e -> Error e.Message
 
+/// A property's value; None when MSBuild has none or an empty one.
 let private property (doc: JsonDocument) (name: string) =
     match doc.RootElement.TryGetProperty "Properties" with
     | true, ps ->
         match ps.TryGetProperty name with
-        | true, v -> v.GetString ()
-        | _ -> ""
-    | _ -> ""
+        | true, v -> v.GetString () |> Option.ofObj |> Option.filter ((<>) "")
+        | _ -> None
+    | _ -> None
 
 let private items (doc: JsonDocument) (name: string) =
     match doc.RootElement.TryGetProperty "Items" with
@@ -79,30 +94,45 @@ let private metadata (item: JsonElement) (name: string) =
     | _ -> None
 
 /// Restore the project and the projects it references, and say which target
-/// framework to evaluate it for: its only one, else its first.
-let restore (project: string) : Result<string, ProjectFailure> =
+/// framework to evaluate it for: its only one, else its first, and None when
+/// it names none.
+let restore (project: string) : Result<string option, ProjectFailure> =
+    let first (frameworks: string) = frameworks.Split (';', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries) |> Array.tryHead
     msbuild project [ "-t:Restore"; "-getProperty:TargetFramework"; "-getProperty:TargetFrameworks" ]
-    |> Result.map (fun doc ->
-        match property doc "TargetFramework" with
-        | "" -> (property doc "TargetFrameworks").Split (';', StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries) |> Array.tryHead |> Option.defaultValue ""
-        | tf -> tf)
+    |> Result.map (fun doc -> property doc "TargetFramework" |> Option.orElseWith (fun () -> property doc "TargetFrameworks" |> Option.bind first))
     |> Result.mapError (fun why -> { Project = project; Stage = Restore; Reason = why })
 
 /// The target framework a reference is to: the nearest MSBuild found, or the
-/// one its ProjectReference sets.
+/// one its ProjectReference sets; None when it has neither.
 let private frameworkOf (reference: JsonElement) =
     let set () =
         metadata reference "SetTargetFramework"
         |> Option.bind (fun s -> s.Split ';' |> Array.tryPick (fun p -> if p.Trim().StartsWith "TargetFramework=" then Some (p.Trim().Substring "TargetFramework=".Length) else None))
-    metadata reference "NearestTargetFramework" |> Option.orElseWith set |> Option.defaultValue ""
+        // SetTargetFramework="TargetFramework=" sets none
+        |> Option.filter ((<>) "")
+    metadata reference "NearestTargetFramework" |> Option.orElseWith set
+
+/// A project's language, by the extension of its file; None for any other file.
+let languageOf (projectFile: string) : SourceLanguage option =
+    match Path.GetExtension(projectFile).ToLowerInvariant () with
+    | ".csproj" -> Some SourceLanguage.CSharp
+    | ".vbproj" -> Some SourceLanguage.VisualBasic
+    | ".fsproj" -> Some SourceLanguage.FSharp
+    | _ -> None
+
+/// The item an evaluated project leaves its compiler's command line in.
+let private commandLineItem (language: SourceLanguage) =
+    match language with
+    | SourceLanguage.CSharp -> "CscCommandLineArgs"
+    | SourceLanguage.VisualBasic -> "VbcCommandLineArgs"
+    | SourceLanguage.FSharp -> "FscCommandLineArgs"
 
 let private designTimeTargets =
     "ResolveAssemblyReferencesDesignTime;ResolveProjectReferencesDesignTime;ResolvePackageDependenciesDesignTime;ResolveKeySource;CoreCompile"
 
-/// The compiler's command line for a restored project, read from the item its
-/// compile task leaves it in, such as FscCommandLineArgs.
-let evaluate (commandLineItem: string) (project: string) (targetFramework: string) : Result<Evaluated, ProjectFailure> =
-    let framework = if targetFramework = "" then [] else [ "-p:TargetFramework=" + targetFramework ]
+/// The compiler's command line for a restored project, built for framework.
+let evaluate (purpose: Purpose) (language: SourceLanguage) (project: string) (framework: string option) : Result<Evaluated, ProjectFailure> =
+    let item = commandLineItem language
     msbuild
         project
         ([ "-t:" + designTimeTargets
@@ -114,26 +144,29 @@ let evaluate (commandLineItem: string) (project: string) (targetFramework: strin
            // skips CoreCompile in a project already built, and then lists no
            // command line; an input that never exists makes it list it anyway.
            "-p:NonExistentFile=__NonExistentSubDir__/__NonExistentFile__"
-           "-getItem:" + commandLineItem
+           "-getItem:" + item
            "-getItem:ReferencePath"
            "-getProperty:TargetFrameworks" ]
-         @ framework)
+         @ (framework |> Option.map (fun f -> "-p:TargetFramework=" + f) |> Option.toList))
     |> Result.bind (fun doc ->
-        match items doc commandLineItem with
-        | [] -> Error $"no {commandLineItem}: not a project its compiler builds"
+        match items doc item with
+        | [] -> Error $"no {item}: not a project its compiler builds"
         | args ->
             Ok
                 { File = project
-                  Framework = targetFramework
-                  HasSeveral = property doc "TargetFrameworks" <> ""
-                  OnlyReferenced = false
+                  Language = language
+                  Framework = framework
+                  HasSeveral = (property doc "TargetFrameworks").IsSome
+                  Purpose = purpose
                   Arguments = args |> List.map (fun a -> a.GetProperty("Identity").GetString ())
                   References =
                     items doc "ReferencePath"
                     |> List.map (fun r ->
                         { Path = (metadata r "FullPath").Value
-                          Project = metadata r "MSBuildSourceProjectFile" |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference")
-                          Framework = frameworkOf r }) })
+                          Project =
+                            metadata r "MSBuildSourceProjectFile"
+                            |> Option.filter (fun _ -> metadata r "ReferenceSourceTarget" = Some "ProjectReference")
+                            |> Option.map (fun file -> { File = file; Framework = frameworkOf r }) }) })
     |> Result.mapError (fun why -> { Project = project; Stage = DesignTimeBuild; Reason = why })
 
 /// MSBuild can report a reference through a physical directory while discovery
@@ -167,22 +200,26 @@ let matchReferences (projects: Evaluated list) =
             Path.Combine (follow 40 (Path.GetPathRoot directory) (namesOf directory), Path.GetFileName file)
         with
         | :? IOException | :? UnauthorizedAccessException -> file
-    let files = projects |> List.map _.File |> Set.ofList
+    let files = projects |> List.map (fun (p: Evaluated) -> p.File) |> Set.ofList
     let aliases = lazy (files |> Seq.map (fun file -> physical file, file) |> Map.ofSeq)
     let resolve file =
         if files.Contains file then file
         else aliases.Value |> Map.tryFind (physical file) |> Option.defaultValue file
     projects |> List.map (fun p ->
-        { p with References = p.References |> List.map (fun r -> { r with Project = Option.map resolve r.Project }) })
+        { p with References = p.References |> List.map (fun r -> { r with Project = r.Project |> Option.map (fun q -> { q with File = resolve q.File }) }) })
 
-let isFSharp (p: Evaluated) = p.File.EndsWith (".fsproj", StringComparison.OrdinalIgnoreCase)
+let isFSharp (p: Evaluated) = p.Language = SourceLanguage.FSharp
 
 /// The one among projects that a reference is to, for the framework it needs;
 /// none if that isn't known and it could be any of several.
 let referenced (projects: Evaluated list) : Reference -> Evaluated option =
-    let found = projects |> List.map (fun p -> (p.File, p.Framework), p) |> Map.ofList
+    let found = projects |> List.map (fun p -> p.Key, p) |> Map.ofList
     let only = projects |> List.filter (fun p -> not p.HasSeveral) |> List.map (fun p -> p.File, p) |> Map.ofList
-    fun r -> r.Project |> Option.bind (fun file -> if r.Framework = "" then only.TryFind file else found.TryFind (file, r.Framework))
+    fun r ->
+        match r.Project with
+        | Some { File = file; Framework = None } -> only.TryFind file
+        | Some { File = file; Framework = Some _ as framework } -> found.TryFind (struct (file, framework))
+        | None -> None
 
 /// The projects of evaluated whose ProjectReferences are each among them or
 /// built, and a failure for each other, naming a reference that is neither.
@@ -197,14 +234,14 @@ let rec private prune (evaluated: Evaluated list) : Evaluated list * ProjectFail
             match r.Project, find r with
             | None, _ -> None
             | _ when File.Exists r.Path -> None
-            | Some file, Some q when isFSharp q && not (isFSharp p) -> Some (Path.GetFileName file + " isn't built, and only F# projects can be checked with it")
+            | Some needed, Some q when isFSharp q && not (isFSharp p) -> Some (Path.GetFileName needed.File + " isn't built, and only F# projects can be checked with it")
             | _, Some _ -> None
-            | Some file, None -> Some (Path.GetFileName file + " is neither built nor checked with it"))
+            | Some needed, None -> Some (Path.GetFileName needed.File + " is neither built nor checked with it"))
     match evaluated |> List.choose (fun p -> missing p |> Option.map (fun why -> p, why)) with
     | [] -> evaluated, []
     | failing ->
         let failed = failing |> List.map (fun (p, why) -> { Project = p.File; Stage = ReferenceResolution; Reason = why })
-        let rest, more = prune (evaluated |> List.filter (fun p -> not (failing |> List.exists (fun (q, _) -> q.File = p.File && q.Framework = p.Framework))))
+        let rest, more = prune (evaluated |> List.filter (fun p -> not (failing |> List.exists (fun (q, _) -> q.Key = p.Key))))
         rest, failed @ more
 
 let checkable evaluated = evaluated |> matchReferences |> prune
@@ -241,7 +278,10 @@ module Checked =
     let each (check: Evaluated -> Checked list) (projects: Evaluated list) =
         let failure p stage why = { empty with Failures = [ { Project = p.File; Stage = stage; Reason = why } ] }
         projects
-        |> List.filter (fun p -> not p.OnlyReferenced)
+        |> List.filter (fun p ->
+            match p.Purpose with
+            | ItsFiles -> true
+            | ForReference -> false)
         |> List.map (fun p ->
             try Timing.timed ("semantic-check:" + Path.GetFileName p.File) (fun () -> concat (check p))
             with
