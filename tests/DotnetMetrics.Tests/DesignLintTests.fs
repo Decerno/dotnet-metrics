@@ -14,6 +14,10 @@ let private interchangeable path source =
     |> findings "interchangeable-parameters"
     |> List.sort
 
+let private sentinelOptions =
+    let levels = Lint.parseLevels (Map.ofList [ "sentinel-value", "warning" ]) |> Result.defaultValue Map.empty
+    { Core.defaultOptions with Linters = levels }
+
 [<Tests>]
 let tests =
     testList "design lints" [
@@ -107,6 +111,26 @@ let tests =
             let levels = Lint.parseLevels (Map.ofList [ "duplicate-predicate", "warning" ]) |> Result.defaultValue Map.empty
             let report = Core.analyzeFiles files { Core.defaultOptions with Linters = levels }
             Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "duplicate-predicate", 4, LintLevel.Warning ] "visible copy"
+        }
+        test "sentinel-value links matching missing-value fallbacks across functions" {
+            let sites files = Core.analyzeFiles files sentinelOptions |> findings "sentinel-value" |> List.sort
+            Check.equal (sites [ "A.cs", "class A { int F(int? rank) => rank ??\n-1; }"
+                                 "B.cs", "class B { int G(int? rank) => (rank) ?? (\n-1); }" ])
+                [ 2, 1; 2, 1 ] "C#"
+            Check.equal (sites [ "A.vb", "Class A\nFunction F(rank As Integer?) As Integer\nReturn If(rank, -1)\nEnd Function\nFunction G(rank As Integer?) As Integer\nReturn If(Rank, -1)\nEnd Function\nEnd Class" ])
+                [ 3, 17; 6, 17 ] "VB"
+            Check.equal (sites [ "A.fs", "module A\nlet f rank = defaultArg rank 0\nlet g rank = rank |> Option.defaultValue 0\nlet h rank = Option.defaultValue 0 rank" ])
+                [ 2, 30; 3, 42; 4, 34 ] "F#"
+        }
+        test "sentinel-value skips ordinary comparisons, other names, different defaults and single owners" {
+            let code = "class A { bool F(int? rank) => rank == 0; bool G(int? rank) => rank == 0; int H() => (a.Rank ?? 0) + (a.Rank ?? 0); int I() => b.Rank ?? 0; int J() => a.Rank ?? -1; int K() => a.Rank ?? 1; int L() => a.Rank ?? 1; }"
+            Check.isEmpty (Core.analyzeFiles [ "A.cs", code ] sentinelOptions |> findings "sentinel-value") "unrelated"
+        }
+        test "sentinel-value is off by default and honors levels and local ignores" {
+            let code = "module A\nlet f name = defaultArg name \"\"\nlet g name = defaultArg name \"\""
+            Check.isEmpty (Core.analyzeFiles [ "A.fs", code ] Core.defaultOptions |> findings "sentinel-value") "default"
+            let report = Core.analyzeFiles [ "A.fs", code.Replace("let f", "// dotnet-metrics:ignore sentinel-value\nlet f") ] sentinelOptions
+            Check.equal (report.Lints |> List.map (fun l -> l.Rule.Key, l.Line, l.Level)) [ "sentinel-value", 4, LintLevel.Warning ] "visible fallback"
         }
         test "positional-boolean points to each literal in calls and constructors" {
             Check.equal (positional "A.cs" "class A { void F() {\nSave((true), false);\nvar x = new B(false); } }")

@@ -19,6 +19,7 @@ let rules =
       { Id = LintRule.InconsistentBoundary; Level = LintLevel.Warning; Message = "Another function treats equality at this boundary differently. Check whether the limit is inclusive" }
       { Id = LintRule.DuplicatePredicate; Level = LintLevel.Info; Message = "The same condition appears in multiple functions. Consider naming it in a shared predicate" }
       { Id = LintRule.PositionalBoolean; Level = LintLevel.Info; Message = "Positional Boolean literal. Name the argument or use a value that describes the choice" }
+      { Id = LintRule.SentinelValue; Level = LintLevel.Off; Message = "Multiple functions use this fallback for missing data. Consider preserving absence explicitly" }
       { Id = LintRule.BoolLiteralComparison; Level = LintLevel.Off; Message = "Comparing to a bool literal: use the value or its negation" }
       { Id = LintRule.CountForAny; Level = LintLevel.Info; Message = "Count() compared to 0 walks the whole sequence: use Any()" }
       { Id = LintRule.StringConcatInLoop; Level = LintLevel.Info; Message = "String grown in a loop copies it every step: use a StringBuilder or String.Join" }
@@ -56,6 +57,12 @@ let predicate position (tokens: string seq) =
         key.Append(text.Length).Append(':').Append(text) |> ignore
     if key.Length = 0 || key.Length > 4096 then None
     else Some (position, LintEvidence.Predicate (key.ToString ()))
+
+let sentinel position subject fallback =
+    match subject, fallback with
+    | Some names, Some ((LiteralValue.Integer (-1 | 0) | LiteralValue.Text "") as value) ->
+        Some (position, LintEvidence.Sentinel (names, value))
+    | _ -> None
 
 /// Order the operands from smaller to larger, so age > 18 and 18 < age
 /// have one key. Only include pairs of names with a plausible named limit.
@@ -188,6 +195,7 @@ let private linked rule select entries =
 
 let crossFunction files =
     let discriminators = ResizeArray<_> ()
+    let sentinels = ResizeArray<_> ()
     let predicates = ResizeArray<_> ()
     let sets = ResizeArray<_> ()
     let boundaries = ResizeArray<_> ()
@@ -197,6 +205,7 @@ let crossFunction files =
                 let entry key variant = (language, key), (variant, owner, position)
                 match fact with
                 | LintEvidence.Discriminator cases -> discriminators.Add (entry cases ())
+                | LintEvidence.Sentinel (names, value) -> sentinels.Add (entry (names, value) ())
                 | LintEvidence.Predicate tokens -> predicates.Add (entry tokens ())
                 | LintEvidence.LiteralSet values ->
                     for core, removed in signatures values do
@@ -204,6 +213,7 @@ let crossFunction files =
                 | LintEvidence.Boundary (lower, upper, strictness) ->
                     boundaries.Add (entry (lower, upper) strictness)
     [ yield! linked LintRule.RepeatedDiscriminator repeated discriminators
+      yield! linked LintRule.SentinelValue repeated sentinels
       yield! linked LintRule.DuplicatePredicate repeated predicates
       yield! linked LintRule.OverlappingLiteralSets conflicts sets
       yield! linked LintRule.InconsistentBoundary conflicts boundaries ]

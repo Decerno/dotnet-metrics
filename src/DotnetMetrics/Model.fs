@@ -101,6 +101,7 @@ type LintRule =
     | DuplicatePredicate
     | OverlappingLiteralSets
     | PositionalBoolean
+    | SentinelValue
     | BoolLiteralComparison
     | CountForAny
     | StringConcatInLoop
@@ -130,6 +131,7 @@ type LintRule =
         | LintRule.InconsistentBoundary -> "inconsistent-boundary"
         | LintRule.DuplicatePredicate -> "duplicate-predicate"
         | LintRule.PositionalBoolean -> "positional-boolean"
+        | LintRule.SentinelValue -> "sentinel-value"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
         | LintRule.CountForAny -> "count-for-any"
         | LintRule.StringConcatInLoop -> "string-concat-in-loop"
@@ -654,6 +656,7 @@ type CaseLabel =
 type LintEvidence =
     | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness
     | Discriminator of Set<CaseLabel>
+    | Sentinel of subject: string list * fallback: LiteralValue
     | Predicate of tokens: string
     | LiteralSet of Set<LiteralValue>
 

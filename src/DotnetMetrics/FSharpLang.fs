@@ -3695,6 +3695,17 @@ let private literal expr =
     | SynExpr.Const (SynConst.Char c, _) -> Some (LiteralValue.Character c)
     | _ -> None
 
+let private sentinel subject fallback =
+    let value = stripTyped fallback
+    match stripTyped subject with
+    | Path ids -> Lint.sentinel (sourceSpan value.Range).Start (Some (ids |> List.map _.idText)) (literal value)
+    | _ -> None
+
+let private (|OptionDefault|_|) = function
+    | SynExpr.App (funcExpr = Path [ m; f ]; argExpr = fallback)
+        when m.idText = "Option" && f.idText = "defaultValue" -> Some fallback
+    | _ -> None
+
 let private boundaryOperand expr =
     match stripTyped expr with
     | SynExpr.Const (SynConst.Int32 n, _) -> Some (BoundaryOperand.Number n)
@@ -3801,6 +3812,8 @@ let private lints path code (nodes: obj seq) =
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
                       yield at LintRule.LengthForEmpty x.Range
                   | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
+                  | Infix (op, subject, OptionDefault fallback) when op = pipeRight ->
+                      sentinel subject fallback |> Option.iter evidence.Add
                   | Infix (op, l, r) ->
                       let compare = Lint.boundary SourceLanguage.FSharp boundaryOperand
                       let fact =
@@ -3815,6 +3828,12 @@ let private lints path code (nodes: obj seq) =
                   | SynExpr.App (funcExpr = SynExpr.App (isInfix = true)) -> ()
                   | SynExpr.App (isInfix = false; argExpr = arg)
                   | SynExpr.New (expr = arg) ->
+                      match x with
+                      | SynExpr.App (funcExpr = SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = subject)) when f.idText = "defaultArg" ->
+                          sentinel subject arg |> Option.iter evidence.Add
+                      | SynExpr.App (funcExpr = OptionDefault fallback) ->
+                          sentinel arg fallback |> Option.iter evidence.Add
+                      | _ -> ()
                       let items =
                           match arg with
                           | SynExpr.Paren (expr = SynExpr.Tuple (isStruct = false; exprs = xs)) -> xs

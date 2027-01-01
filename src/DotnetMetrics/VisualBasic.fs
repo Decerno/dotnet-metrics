@@ -1384,6 +1384,14 @@ let private observations (nodes: SyntaxNode list) =
               yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
           | :? CollectionInitializerSyntax as c ->
               yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Initializers) |> Option.toList
+          | :? BinaryConditionalExpressionSyntax as b ->
+              let fallback = unparenthesized b.SecondExpression
+              let value =
+                  match fallback with
+                  | :? UnaryExpressionSyntax as u when u.IsKind SyntaxKind.UnaryMinusExpression && literal u.Operand = Some (LiteralValue.Integer 1) ->
+                      Some (LiteralValue.Integer -1)
+                  | _ -> literal fallback
+              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.FirstExpression |> Option.map (List.map _.ToUpperInvariant())) value |> Option.toList
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
               match boundary b with

@@ -1726,6 +1726,14 @@ let private observations (nodes: SyntaxNode list) =
                   | :? ExpressionElementSyntax as x -> literal x.Expression
                   | _ -> None
               yield! Lint.collection (sourceSpan c).Start (Seq.map item c.Elements) |> Option.toList
+          | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.CoalesceExpression ->
+              let fallback = unparenthesized b.Right
+              let value =
+                  match fallback with
+                  | :? PrefixUnaryExpressionSyntax as u when u.IsKind SyntaxKind.UnaryMinusExpression && literal u.Operand = Some (LiteralValue.Integer 1) ->
+                      Some (LiteralValue.Integer -1)
+                  | _ -> literal fallback
+              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.Left) value |> Option.toList
           | :? BinaryExpressionSyntax as b ->
               yield! observe b
               match boundary b with
