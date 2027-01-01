@@ -291,7 +291,7 @@ let private readers =
     |> Arb.fromGen
 
 let private bodyOf line r : RepeatedBodies.Body =
-    let token role text = { Line = line; Text = text; Local = false; Structure = false; Role = role }
+    let token role text = { Line = line; Text = text; Window = WindowKind.Content; Role = role }
     { Place = { Path = "A.cs"; Name = $"{line}"; Line = line; Column = 1; EndLine = line; EndColumn = 2 }
       Container = string r.Type
       Language = SourceLanguage.CSharp

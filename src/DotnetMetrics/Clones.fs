@@ -65,7 +65,7 @@ let keys size (tokens: BodyToken array) : int64 array =
     let local =
         tokens
         |> Array.map (fun t ->
-            if not t.Local then -1
+            if not t.IsWindowLocal then -1
             else
                 match ids.TryGetValue t.Text with
                 | true, i -> i
@@ -95,7 +95,7 @@ let keys size (tokens: BodyToken array) : int64 array =
 /// index of a local. Brackets, else, return $0 ; and the like alone don't.
 let carriers size (tokens: BodyToken array) : bool array =
     let carries i =
-        not tokens[i].Structure || (tokens[i].Text = "(" || tokens[i].Text = "[") && i > 0 && tokens[i - 1].Local
+        tokens[i].IsContent || (tokens[i].Text = "(" || tokens[i].Text = "[") && i > 0 && tokens[i - 1].IsWindowLocal
     let before = Array.zeroCreate (tokens.Length + 1)
     for i in 0 .. tokens.Length - 1 do
         before[i + 1] <- before[i] + (if carries i then 1 else 0)
@@ -133,7 +133,7 @@ let byPlace (p: Place) = p.Path, p.Line, p.Column, p.Name
 
 /// The Shannon entropy of tokens, a local standing for itself wherever it occurs.
 let tokenEntropy (tokens: BodyToken seq) =
-    tokens |> Seq.map (fun t -> if t.Local then "$" + t.Text else t.Text) |> Entropy.entropy
+    tokens |> Seq.map (fun t -> if t.IsWindowLocal then "$" + t.Text else t.Text) |> Entropy.entropy
 
 /// The tokens the windows starting at starts cover, each once.
 let covered size (tokens: BodyToken array) (starts: int seq) =
@@ -160,14 +160,14 @@ let private bodyKey (tokens: BodyToken array) =
     tokens
     |> Array.map (fun t ->
         let text =
-            if not t.Local then t.Text
+            if not t.IsWindowLocal then t.Text
             else
                 match locals.TryGetValue t.Text with
                 | true, i -> $"\u0001{i}"
                 | _ ->
                     locals[t.Text] <- locals.Count
                     $"\u0001{locals.Count - 1}"
-        if t.Structure then "\u0002" + text else text)
+        if not t.IsContent then "\u0002" + text else text)
     |> String.concat "\u0000"
 
 /// The copies among units, and which of them hold each key that two units or more hold.

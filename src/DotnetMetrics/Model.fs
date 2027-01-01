@@ -322,13 +322,34 @@ type BodyRole =
     | Call = 6uy
     | TypeName = 7uy
 
-/// A body token as clone windows read it: a local keeps its name for each
-/// window to number. Structure is a local, keyword, literal, bracket or
-/// separator, as its language reads them, saying nothing copied alone. Only
-/// the field and parameterized comparisons and the check for trivial bodies
-/// read Role.
+/// Clone windows number locals and ignore runs made up entirely of
+/// structure and locals, except calls and indexing through a local.
+[<RequireQualifiedAccess>]
+type WindowKind =
+    | Content = 0uy
+    | Structure = 1uy
+    | Local = 2uy
+
+/// A window uses name spelling to recognize locals. Role records the
+/// binding at this occurrence for field and parameterized comparisons.
 [<Struct>]
-type BodyToken = { Line: int; Text: string; Local: bool; Structure: bool; Role: BodyRole }
+type BodyToken =
+    { Line: int
+      Text: string
+      Window: WindowKind
+      Role: BodyRole }
+
+    member token.IsWindowLocal =
+        match token.Window with
+        | WindowKind.Local -> true
+        | WindowKind.Structure | WindowKind.Content -> false
+        | _ -> invalidArg "token" "Unknown clone window token kind"
+
+    member token.IsContent =
+        match token.Window with
+        | WindowKind.Content -> true
+        | WindowKind.Local | WindowKind.Structure -> false
+        | _ -> invalidArg "token" "Unknown clone window token kind"
 
 /// What a language adapter found, before and after measurement.
 [<RequireQualifiedAccess>]

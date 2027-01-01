@@ -35,7 +35,7 @@ let private number (ids: Dictionary<'name, int>) name =
 let private exactKey (body: Body) =
     let locals = Dictionary<string, int> ()
     body.Tokens
-    |> Array.map (fun t -> if t.Local then "$" + string (number locals t.Text) else t.Text)
+    |> Array.map (fun t -> if t.IsWindowLocal then "$" + string (number locals t.Text) else t.Text)
     |> String.concat "\u0000"
 
 let private plumbing = set [ ";"; "="; "<-" ]
@@ -49,7 +49,7 @@ let private unqualified (selfQualifiers: Set<string>) (tokens: BodyToken array) 
     let kept = ResizeArray<BodyToken> (tokens.Length)
     let mutable i = 0
     while i < tokens.Length do
-        if i + 1 < tokens.Length && not tokens[i].Local && selfQualifiers.Contains tokens[i].Text && tokens[i + 1].Text = "." then i <- i + 2
+        if i + 1 < tokens.Length && not tokens[i].IsWindowLocal && selfQualifiers.Contains tokens[i].Text && tokens[i + 1].Text = "." then i <- i + 2
         else
             kept.Add tokens[i]
             i <- i + 1
@@ -85,9 +85,13 @@ let private trivial (body: Body) =
            else Set.contains ts[i + 1].Text reaches
     let plain i =
         let t = ts[i]
-        if t.Local || isName t.Text && not t.Structure then not (used i)
-        else t.Structure || plumbing.Contains t.Text && not (compares t)
-    let names = ts |> Array.filter (fun t -> not t.Local && not t.Structure && isName t.Text) |> Array.distinctBy _.Text
+        match t.Window with
+        | WindowKind.Local -> not (used i)
+        | WindowKind.Structure -> true
+        | WindowKind.Content when isName t.Text -> not (used i)
+        | WindowKind.Content -> plumbing.Contains t.Text && not (compares t)
+        | _ -> invalidArg "body" "Unknown clone window token kind"
+    let names = ts |> Array.filter (fun t -> t.IsContent && isName t.Text) |> Array.distinctBy _.Text
     let assignments = ts |> Array.filter (fun t -> (t.Text = "=" || t.Text = "<-") && not (compares t)) |> Array.length
     assignments <= 1
     && names.Length >= 1
@@ -131,7 +135,7 @@ let private reportedKey (body: Body) =
         match t.Role with
         | BodyRole.Local
         | BodyRole.Self
-        | BodyRole.SelfQualifier when t.Local -> "$" + string (number locals (struct (t.Role <> BodyRole.Local, bare t.Text)))
+        | BodyRole.SelfQualifier when t.IsWindowLocal -> "$" + string (number locals (struct (t.Role <> BodyRole.Local, bare t.Text)))
         | _ -> t.Text)
     |> String.concat "\u0000"
 
@@ -281,7 +285,7 @@ let parameterizedMinTokens = 20
 /// call.
 let private parameterTokens (body: Body) =
     // VB's [Me] is a variable, though its text is Me's
-    let isSelf (t: BodyToken) = not t.Local && t.Role = BodyRole.Other && body.SelfQualifiers.Contains t.Text
+    let isSelf (t: BodyToken) = not t.IsWindowLocal && t.Role = BodyRole.Other && body.SelfQualifiers.Contains t.Text
     let ts = withoutSelves body.Tokens
     let kept = ResizeArray<BodyToken> (ts.Length)
     let mutable i = 0
