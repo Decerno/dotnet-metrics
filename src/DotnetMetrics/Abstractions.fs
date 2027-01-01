@@ -119,7 +119,7 @@ let opportunities (search: Search) (seeds: StatementRuns.Seed list) (units: (Pla
     let g, runPairs = StatementRuns.add own rigid nodeClasses search.MinSize units read seeds
     let ids =
         [| for c in 0 .. own.Own - 1 do
-               if own.Size[c] >= search.MinSize && flagged ClassFlags.Root own.Flags[c] then c |]
+               if own.Size[c] >= search.MinSize && hasAny ClassFlags.Root own.Flags[c] then c |]
     let pairs = Array.append (candidatePairs g labelHash rigid ids search.MinUses) runPairs
     let shapes = patternsOf g search.MinSize search.MaxArity pairs
     let value = valueOf g shapes

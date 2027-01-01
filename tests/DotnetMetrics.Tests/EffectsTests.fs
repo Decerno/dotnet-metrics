@@ -344,6 +344,11 @@ let private table (rows: (string * string) list) describe =
 [<Tests>]
 let tests =
     testList "effects" [
+        test "hasAny tells whether any of the flags asked for is set" {
+            Check.isTrue (hasAny (TermFlags.Hole ||| TermFlags.Binder) (TermFlags.Binder ||| TermFlags.Root)) "one of the two"
+            Check.isFalse (hasAny TermFlags.None TermFlags.Local) "none asked for"
+            Check.isTrue (hasAny Exits.Entered (Exits.Leaves ||| Exits.Entered)) "another enum"
+        }
         test "This overlaps every Outer place, which overlap only themselves" {
             Check.isTrue (Ref.overlaps This (outer "Total")) ""
             Check.isTrue (Ref.overlaps (outer "Total") This) ""

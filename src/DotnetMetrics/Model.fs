@@ -221,6 +221,11 @@ type TestFacts =
       /// Its text, attributes and signature included.
       Source: string }
 
+[<AutoOpen>]
+module Flags =
+    /// Is any of the flags f among x's?
+    let inline hasAny (f: 'T when 'T: enum<_>) (x: 'T) = x &&& f <> Unchecked.defaultof<'T>
+
 /// What a term node is, as abstraction search reads it.
 [<System.Flags>]
 type TermFlags =
@@ -377,7 +382,7 @@ module Effects =
         let mayExit e = e.Exits <> Exits.None
         let apart (changed: Ref array) (used: Ref array) =
             not (changed |> Array.exists (fun r -> used |> Array.exists (Ref.overlaps r)))
-        let entered e = e.Exits.HasFlag Exits.Entered
+        let entered e = hasAny Exits.Entered e.Exits
         not (entered a || entered b)
         && not (mayExit a && (mayExit b || writes b))
         && not (mayExit b && writes a)
