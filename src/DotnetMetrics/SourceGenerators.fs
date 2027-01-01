@@ -85,6 +85,28 @@ type private OptionsProvider (configs: AnalyzerConfigSet) =
     override _.GetOptions (tree: SyntaxTree) = ofPath tree.FilePath
     override _.GetOptions (text: AdditionalText) = ofPath text.Path
 
+/// The severities .editorconfig and .globalconfig files give diagnostics.
+type private Severities (configs: AnalyzerConfigSet) =
+    inherit SyntaxTreeOptionsProvider ()
+    override _.IsGenerated (_, _) = GeneratedKind.Unknown
+    override _.TryGetDiagnosticValue (tree, id, _, severity: byref<ReportDiagnostic>) =
+        configs.GetOptionsForSourcePath(tree.FilePath).TreeOptions.TryGetValue (id, &severity)
+    override _.TryGetGlobalDiagnosticValue (id, _, severity: byref<ReportDiagnostic>) = configs.GlobalConfigOptions.TreeOptions.TryGetValue (id, &severity)
+
+/// The errors generators report, the first of each kind with where it is.
+/// What a project's settings alone make an error is none.
+let private errorsIn (diagnostics: Diagnostic seq) =
+    diagnostics
+    |> Seq.filter (fun d -> d.Severity = DiagnosticSeverity.Error && d.DefaultSeverity = DiagnosticSeverity.Error && not d.IsSuppressed)
+    |> Seq.groupBy _.Id
+    |> Seq.map (fun (id, all) ->
+        let first, count = Seq.head all, Seq.length all
+        let span = first.Location.GetMappedLineSpan ()
+        let place = if System.String.IsNullOrEmpty span.Path then "" else $"{Path.GetFileName span.Path}({span.StartLinePosition.Line + 1}): "
+        let more = if count = 1 then "" else $" (and {count - 1} more)"
+        $"{place}{id}: {first.GetMessage ()}{more}")
+    |> List.ofSeq
+
 /// Adds what generators add to a compilation. One made once serves every
 /// project, so a generator several use is loaded once.
 type Runner () =
@@ -105,7 +127,8 @@ type Runner () =
             r
 
     /// compilation with the code the generators of its command line, parsed,
-    /// add, and why any of them couldn't be loaded or failed, which adds none.
+    /// add, why any of them couldn't be loaded or failed, which adds none, and
+    /// the errors they report.
     member _.Run (parsed: CommandLineArguments) (compilation: Compilation) : Compilation * string list =
         let absolute path = Path.GetFullPath (path, parsed.BaseDirectory)
         let built, missing = parsed.AnalyzerReferences |> Seq.map (fun r -> absolute r.FilePath) |> List.ofSeq |> List.partition File.Exists
@@ -129,8 +152,10 @@ type Runner () =
                 match parsed.ParseOptions with
                 | :? VisualBasicParseOptions as p -> VisualBasicGeneratorDriver.Create (generators, texts, p, options)
                 | p -> CSharpGeneratorDriver.Create (generators, texts, (p :?> CSharpParseOptions), options)
-            let mutable generated = compilation
+            // the severities tell which of the generators' errors are switched off
+            let judged = compilation.WithOptions (compilation.Options.WithSyntaxTreeOptionsProvider (Severities configs))
+            let mutable generated = judged
             let mutable diagnostics = ImmutableArray<Diagnostic>.Empty
-            let ran = driver.RunGeneratorsAndUpdateCompilation (compilation, &generated, &diagnostics)
+            let ran = driver.RunGeneratorsAndUpdateCompilation (judged, &generated, &diagnostics)
             let failed = [ for r in ran.GetRunResult().Results do if not (isNull r.Exception) then $"{r.Generator.GetGeneratorType().Name}: {r.Exception.Message}" ]
-            generated, unloaded @ failed
+            generated.WithOptions compilation.Options, unloaded @ failed @ errorsIn diagnostics

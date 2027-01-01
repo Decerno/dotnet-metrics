@@ -12,9 +12,9 @@ type Body =
     { Place: Place
       /// The type whose fields it reads, apart from any other in its file.
       Container: string
-      /// The type that declares each field it names, where that is known: it
+      /// The types that declare each field it names, where that is known: one
       /// can be another than Container, or be declared in several files.
-      DeclaredIn: Map<string, string>
+      DeclaredIn: Map<string, Set<string>>
       Language: string
       /// This, Me and the like: what its language names the object it reaches into by.
       SelfQualifiers: Set<string>
@@ -170,10 +170,12 @@ type private Cluster = { Sites: ResizeArray<Site>; Slots: Dictionary<struct (str
 let private joins (cluster: Cluster) (copies: Site array) =
     let s = copies[0]
     let slots =
-        s.Names |> List.mapi (fun slot name ->
+        s.Names
+        |> List.mapi (fun slot name ->
             match s.Body.DeclaredIn.TryFind name with
-            | Some owner -> struct ("", owner, name), slot
-            | None -> struct (s.Body.Place.Path, s.Body.Container, name), slot)
+            | Some owners -> [ for owner in owners -> struct ("", owner, name), slot ]
+            | None -> [ struct (s.Body.Place.Path, s.Body.Container, name), slot ])
+        |> List.concat
     let agrees =
         slots |> List.forall (fun (field, slot) ->
             match cluster.Slots.TryGetValue field with

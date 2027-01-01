@@ -56,6 +56,9 @@ let load (files: string list) : Checked * int =
     let found =
         Timing.timed "semantic-check" (fun () ->
             let find = referenced ok
-            let compiled, declared = RoslynCheck.check find ok
-            Checked.concat [ compiled; FSharpCheck.check find declared ok ])
+            let compilations = RoslynCheck.Compilations find
+            let compiled = RoslynCheck.check compilations ok
+            let checkedFSharp = FSharpCheck.check find compilations.Declared ok
+            // F# projects have more compiled, for the frameworks they need
+            Checked.concat [ compiled; checkedFSharp; { Checked.empty with Failures = compilations.GeneratorFailures } ])
     { found with Failures = failed @ unreferenced @ found.Failures }, projects.Length
