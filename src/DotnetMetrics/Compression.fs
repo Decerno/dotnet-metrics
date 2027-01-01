@@ -41,11 +41,6 @@ type Unit =
       Language: SourceLanguage
       Tokens: string list }
 
-let within (a: Place) (b: Place) =
-    a.Path = b.Path
-    && (a.Line, a.Column) <= (b.Line, b.Column)
-    && (b.EndLine, b.EndColumn) <= (a.EndLine, a.EndColumn)
-
 /// Add same-language token matches to the trigram candidates. Use input
 /// indices for identity, since two definitions can start on the same line.
 let private withTokenPairs overlap (units: Unit array) (candidates: MinHash.Candidate<int * byte array> array) pairs =
@@ -87,7 +82,7 @@ let verifyPairs overlap ordered (units: Unit seq) maxD (minN: SourceLanguage -> 
         else [||]
     let verify indexed x y =
         let px, py = place x, place y
-        if within px py || within py px then None
+        if Place.nested px py then None
         else
             let a, b = if key x > key y then y, x else x, y
             let d = ncd (Deflate.joinedCompressedSize (snd a.Item) (snd b.Item)) a.Size b.Size

@@ -56,11 +56,12 @@ type Graph =
 
 let flagged (f: ClassFlags) (x: ClassFlags) = x &&& f <> ClassFlags.None
 
-let has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
-
 /// What a class's key says of a child: whether a variable may stand there, and
 /// whether it declares a local.
 let slotOf (f: TermFlags) = f &&& (TermFlags.Hole ||| TermFlags.Binder)
+
+/// May a pattern's variable stand in a slot? Where a parameter could, or where a local is declared.
+let takesVariable (slot: TermFlags) = Terms.has (TermFlags.Hole ||| TermFlags.Binder) slot
 
 /// The graph, and for each unit in recorded the class of each of its nodes.
 let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
@@ -82,7 +83,7 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
                 ks[j] <- c
                 ss[j] <- slotOf t.Flags[node]
             let own = t.Flags[i]
-            let ownWeight = (if has TermFlags.Wrapper own then 0 else 1) + t.Folded[i]
+            let ownWeight = Terms.weight own t.Folded[i]
             let key = struct (t.Labels[i], ks, ss)
             let id =
                 match ids.TryGetValue key with
@@ -93,9 +94,9 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
                     label.Add t.Labels[i]
                     kids.Add ks
                     slots.Add ss
-                    let local = has TermFlags.Local own || ks |> Array.exists (fun k -> flagged ClassFlags.HasLocal flags[k])
+                    let local = Terms.has TermFlags.Local own || ks |> Array.exists (fun k -> flagged ClassFlags.HasLocal flags[k])
                     flags.Add (
-                        (if has TermFlags.Local own then ClassFlags.Local else ClassFlags.None)
+                        (if Terms.has TermFlags.Local own then ClassFlags.Local else ClassFlags.None)
                         ||| (if local then ClassFlags.HasLocal else ClassFlags.None)
                     )
                     weight.Add ownWeight
@@ -107,7 +108,7 @@ let graphOf minSize (terms: Term array) (recorded: HashSet<int>) =
                     id
             occurrences[id] <- occurrences[id] + 1
             weight[id] <- min weight[id] ownWeight
-            if has TermFlags.Root own then
+            if Terms.has TermFlags.Root own then
                 if roots[id] = 0 then first[id] <- struct (u, i)
                 roots[id] <- roots[id] + 1
                 flags[id] <- flags[id] ||| ClassFlags.Root
@@ -153,6 +154,9 @@ let localsIn (g: Graph) c =
             elif hasLocal g c then for k in g.Kids[c] do todo.Push k
     found
 
+/// Does c use a local of one of these labels?
+let usesAny (g: Graph) (declared: HashSet<int>) c = hasLocal g c && (localsIn g c).Overlaps declared
+
 /// Labels by a hash of their text: their ids depend on the order files were
 /// read in, and what is built from them must not.
 let labelHashes () =
@@ -182,7 +186,7 @@ let rigidKeys (g: Graph) labelHash =
         let mutable h = Fnv.step (labelHash g.Label[c]) (int64 g.Kids[c].Length)
         g.Kids[c] |> Array.iteri (fun i k ->
             let part =
-                if has TermFlags.Hole (g.Slots[c][i]) then int64 Unfixed.Hole
+                if Terms.has TermFlags.Hole (g.Slots[c][i]) then int64 Unfixed.Hole
                 elif isLocal g k then int64 Unfixed.Local
                 else keys[k]
             h <- Fnv.step h part)

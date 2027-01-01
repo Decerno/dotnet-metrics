@@ -70,7 +70,7 @@ let private statementMarks (term: Term) (ends: int array) (roots: int array) =
     [ for r in Seq.skip 1 roots do struct (term.Starts[r], laterMark)
       for r in roots do
           for i in r .. ends[r] - 1 do
-              if term.Flags[i] &&& TermFlags.Sequence <> TermFlags.None then
+              if Terms.has TermFlags.Sequence term.Flags[i] then
                   let mutable child = i + 1
                   for k in 1 .. term.Children[i] do
                       struct (term.Starts[child], (if k = 1 then firstMark else laterMark))
@@ -100,7 +100,7 @@ let render syntax (term: Term) (source: string) (roots: struct (Pattern * int) a
             match copies.TryGetValue (term.OffsetSpanAt i) with
             | true, es -> for e in es do holes.Add (struct (e.Copy.Offset, e.Copy.Length, v))
             | _ -> ()
-            asWritten <- asWritten && term.Flags[i] &&& TermFlags.Respelled = TermFlags.None
+            asWritten <- asWritten && not (Terms.has TermFlags.Respelled term.Flags[i])
         | PNode (_, kids) ->
             let mutable child = i + 1
             for k in kids do

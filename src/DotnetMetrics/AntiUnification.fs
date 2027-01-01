@@ -52,8 +52,8 @@ type private Unifier (g: Graph, maxArity: int) =
         let k = pairKey a b
         let needs =
             { Vars = Set.singleton k
-              Binders = (if has TermFlags.Binder slot then Set.singleton k else Set.empty)
-              Bad = (if has TermFlags.Hole slot || has TermFlags.Binder slot then Set.empty else Set.singleton k) }
+              Binders = (if Terms.has TermFlags.Binder slot then Set.singleton k else Set.empty)
+              Bad = (if takesVariable slot then Set.empty else Set.singleton k) }
         ValueSome (struct (Var k, needs))
 
     let sameShape a b = g.Label[a] = g.Label[b] && g.Kids[a].Length = g.Kids[b].Length
@@ -66,7 +66,7 @@ type private Unifier (g: Graph, maxArity: int) =
             match memo.TryGetValue key with
             | true, r -> r
             | _ ->
-                let fallback () = if has TermFlags.Hole slot then var a b slot else ValueNone
+                let fallback () = if Terms.has TermFlags.Hole slot then var a b slot else ValueNone
                 let r =
                     if d = 0 || isLocal g a || isLocal g b || not (sameShape a b) then fallback ()
                     else
@@ -144,7 +144,7 @@ let private escapes (g: Graph) (needs: Needs) =
         (needs.Vars - needs.Binders)
         |> Seq.exists (fun k ->
             let a, b = pairOf k
-            (hasLocal g a && (localsIn g a).Overlaps declaredA) || (hasLocal g b && (localsIn g b).Overlaps declaredB))
+            usesAny g declaredA a || usesAny g declaredB b)
 
 /// The pattern if it is worth a method: big enough, with few enough
 /// parameters, each standing where a parameter can and none using what the

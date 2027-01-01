@@ -70,8 +70,12 @@ type SourceSpan =
 
     member span.Lines = { FromLine = span.Start.Line; ToLine = span.End.Line }
 
-    member span.StrictlyContains (other: SourceSpan) =
-        span <> other && span.Start <= other.Start && other.End <= span.End
+    /// Does other lie within it? A span contains itself.
+    member span.Contains (other: SourceSpan) =
+        // compare, not <=, which boxes both positions
+        compare span.Start other.Start <= 0 && compare other.End span.End <= 0
+
+    member span.StrictlyContains (other: SourceSpan) = span <> other && span.Contains other
 
 /// Zero-based UTF-16 offset and character count for a syntax node.
 [<Struct; RequireQualifiedAccess>]
@@ -820,6 +824,10 @@ type Place =
 module Place =
     let ofFunction path (fn: FunctionMetrics) =
         ({ Path = path; Name = fn.Name; Span = fn.Span }: Place)
+
+    /// Does one lie within the other, in the same file? Two of the same span do.
+    let nested (a: Place) (b: Place) =
+        a.Path = b.Path && (a.Span.Contains b.Span || b.Span.Contains a.Span)
 
 type Duplicate =
     { Distance: float

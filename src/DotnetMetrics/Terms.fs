@@ -67,6 +67,13 @@ let bodyText = string MadeUp.Body
 /// The label of a run of statements.
 let runLabel = label (string MadeUp.Run)
 
+/// Is any of the flags f among x's?
+let has (f: TermFlags) (x: TermFlags) = x &&& f <> TermFlags.None
+
+/// The nodes of the code as written that a node of these flags stands for, its
+/// subtree aside: itself, unless it only wraps, and those folded into it.
+let weight (flags: TermFlags) folded = (if has TermFlags.Wrapper flags then 0 else 1) + folded
+
 /// Each node's index past its subtree, from each node's count of children in preorder.
 let private endsOf (children: int array) =
     let e = Array.zeroCreate children.Length
@@ -116,7 +123,6 @@ type private Placement =
 /// and one that is SeenLast shows its binders from its last child on.
 let private resolve (labels: int array) (children: int array) (flags: TermFlags array) (starts: int array) (placements: Placement array) (asked: Dictionary<int, List<int>>) =
     let ends = endsOf children
-    let has f i = flags[i] &&& f <> TermFlags.None
     let n = labels.Length
     // where each binder goes out of sight
     let scopeEnd = Array.zeroCreate n
@@ -132,13 +138,13 @@ let private resolve (labels: int array) (children: int array) (flags: TermFlags 
     for i in 0 .. n - 1 do
         while above.Count > 0 && above.Peek () <= i do above.Pop () |> ignore
         while scopes.Count > 0 && endOf (scopes.Peek ()) <= i do scopes.Pop () |> ignore
-        if has TermFlags.Binder i then
+        if has TermFlags.Binder flags[i] then
             if scopes.Count > 0 then
                 let struct (stop, from) = scopes.Peek ()
                 scopeEnd[i] <- stop
                 seenFrom[i] <- max i from
             else scopeEnd[i] <- n
-        if has TermFlags.Scope i then
+        if has TermFlags.Scope flags[i] then
             let stop = if placements[i].HasFlag Placement.SharesScope && above.Count > 0 then above.Peek () else ends[i]
             scopes.Push (struct (stop, (if placements[i].HasFlag Placement.SeenLast then lastChild i else i)))
         above.Push ends[i]
@@ -160,14 +166,14 @@ let private resolve (labels: int array) (children: int array) (flags: TermFlags 
         match waiting.TryGetValue i with
         | true, binders -> for binder in binders do show binder
         | _ -> ()
-        if has TermFlags.Binder i then
+        if has TermFlags.Binder flags[i] then
             if seenFrom[i] = i then show i
             else
                 match waiting.TryGetValue seenFrom[i] with
                 | true, binders -> binders.Add i
                 | _ -> waiting[seenFrom[i]] <- List [ i ]
-        if has TermFlags.Local i then
-            refs[i] <- ValueSome (if has TermFlags.Binder i then Bound starts[i] else placeOf i labels[i])
+        if has TermFlags.Local flags[i] then
+            refs[i] <- ValueSome (if has TermFlags.Binder flags[i] then Bound starts[i] else placeOf i labels[i])
         match asked.TryGetValue i with
         | true, ls -> for l in ls do answers[struct (i, l)] <- placeOf i l
         | _ -> ()
@@ -254,7 +260,7 @@ type Builder () =
         if unfinished.Count > 0 then
             let parent = unfinished.Peek ()
             exits[parent] <- exits[parent] ||| exits[node]
-        if f &&& TermFlags.Local <> TermFlags.None then
+        if has TermFlags.Local f then
             locals.Add node
             match named.TryGetValue label with
             | true, nodes -> nodes.Add node
@@ -326,15 +332,15 @@ type Builder () =
     /// The locals from a node on: each one's node, label, start, and whether it is declared there.
     member _.Locals (from: int) =
         [ for i in from .. labels.Count - 1 do
-              if flags[i] &&& TermFlags.Local <> TermFlags.None then
-                  struct (i, labels[i], starts[i], flags[i] &&& TermFlags.Binder <> TermFlags.None) ]
+              if has TermFlags.Local flags[i] then
+                  struct (i, labels[i], starts[i], has TermFlags.Binder flags[i]) ]
 
     /// The locals from a node on that start before an offset, as Locals has them.
     member _.LocalsBefore (from: int, offset: int) =
         [ let mutable k = before locals from
           while k < locals.Count && starts[locals[k]] < offset do
               let i = locals[k]
-              yield struct (i, labels[i], starts[i], flags[i] &&& TermFlags.Binder <> TermFlags.None)
+              yield struct (i, labels[i], starts[i], has TermFlags.Binder flags[i])
               k <- k + 1 ]
 
     /// How many locals of a label there are from a node on.
@@ -382,7 +388,7 @@ type Builder () =
                 touch node access This
             | _ -> ()
         for i in locals do
-            let access = if flags[i] &&& TermFlags.Binder = TermFlags.None then Access.Reads else Access.Declares
+            let access = if has TermFlags.Binder flags[i] then Access.Declares else Access.Reads
             touchAt i i access
         for struct (node, access, target) in told do
             match target with
