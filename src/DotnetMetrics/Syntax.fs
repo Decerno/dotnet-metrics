@@ -66,6 +66,10 @@ let structural (operators: Set<string>) (texts: Set<string>) (t: Token) =
 /// column.
 type FieldRoles = System.Collections.Generic.Dictionary<SourcePosition, BodyRole>
 
+let fieldReads (roles: FieldRoles) : SourcePosition list =
+    [ for KeyValue(at, role) in roles do
+          if role = BodyRole.Field then yield at ]
+
 let private qualifiers = set [ "."; "?." ]
 
 /// What a name says where it is not a value: a label (a named argument, an

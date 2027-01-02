@@ -1021,13 +1021,16 @@ let private inRange (r: range) (t: Token) =
     (t.Line > r.StartLine || t.Line = r.StartLine && t.Column - 1 >= r.StartColumn)
     && (t.Line < r.EndLine || t.Line = r.EndLine && t.Column - 1 < r.EndColumn)
 
-/// The tokens of code, in order by line, that are in r and pass keep.
-let private tokensIn (code: Token array) (r: range) keep =
-    [ let mutable i = firstNotBefore _.Line code r.StartLine
-      while i < code.Length && code[i].Line <= r.EndLine do
-          let t = code[i]
-          if inRange r t && keep t then yield t
-          i <- i + 1 ]
+/// The tokens of code, in order by line, that are in r.
+let private rangeTokens (code: Token array) (r: range) =
+    seq {
+        let mutable i = firstNotBefore _.Line code r.StartLine
+        while i < code.Length && code[i].Line <= r.EndLine do
+            if inRange r code[i] then yield code[i]
+            i <- i + 1
+    }
+
+let private tokensIn code r keep = rangeTokens code r |> Seq.filter keep |> List.ofSeq
 
 // --- units ----------------------------------------------------------------
 
@@ -2893,10 +2896,18 @@ let private (|Qualified|_|) =
     | SynExpr.LongIdent (longDotId = SynLongIdent (id = ids)) when not ids.IsEmpty -> Some (List.last ids)
     | _ -> None
 
+let private nameUseAt (uses: NameUses) (i: Ident) = Dictionary.tryGetValue (startPosition i.idRange) uses
+
+let private (|NameOf|_|) uses =
+    function
+    | SynExpr.App (isInfix = false; funcExpr = (SynExpr.Ident i | Qualified i); argExpr = named)
+        when i.idText = "nameof" && nameUseAt uses i = None -> Some (stripTyped named)
+    | _ -> None
+
 /// Is body one call that passes on what it is given, applied or piped into?
 /// Applying a type of the file constructs it, which is no call.
 let private forwards (ctx: Context) (body: SynExpr) =
-    let useAt (i: Ident) = Dictionary.tryGetValue (startPosition i.idRange) ctx.NameUses
+    let useAt = nameUseAt ctx.NameUses
     let rec isPath e =
         match e with
         | SynExpr.Ident _
@@ -2926,7 +2937,7 @@ let private forwards (ctx: Context) (body: SynExpr) =
         | Infix ("op_Equality", SynExpr.Ident name, value) -> isLabel name && isPlain value
         | Infix ("op_Equality", SynExpr.LongIdent (isOptional = true), value) -> isPlain value
         | SynExpr.App (isInfix = false; funcExpr = SynExpr.Ident op; argExpr = SynExpr.Const _) when op.idText = "op_UnaryNegation" -> true
-        | SynExpr.App (isInfix = false; funcExpr = (SynExpr.Ident i | Qualified i); argExpr = named) when i.idText = "nameof" && useAt i = None -> isPath (stripTyped named)
+        | NameOf ctx.NameUses named -> isPath named
         | _ -> isPath e
     let rec isCallee e =
         match e with
@@ -2989,10 +3000,12 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
     let referring = ts |> List.filter (fun t -> not (declared.Contains t.Position))
     let testAttributes = attrs |> List.filter (isTestAttribute ctx.Marks SourceLanguage.FSharp)
     let parameters = paramCount b
+    let roles = fieldRoles ctx code
     { Name = name
       Kind = (if testAttributes.IsEmpty then kind else DefinitionKind.Test)
       Container = container
       FieldOwner = ctx.Fields.Owner
+      FieldReads = fieldReads roles
       FieldsDeclaredIn = Map.empty
       Span = sourceSpan r
       Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
@@ -3006,7 +3019,7 @@ let private unitOf (ctx: Context) container kind visibility (b: SynBinding) : Pa
       Flow = bodyFlow b
       Lloc = 1 + lloc body
       Tokens = normalize locals (match ts |> List.skipWhile (fun t -> t.Text <> name) with _ :: rest -> rest | [] when not (hasArgs b) && (headName head).IsNone -> code | [] -> ts)
-      BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses (fieldRoles ctx code) code
+      BodyTokens = bodyTokens structure (locals + selves) ctx.Labels ctx.NameUses roles code
       Forwards = forwards ctx body
       Spellings = Map.empty
       Term = termOf ctx locals (parametersOf head) helperRanges body
@@ -3156,11 +3169,13 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
     let ofKind kinds = textsOfKind kinds ts
     let locals = c.Body |> List.map boundNames |> Set.unionMany
     let text = rangeText ctx.Lines
+    let roles = fieldRoles ctx body
     let self =
         { Name = name
           Kind = DefinitionKind.Test
           Container = container
           FieldOwner = ctx.Fields.Owner
+          FieldReads = fieldReads roles
           FieldsDeclaredIn = Map.empty
           Span = sourceSpan r
           Helpers = helperRanges |> List.map (fun h -> (sourceSpan h).Lines)
@@ -3174,7 +3189,7 @@ let private caseUnits (ctx: Context) (v: ValueTests) container (c: ValueCase) : 
           Flow = c.Body |> List.map (fun b -> match flowOf None (stripTyped b) with Deep f -> f | f -> f) |> Cognitive.sequence
           Lloc = 1 + (c.Body |> List.sumBy lloc)
           Tokens = normalize locals body
-          BodyTokens = bodyTokens structure locals ctx.Labels ctx.NameUses (fieldRoles ctx body) body
+          BodyTokens = bodyTokens structure locals ctx.Labels ctx.NameUses roles body
           Forwards = false
           Spellings = Map.empty
           Term =
@@ -3658,7 +3673,149 @@ let private lineComments (lines: string array) (lexemes: Lexeme list) =
             Some (at, comment.TrimStart '/')
         else None)
 
-let private lints path (nodes: obj seq) =
+let rec private parameterPattern pat =
+    LargeStack.guard ()
+    match pat with
+    | SynPat.Paren (p, _)
+    | SynPat.Attrib (pat = p) -> parameterPattern p
+    | _ -> pat
+
+let private interchangeable path patterns =
+    let group pat =
+        match parameterPattern pat with
+        | SynPat.Tuple (isStruct = false; elementPats = ps) -> List.map parameterPattern ps
+        | p -> [ p ]
+    let primitive = function
+        | SynPat.Typed (_, SynType.LongIdent (SynLongIdent (id = [ id ])), _) ->
+            match id.idText with
+            | "obj" | "unit" | "void" -> None
+            | "int8" -> Some "sbyte"
+            | "uint8" -> Some "byte"
+            | "int32" -> Some "int"
+            | "uint32" -> Some "uint"
+            | "double" -> Some "float"
+            | "single" -> Some "float32"
+            | name when primitiveTypes.Contains name -> Some name
+            | _ -> None
+        | _ -> None
+    patterns |> Seq.collect group |> Lint.interchangeable path primitive (fun p -> (sourceSpan p.Range).Start)
+
+let private literal expr =
+    match stripTyped expr with
+    | SynExpr.Const (SynConst.String (text = text), _) -> Some (LiteralValue.Text text)
+    | SynExpr.Const (SynConst.Int32 n, _) -> Some (LiteralValue.Integer n)
+    | SynExpr.Const (SynConst.Char c, _) -> Some (LiteralValue.Character c)
+    | _ -> None
+
+let private sentinel subject fallback =
+    let value = stripTyped fallback
+    match stripTyped subject with
+    | Path ids -> Lint.sentinel (sourceSpan value.Range).Start (Some (ids |> List.map _.idText)) (literal value)
+    | _ -> None
+
+let private sentinelCall callee arg =
+    match callee with
+    | SynExpr.App (isInfix = false; funcExpr = head; argExpr = first) ->
+        match stripTyped head with
+        | SynExpr.Ident f when f.idText = "defaultArg" -> sentinel first arg
+        | Path [ m; f ] when m.idText = "Option" && f.idText = "defaultValue" -> sentinel arg first
+        | _ -> None
+    | _ -> None
+
+let private boundaryOperand expr =
+    match stripTyped expr with
+    | SynExpr.Const (SynConst.Int32 n, _) -> Some (BoundaryOperand.Number n)
+    | SynExpr.Ident id -> Some (BoundaryOperand.Path [ id.idText ])
+    | SynExpr.LongIdent (longDotId = SynLongIdent (id = names)) ->
+        Some (BoundaryOperand.Path (names |> List.map _.idText))
+    | _ -> None
+
+let private classify expr =
+    let name e =
+        match stripTyped e with
+        | SynExpr.Ident id -> Some id.idText
+        | _ -> None
+    match expr with
+    | Infix ("op_BooleanOr", l, r) -> Lint.Chain (Lint.Include, stripTyped l, stripTyped r)
+    | Infix ("op_BooleanAnd", l, r) -> Lint.Chain (Lint.Exclude, stripTyped l, stripTyped r)
+    | Infix ("op_Equality", l, r) -> Lint.comparison Lint.Include name literal l r
+    | Infix ("op_Inequality", l, r) -> Lint.comparison Lint.Exclude name literal l r
+    | _ -> Lint.Other
+
+let private caseLabels clauses =
+    seq {
+        let pending = Collections.Generic.Stack<SynPat> ()
+        for SynMatchClause (pat = p) in clauses do pending.Push p
+        while pending.Count > 0 do
+            match pending.Pop () with
+            | SynPat.Paren (pat = p)
+            | SynPat.As (lhsPat = p) -> pending.Push p
+            | SynPat.Or (lhsPat = l; rhsPat = r) ->
+                pending.Push l
+                pending.Push r
+            | SynPat.Wild _ -> ()
+            | SynPat.Const (constant = SynConst.String (text = text)) -> yield Some (CaseLabel.Text text)
+            | SynPat.LongIdent (longDotId = SynLongIdent (id = names)) when not names.IsEmpty ->
+                yield Some (CaseLabel.Name (names |> List.map _.idText))
+            | _ -> yield None
+    }
+
+let private lints path code nameUses units (nodes: obj seq) =
+    // Nodes arrive parent first. A Set target can be a parenthesized path.
+    let nonReads = Collections.Generic.HashSet<SynExpr> (HashIdentity.Reference)
+    let memberAt = Lint.flagMember units
+    let field ids =
+        match List.rev ids with
+        | (name: Ident) :: receiver -> memberAt (sourceSpan name.idRange).Start name.idText (Some (List.rev receiver |> List.map _.idText))
+        | [] -> None
+    let operand expr =
+        match stripTyped expr with
+        | SynExpr.App (funcExpr = SynExpr.Ident f; argExpr = arg) when f.idText = "not" -> stripTyped arg
+        | e -> e
+    let flag expr =
+        match operand expr with
+        | Path ids -> field ids
+        | _ -> None
+    let presence expr =
+        match operand expr with
+        | Path ids ->
+            match List.rev ids with
+            | test :: rest when test.idText = "IsSome" || test.idText = "IsNone" || test.idText = "HasValue" ->
+                field (List.rev rest)
+            | _ -> None
+        | SynExpr.App (funcExpr = Path [ m; f ]; argExpr = arg)
+            when m.idText = "Option" && (f.idText = "isSome" || f.idText = "isNone") ->
+            match stripTyped arg with
+            | Path ids -> field ids
+            | _ -> None
+        | _ -> None
+    let optional (SynExprRecordField (fieldName = (SynLongIdent (id = names), _); expr = value)) =
+        match Option.map stripTyped value, List.rev names with
+        | Some (Path [ id ]), name :: _ when id.idText = "None" -> Some name.idText
+        | Some (SynExpr.App (funcExpr = Path [ id ])), name :: _ when id.idText = "Some" -> Some name.idText
+        | _ -> None
+    let observe = Lint.classifications classify (fun e -> (sourceSpan e.Range).Start)
+    let evidence = ResizeArray<_> ()
+    let classifier (ids: Ident list) arg =
+        let argument () =
+            match stripTyped arg with
+            | Path path -> Some (path |> List.map _.idText)
+            | _ -> None
+        match Lint.classifierCall (List.last ids).idText argument with
+        | Some fact -> evidence.Add ((sourceSpan ids.Head.idRange).Start, fact)
+        | None -> ()
+    let call callee arg =
+        match stripTyped callee with
+        | Path ids -> classifier ids arg
+        | callee -> sentinelCall callee arg |> Option.iter evidence.Add
+    let predicate expr =
+        let e = stripTyped expr
+        match e with
+        | Infix (op, _, _) when logicalOps.Contains op ->
+            rangeTokens code e.Range |> Seq.map _.Text
+            |> Lint.predicate (startPosition e.Range)
+            |> Option.iter evidence.Add
+        | _ -> ()
     let at rule (r: range) = Lint.finding path (startPosition r) rule
     let isBool =
         function
@@ -3684,14 +3841,37 @@ let private lints path (nodes: obj seq) =
         && (match p with SynPat.Wild _ -> true | _ -> false)
         && (match result with SynExpr.Const (SynConst.Unit, _) -> true | _ -> false)
     let complex (c: SynExpr) =
+        predicate c
         match logicalCount c with
         | count when count >= Lint.conditionLimit -> [ Lint.complexCondition path (startPosition c.Range) count ]
         | _ -> []
-    [ for o in nodes do
+    let findings =
+        [ for o in nodes do
               match o with
+              | :? SynBinding as SynBinding (headPat = head; expr = body) ->
+                  predicate body
+                  yield! interchangeable path (parametersOf head)
+              | :? SynMemberDefn as SynMemberDefn.ImplicitCtor (ctorArgs = args) ->
+                  yield! interchangeable path [ args ]
               | :? SynMatchClause as SynMatchClause (whenExpr = Some guard) -> yield! complex guard
               | :? SynExpr as x ->
                   match x with
+                  | SynExpr.Match (clauses = clauses)
+                  | SynExpr.MatchBang (clauses = clauses)
+                  | SynExpr.MatchLambda (matchClauses = clauses) ->
+                      Lint.discriminator (sourceSpan x.Range).Start (caseLabels clauses) |> Option.iter evidence.Add
+                  | SynExpr.ArrayOrListComputed _ | SynExpr.ArrayOrList _ ->
+                      match items x with
+                      | Some (xs, []) -> Lint.collection (sourceSpan x.Range).Start (Seq.map literal xs) |> Option.iter evidence.Add
+                      | _ -> ()
+                  | SynExpr.Record (recordFields = fields) ->
+                      evidence.AddRange (Lint.initializedPairs (sourceSpan x.Range).Start None (Seq.choose optional fields))
+                  | Infix (op, l, r) when logicalOps.Contains op ->
+                      Lint.presencePair (sourceSpan x.Range).Start presence l r |> Option.iter evidence.Add
+                      evidence.AddRange (observe x)
+                      Lint.booleanPair (sourceSpan x.Range).Start flag l r |> Option.iter evidence.Add
+                  | SynExpr.Lambda (parsedData = Some (pats, _)) -> yield! interchangeable path pats
+                  | SynExpr.YieldOrReturn (flags = (false, _); expr = value) -> predicate value
                   | SynExpr.IfThenElse (ifExpr = c)
                   | SynExpr.While (whileExpr = c)
                   | SynExpr.WhileBang (whileExpr = c) -> yield! complex c
@@ -3699,6 +3879,41 @@ let private lints path (nodes: obj seq) =
                   | Infix (("op_Equality" | "op_Inequality" | "op_GreaterThan"), l, r) when (isLength l && isZero r) || (isZero l && isLength r) ->
                       yield at LintRule.LengthForEmpty x.Range
                   | Infix ("op_Append", SynExpr.Ident _, r) when single r -> yield at LintRule.ListAppendSingle x.Range
+                  | SynExpr.Set (targetExpr = target) -> nonReads.Add (stripTyped target) |> ignore
+                  | NameOf nameUses named -> nonReads.Add named |> ignore
+                  | Path (_ :: _ :: _ as ids) ->
+                      let memberName = List.last ids
+                      let receiver () =
+                          if nonReads.Contains x || (nameUseAt nameUses memberName).IsSome then None
+                          else Some (List.take (ids.Length - 1) ids |> List.map _.idText)
+                      match Lint.storedClassification memberName.idText receiver with
+                      | Some fact -> evidence.Add ((sourceSpan x.Range).Start, fact)
+                      | None -> ()
+                  | Infix (op, arg, callee) when op = pipeRight -> call callee arg
+                  | Infix (op, l, r) ->
+                      let compare = Lint.boundary SourceLanguage.FSharp boundaryOperand
+                      let fact =
+                          match op with
+                          | "op_LessThan" -> compare Strict l r
+                          | "op_LessThanOrEqual" -> compare Inclusive l r
+                          | "op_GreaterThan" -> compare Strict r l
+                          | "op_GreaterThanOrEqual" -> compare Inclusive r l
+                          | _ -> None
+                      fact |> Option.iter (fun f -> evidence.Add ((sourceSpan x.Range).Start, f))
+                  // Both halves of an infix expression are applications in the syntax tree.
+                  | SynExpr.App (funcExpr = SynExpr.App (isInfix = true)) -> ()
+                  | SynExpr.App (isInfix = false; argExpr = arg)
+                  | SynExpr.New (expr = arg) ->
+                      match x with
+                      | SynExpr.App (funcExpr = callee) -> call callee arg
+                      | _ -> ()
+                      let items =
+                          match withoutParens arg with
+                          | SynExpr.Tuple (isStruct = false; exprs = xs) -> xs
+                          | item -> [ item ]
+                      for item in items do
+                          let value = withoutParens item
+                          if isBool value then yield at LintRule.PositionalBoolean value.Range
                   | SynExpr.TryWith (withCases = cs) ->
                       if cs |> List.exists swallows then yield at LintRule.EmptyCatch x.Range
                       for t, canCarry in cs |> List.collect droppingCaught do
@@ -3706,7 +3921,7 @@ let private lints path (nodes: obj seq) =
                           yield if canCarry then f else { f with Message = "failwith can't carry the caught exception: raise one built with it as the inner exception" }
                   | _ -> ()
               | _ -> () ]
-    |> List.distinct
+    List.distinct findings, List.distinct (List.ofSeq evidence)
 
 // --- the file -------------------------------------------------------------
 
@@ -3740,6 +3955,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
         let fromUnits = collected.Units |> List.map _.Span.Lines
         let fromTop = collected.Top |> List.map (fun e -> (sourceSpan e.Range).Lines)
         fromUnits @ fromTop
+    let findings, evidence = lints path ctx.Code ctx.NameUses collected.Units (everything (fun _ -> true) tree)
     { Namespaces = collected.Namespaces |> List.filter ((<>) "") |> List.distinct
       Imports = collected.Imports |> List.distinct
       Declares = collected.Declares |> List.distinct
@@ -3751,4 +3967,5 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Tokens = normalize (boundNames tree) code
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
-      Lints = lints path (everything (fun _ -> true) tree) @ Lint.commentedOutCode path looksLikeCode (lineComments lines lexemes) }
+      Evidence = evidence
+      Lints = findings @ Lint.commentedOutCode path looksLikeCode (lineComments lines lexemes) }

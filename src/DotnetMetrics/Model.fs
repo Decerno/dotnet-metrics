@@ -95,6 +95,16 @@ type LintRule =
     | AsyncVoid
     | GcCollect
     | BlockingWait
+    | InterchangeableParameters
+    | RepeatedDiscriminator
+    | InconsistentBoundary
+    | DuplicatePredicate
+    | OverlappingLiteralSets
+    | PositionalBoolean
+    | RedundantResolution
+    | DependentOptionals
+    | CorrelatedBooleans
+    | SentinelValue
     | BoolLiteralComparison
     | CountForAny
     | StringConcatInLoop
@@ -118,6 +128,16 @@ type LintRule =
         | LintRule.AsyncVoid -> "async-void"
         | LintRule.GcCollect -> "gc-collect"
         | LintRule.BlockingWait -> "blocking-wait"
+        | LintRule.InterchangeableParameters -> "interchangeable-parameters"
+        | LintRule.OverlappingLiteralSets -> "overlapping-literal-sets"
+        | LintRule.RepeatedDiscriminator -> "repeated-discriminator"
+        | LintRule.InconsistentBoundary -> "inconsistent-boundary"
+        | LintRule.DuplicatePredicate -> "duplicate-predicate"
+        | LintRule.PositionalBoolean -> "positional-boolean"
+        | LintRule.RedundantResolution -> "redundant-resolution"
+        | LintRule.DependentOptionals -> "dependent-optionals"
+        | LintRule.CorrelatedBooleans -> "correlated-booleans"
+        | LintRule.SentinelValue -> "sentinel-value"
         | LintRule.BoolLiteralComparison -> "bool-literal-comparison"
         | LintRule.CountForAny -> "count-for-any"
         | LintRule.StringConcatInLoop -> "string-concat-in-loop"
@@ -529,6 +549,7 @@ type ParsedUnit =
       /// The type whose fields its body reads: its namespace, the types around it
       /// and how many type parameters each takes.
       FieldOwner: string
+      FieldReads: SourcePosition list
       /// The types that declare each field its body names, where a type check settled it.
       FieldsDeclaredIn: Map<string, Set<string>>
       Span: SourceSpan
@@ -619,6 +640,48 @@ module Resolved =
         | Some answer when answer.Fact = fact -> answer.Holds
         | Some _ | None -> guess ()
 
+[<RequireQualifiedAccess>]
+type LiteralValue =
+    | Text of string
+    | Character of char
+    | Integer of int
+
+[<RequireQualifiedAccess>]
+type BoundaryOperand =
+    | Path of string list
+    | Number of int
+
+type Strictness = Strict | Inclusive
+
+[<RequireQualifiedAccess>]
+type CaseLabel =
+    | Name of string list
+    | Text of string
+
+[<RequireQualifiedAccess>]
+type FlagReceiver =
+    | EnclosingType of string
+    | Named of string list
+
+[<RequireQualifiedAccess>]
+type OptionalSite =
+    | Presence of FlagReceiver
+    | Initialization of typeName: string option
+
+type ResolutionUse = StoredClassification | ClassifierCall
+
+/// Syntax facts awaiting comparison within or across functions, discarded after linking.
+[<RequireQualifiedAccess>]
+type LintEvidence =
+    | Resolution of receiver: string list * classification: string * ResolutionUse
+    | Boundary of lower: BoundaryOperand * upper: BoundaryOperand * Strictness * showsLimit: bool
+    | Discriminator of Set<CaseLabel>
+    | OptionalPair of OptionalSite * string * string
+    | BooleanPair of FlagReceiver * string * string
+    | Sentinel of subject: string list * fallback: LiteralValue
+    | Predicate of tokens: string
+    | LiteralSet of Set<LiteralValue>
+
 /// One file as a language adapter reads it.
 type ParsedFile =
     { Namespaces: string list
@@ -633,6 +696,7 @@ type ParsedFile =
       Tokens: string list
       Classes: LineClass array
       Ignores: IgnoreMarker list
+      Evidence: (SourcePosition * LintEvidence) list
       Lints: LintFinding list }
 
 /// A function's place in the call graph, as Calls counts it.
@@ -712,7 +776,7 @@ type FileData<'context> =
       Lints: LintFinding list
       Context: 'context }
 
-type MeasuredFile = FileData<unit>
+type MeasuredFile = FileData<(SourcePosition * LintEvidence) list>
 type FileMetrics = FileData<FileContext>
 
 /// Only these function metrics have thresholds and suggested actions.

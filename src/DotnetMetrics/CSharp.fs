@@ -1448,11 +1448,13 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
     let isLocal = isLocalIn n
     let owner, fields = fieldsOf n
     let readsData name id reach = resolved |> Resolved.about OwnData (startPosition id) (fun () -> guessData isLocal fields name id reach)
+    let roles = fieldRolesOf isLocal readsData n
     let tokensOfKind kinds = textsOfKind kinds ts
     { Name = name
       Kind = kind
       Container = containerOf n
       FieldOwner = owner
+      FieldReads = fieldReads roles
       FieldsDeclaredIn =
         if declaredIn.IsEmpty then Map.empty
         else
@@ -1475,7 +1477,7 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
       Flow = flow isHelper n
       Lloc = lloc isHelper n
       Tokens = normalize ls code
-      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) (fieldRolesOf isLocal readsData n) (bodyCode helperSpans n)
+      BodyTokens = bodyTokens structure ls (labels namesOther n) (nameUses (says statics) n) roles (bodyCode helperSpans n)
       Forwards = forwards n
       Spellings = Map.empty
       Term = Some (termOf (ls |> Set.map _.TrimStart('@')) (siblings n) isLocal named (bodyNodes n))
@@ -1490,6 +1492,12 @@ let private unitOf fieldsOf (isLocalIn: SyntaxNode -> string -> SyntaxNode -> bo
 let private hasComment (t: SyntaxToken) =
     Seq.append t.LeadingTrivia t.TrailingTrivia
     |> Seq.exists (fun tr -> tr.IsKind SyntaxKind.SingleLineCommentTrivia || tr.IsKind SyntaxKind.MultiLineCommentTrivia)
+
+let rec private unparenthesized (e: ExpressionSyntax) =
+    LargeStack.guard ()
+    match e with
+    | :? ParenthesizedExpressionSyntax as p -> unparenthesized p.Expression
+    | _ -> e
 
 let private isBoolLiteral (e: ExpressionSyntax) =
     e.IsKind SyntaxKind.TrueLiteralExpression || e.IsKind SyntaxKind.FalseLiteralExpression
@@ -1608,6 +1616,207 @@ let private lineComments (root: SyntaxNode) =
         let before = source.Lines[p.Line].ToString().Substring (0, p.Character)
         if System.String.IsNullOrWhiteSpace before then Some (Roslyn.position p, t.ToString().TrimStart '/') else None)
 
+let private primitiveParameter (p: ParameterSyntax) =
+    match p.Type with
+    | :? PredefinedTypeSyntax as t when not (t.Keyword.IsKind SyntaxKind.ObjectKeyword) -> Some (t.Keyword.Kind ())
+    | _ -> None
+
+let private evidence (n: SyntaxNode) =
+    let candidate =
+        match n with
+        | :? ReturnStatementSyntax as r -> Option.ofObj r.Expression
+        | :? ArrowExpressionClauseSyntax as a -> Some a.Expression
+        | :? ForStatementSyntax as f -> Option.ofObj f.Condition
+        | _ -> conditionOf n |> Option.bind (function :? ExpressionSyntax as e -> Some e | _ -> None)
+    match candidate |> Option.map unparenthesized with
+    | Some e when e.IsKind SyntaxKind.LogicalAndExpression || e.IsKind SyntaxKind.LogicalOrExpression ->
+        let spelling (t: SyntaxToken) = t.Text
+        Lint.predicate (sourceSpan e).Start (e.DescendantTokens () |> Seq.map spelling)
+    | _ -> None
+
+let private literal (e: ExpressionSyntax) =
+    match unparenthesized e with
+    | :? LiteralExpressionSyntax as l -> literalValue l.Token
+    | :? PrefixUnaryExpressionSyntax as u ->
+        match u.Kind (), unparenthesized u.Operand with
+        // Only a direct, unsuffixed operand gets C#'s Int32.MinValue exception.
+        | SyntaxKind.UnaryMinusExpression, (:? LiteralExpressionSyntax as l)
+            when u.Operand.IsKind SyntaxKind.NumericLiteralExpression && l.Token.Value = box 2147483648u
+                 && not (l.Token.Text.EndsWith("U", System.StringComparison.OrdinalIgnoreCase)) ->
+            Some (LiteralValue.Integer System.Int32.MinValue)
+        | SyntaxKind.UnaryMinusExpression, (:? LiteralExpressionSyntax as l) -> signedInteger UnaryMinus l.Token
+        | SyntaxKind.UnaryPlusExpression, (:? LiteralExpressionSyntax as l) -> signedInteger UnaryPlus l.Token
+        | _ -> None
+    | _ -> None
+
+let private namePath expression =
+    let rec path names e =
+        LargeStack.guard ()
+        match unparenthesized e with
+        | :? InstanceExpressionSyntax as root -> Some (Lint.instanceRoot (root.ToString ()) :: names)
+        | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText :: names)
+        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+            path (m.Name.Identifier.ValueText :: names) m.Expression
+        | _ -> None
+    path [] expression
+
+let private boundaryOperand expression =
+    match literal expression with
+    | Some (LiteralValue.Integer n) -> Some (BoundaryOperand.Number n)
+    | _ -> namePath expression |> Option.map BoundaryOperand.Path
+
+let private caseLabel expression =
+    match literal expression with
+    | Some (LiteralValue.Text text) -> Some (CaseLabel.Text text)
+    | _ -> namePath expression |> Option.map CaseLabel.Name
+
+let private boundary (b: BinaryExpressionSyntax) =
+    let compare = Lint.boundary SourceLanguage.CSharp boundaryOperand
+    match b.Kind () with
+    | SyntaxKind.LessThanExpression -> compare Strict b.Left b.Right
+    | SyntaxKind.LessThanOrEqualExpression -> compare Inclusive b.Left b.Right
+    | SyntaxKind.GreaterThanExpression -> compare Strict b.Right b.Left
+    | SyntaxKind.GreaterThanOrEqualExpression -> compare Inclusive b.Right b.Left
+    | _ -> None
+
+let private classify (e: ExpressionSyntax) =
+    let name (e: ExpressionSyntax) =
+        match unparenthesized e with
+        | :? IdentifierNameSyntax as id -> Some (id.Identifier.ValueText)
+        | _ -> None
+    match e with
+    | :? BinaryExpressionSyntax as b ->
+        let chain kind = Lint.Chain (kind, unparenthesized b.Left, unparenthesized b.Right)
+        let compare kind = Lint.comparison kind name literal b.Left b.Right
+        match b.Kind () with
+        | SyntaxKind.LogicalOrExpression -> chain Lint.Include
+        | SyntaxKind.LogicalAndExpression -> chain Lint.Exclude
+        | SyntaxKind.EqualsExpression -> compare Lint.Include
+        | SyntaxKind.NotEqualsExpression -> compare Lint.Exclude
+        | _ -> Lint.Other
+    | _ -> Lint.Other
+
+let private patternLabels (pattern: PatternSyntax) =
+    let pending = System.Collections.Generic.Stack<PatternSyntax> ()
+    pending.Push pattern
+    seq {
+        while pending.Count > 0 do
+            match pending.Pop () with
+            | :? ParenthesizedPatternSyntax as p -> pending.Push p.Pattern
+            | :? BinaryPatternSyntax as p when p.IsKind SyntaxKind.OrPattern ->
+                pending.Push p.Left
+                pending.Push p.Right
+            | :? ConstantPatternSyntax as c -> yield caseLabel c.Expression
+            | :? DiscardPatternSyntax -> ()
+            | _ -> yield None
+    }
+
+let private observations units (nodes: SyntaxNode list) =
+    let memberAt = Lint.flagMember units
+    let field (operand: ExpressionSyntax) =
+        match operand with
+        | :? IdentifierNameSyntax as id -> memberAt (sourceSpan id).Start id.Identifier.ValueText None
+        | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+            memberAt (sourceSpan m.Name).Start m.Name.Identifier.ValueText (namePath m.Expression)
+        | _ -> None
+    let operand expression =
+        match unparenthesized expression with
+        | :? PrefixUnaryExpressionSyntax as u when u.IsKind SyntaxKind.LogicalNotExpression -> unparenthesized u.Operand
+        | e -> e
+    let flag expression = field (operand expression)
+    let missing e = (unparenthesized e).IsKind SyntaxKind.NullLiteralExpression
+    let presence expression =
+        match operand expression with
+        | :? MemberAccessExpressionSyntax as m when m.Name.Identifier.ValueText = "HasValue" && not (isNull m.Expression) ->
+            field (unparenthesized m.Expression)
+        | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.EqualsExpression || b.IsKind SyntaxKind.NotEqualsExpression ->
+            if missing b.Left then field (unparenthesized b.Right)
+            elif missing b.Right then field (unparenthesized b.Left)
+            else None
+        | :? IsPatternExpressionSyntax as p ->
+            let pattern =
+                match p.Pattern with
+                | :? UnaryPatternSyntax as u when u.IsKind SyntaxKind.NotPattern -> u.Pattern
+                | other -> other
+            match pattern with
+            | :? ConstantPatternSyntax as c when missing c.Expression -> field (unparenthesized p.Expression)
+            | _ -> None
+        | _ -> None
+    let observe = Lint.classifications classify (fun e -> (sourceSpan e).Start)
+    [ for n in nodes do
+          yield! evidence n |> Option.toList
+          match n with
+          | :? MemberAccessExpressionSyntax as m when m.IsKind SyntaxKind.SimpleMemberAccessExpression && not (isNull m.Expression) ->
+              let target = includingParentheses<ParenthesizedExpressionSyntax> m
+              match target.Parent with
+              | :? InvocationExpressionSyntax as call when obj.ReferenceEquals (call.Expression, target) -> ()
+              | _ ->
+                  let receiver () =
+                      if useOf m false = Read && not (m.Ancestors () |> Seq.exists isNameofCall) then namePath m.Expression
+                      else None
+                  match Lint.storedClassification m.Name.Identifier.ValueText receiver with
+                  | Some fact -> yield (sourceSpan m).Start, fact
+                  | None -> ()
+          | :? InvocationExpressionSyntax as call when not (isNull call.ArgumentList) && call.ArgumentList.Arguments.Count = 1 ->
+              let callee =
+                  match call.Expression with
+                  | :? IdentifierNameSyntax as id -> Some id.Identifier.ValueText
+                  | :? MemberAccessExpressionSyntax as m -> Some m.Name.Identifier.ValueText
+                  | _ -> None
+              let argument () =
+                  namePath call.ArgumentList.Arguments[0].Expression
+              match callee |> Option.bind (fun name -> Lint.classifierCall name argument) with
+              | Some fact -> yield (sourceSpan call).Start, fact
+              | None -> ()
+          | :? InitializerExpressionSyntax as c when c.IsKind SyntaxKind.ObjectInitializerExpression ->
+              let typeName =
+                  match c.Parent with
+                  | :? ObjectCreationExpressionSyntax as o -> Some (o.Type.ToString ())
+                  | _ -> None
+              let optional (e: ExpressionSyntax) =
+                  match e with
+                  | :? AssignmentExpressionSyntax as a when missing a.Right ->
+                      match a.Left with
+                      | :? IdentifierNameSyntax as id -> Some id.Identifier.ValueText
+                      | _ -> None
+                  | _ -> None
+              yield! Lint.initializedPairs (sourceSpan c).Start typeName (Seq.choose optional c.Expressions)
+          | :? SwitchExpressionSyntax as s ->
+              let labels = s.Arms |> Seq.collect (fun arm -> patternLabels arm.Pattern)
+              yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
+          | :? SwitchStatementSyntax as s ->
+              let labels =
+                  seq {
+                      for section in s.Sections do
+                          for label in section.Labels do
+                              match label with
+                              | :? CaseSwitchLabelSyntax as c -> yield caseLabel c.Value
+                              | :? CasePatternSwitchLabelSyntax as c -> yield! patternLabels c.Pattern
+                              | :? DefaultSwitchLabelSyntax -> ()
+                              | _ -> yield None
+                  }
+              yield! Lint.discriminator (sourceSpan s).Start labels |> Option.toList
+          | :? InitializerExpressionSyntax as c when c.IsKind SyntaxKind.ArrayInitializerExpression || c.IsKind SyntaxKind.CollectionInitializerExpression ->
+              yield! Lint.collection (sourceSpan c).Start (Seq.map literal c.Expressions) |> Option.toList
+          | :? CollectionExpressionSyntax as c ->
+              let item (element: CollectionElementSyntax) =
+                  match element with
+                  | :? ExpressionElementSyntax as x -> literal x.Expression
+                  | _ -> None
+              yield! Lint.collection (sourceSpan c).Start (Seq.map item c.Elements) |> Option.toList
+          | :? BinaryExpressionSyntax as b when b.IsKind SyntaxKind.CoalesceExpression ->
+              let fallback = unparenthesized b.Right
+              yield! Lint.sentinel (sourceSpan fallback).Start (namePath b.Left) (literal fallback) |> Option.toList
+          | :? BinaryExpressionSyntax as b ->
+              yield! observe b
+              if b.IsKind SyntaxKind.LogicalAndExpression || b.IsKind SyntaxKind.LogicalOrExpression then
+                  yield! Lint.presencePair (sourceSpan b).Start presence b.Left b.Right |> Option.toList
+                  yield! Lint.booleanPair (sourceSpan b).Start flag b.Left b.Right |> Option.toList
+              match boundary b with
+              | Some fact -> yield (sourceSpan b).Start, fact
+              | None -> ()
+          | _ -> () ]
+
 let private lints path (root: SyntaxNode) =
     let at = findingAt path
     [ for n in root.DescendantNodes () do
@@ -1615,6 +1824,11 @@ let private lints path (root: SyntaxNode) =
           | Some (c, count) when count >= Lint.conditionLimit -> yield Lint.complexCondition path (startPosition c) count
           | _ -> ()
           match n with
+          | :? BaseParameterListSyntax as ps when ps.Parameters.Count >= 3 ->
+              yield! Lint.interchangeable path primitiveParameter (fun p -> (sourceSpan p).Start) ps.Parameters
+          | :? ArgumentSyntax as a when isNull a.NameColon && (a.Parent :? ArgumentListSyntax) ->
+              let arg = unparenthesized a.Expression
+              if isBoolLiteral arg then yield at LintRule.PositionalBoolean (arg :> SyntaxNode)
           | :? CatchClauseSyntax as c when not (isNull c.Block) && c.Block.Statements.Count = 0 && not (hasComment c.Block.CloseBraceToken) && not (hasComment c.Block.OpenBraceToken) ->
               yield at LintRule.EmptyCatch n
           | :? ThrowStatementSyntax as t when (t.Expression :? IdentifierNameSyntax) ->
@@ -1692,6 +1906,7 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
     let nodes = root.DescendantNodes () |> List.ofSeq
     let fileTokens = allTokens |> List.map token
     let model = lazy (CSharpCompilation.Create("File", [ tree ]).GetSemanticModel (tree, false))
+    let units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved declaredIn (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
     { Namespaces = nodes |> List.choose (function :? BaseNamespaceDeclarationSyntax as ns -> Some (ns.Name.ToString ()) | _ -> None) |> List.distinct
       Imports =
         nodes
@@ -1709,9 +1924,10 @@ let parse (marks: Set<string>) (resolved: Resolved) (path: string) (source: stri
       Mentions = mentions fileTokens
       TopDecisions = decisions isUnitNode root
       TopFlow = flow isUnitNode root
-      Units = nodes |> List.filter isUnitNode |> List.map (unitOf (fieldsByType isType ownerOf fields nodes) (isLocalAt model) resolved declaredIn (namedIn model) (siblingsIn ()) (staticsOf nodes) marks)
+      Units = units
       Values = []
       Tokens = normalize (locals root) fileTokens
       Classes = classes
       Ignores = ignoreMarkers classes extents comments
+      Evidence = observations units nodes
       Lints = lints path root }

@@ -25,6 +25,13 @@ let startColumn (n: SyntaxNode) = (startPosition n).Column
 /// Just past the node's last character.
 let endColumn (n: SyntaxNode) = (sourceSpan n).End.Column
 
+/// Include every pair of parentheses around n when matching its use in the parent.
+let rec includingParentheses<'p when 'p :> SyntaxNode> (n: SyntaxNode) : SyntaxNode =
+    LargeStack.guard ()
+    match n.Parent with
+    | :? 'p as p -> includingParentheses<'p> p
+    | _ -> n
+
 /// The nodes under n, not descending into (nor yielding) those stop picks.
 let within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
     n.DescendantNodes (fun d -> d = n || not (stop d)) |> Seq.filter (stop >> not)
@@ -33,6 +40,24 @@ let within (stop: SyntaxNode -> bool) (n: SyntaxNode) : SyntaxNode seq =
 let spanLines (tree: SyntaxTree) (span: Text.TextSpan) =
     let s = tree.GetLineSpan span
     [ s.StartLinePosition.Line + 1 .. s.EndLinePosition.Line + 1 ]
+
+let literalValue (token: SyntaxToken) =
+    match token.Value with
+    | :? string as s -> Some (LiteralValue.Text s)
+    | :? int as n -> Some (LiteralValue.Integer n)
+    | :? char as c -> Some (LiteralValue.Character c)
+    | _ -> None
+
+type LiteralSign = UnaryPlus | UnaryMinus
+
+let signedInteger sign (token: SyntaxToken) =
+    match token.Value with
+    | :? int as n ->
+        match sign with
+        | UnaryPlus -> Some (LiteralValue.Integer n)
+        | UnaryMinus when n <> System.Int32.MinValue -> Some (LiteralValue.Integer -n)
+        | UnaryMinus -> None
+    | _ -> None
 
 /// A lint finding where n starts.
 let findingAt path ruleId (n: SyntaxNode) = Lint.finding path (startPosition n) ruleId
